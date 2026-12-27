@@ -1,0 +1,9 @@
+namespace tube
+
+test "an answer to a search is read, and so is a refusal" {
+    let l = read("{\"items\":[{\"id\":{\"videoId\":\"abcdefghijk\"},\"snippet\":{\"title\":\"Rock &amp; &quot;Roll&quot;\",\"channelTitle\":\"It&#39;s\"}},{\"id\":{\"channelId\":\"x\"},\"snippet\":{\"title\":\"No video\"}}]}")
+    assert l.len() == 1 && l[0].id == "abcdefghijk" && l[0].title == "Rock & \"Roll\"" && l[0].channel == "It's"
+    assert read("nothing").is_empty()
+    assert trouble("{\"error\":{\"code\":403,\"message\":\"The quota is used up.\"}}") == "The quota is used up."
+    assert trouble("") == ""
+}

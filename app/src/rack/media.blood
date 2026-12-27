@@ -1,0 +1,86 @@
+/// The media in the units outlast a restart: the record, the disc and the cassette. Songs from Spotify come back with
+/// their addresses, own files and recordings are read again.
+namespace rack
+
+/// What lies in the units now.
+pub fn Rack.lying(s: Rack) -> setup.Media {
+    let m = setup.Media {}
+    if s.tt.disc is .Some(d) {
+        m.name = d.name.clone(); m.artist = d.artist.clone(); m.cover = d.cover.clone(); m.size = d.size; m.rpm = f(d.rpm); m.back = s.tt.m.back
+        for i in 0..d.sides.len() { for c in d.sides[i].cuts { m.record.push(setup.Song { title: c.1.title.clone(), uri: c.1.uri.clone(), file: c.1.file.clone(), secs: c.1.secs, start: c.0, side: i }) } }
+    }
+    if s.cd.disc is .Some(d) {
+        m.disc_name = d.title.clone()
+        for t in d.tracks { m.disc.push(setup.Song { title: t.title.clone(), uri: t.uri.clone(), file: t.file.clone(), secs: t.secs }) }
+    }
+    if s.deck.cass is .Some(c) {
+        m.tape = match c.tape { .Normal => 1, .CrO2 => 2, .Metal => 3 }
+        m.tape_name = c.title.clone(); m.side_b = c.side_b
+        // while the tape runs, every ten seconds are enough
+        m.pos = if s.deck.mode == .Stop { f(s.deck.pos) } else { std.f64.floor(s.deck.pos.to_f64() / 10.0) * 10.0 }
+        for i in 0..2u64 {
+            let takes = if i == 0 { c.a.clone() } else { c.b.clone() }
+            for t in takes {
+                let k = setup.Take { start: t.start, dur: t.dur, off: t.off, uri: t.uri.clone(), file: t.file.clone(), dolby: t.dolby, title: t.title.clone(), marks: t.marks.clone(), side: i }
+                for x in t.titles { k.titles.push(setup.Song { start: x.0, title: x.1.clone() }) }
+                m.takes.push(move k)
+            }
+        }
+    }
+    m
+}
+
+/// Puts everything back where it lay. Nothing plays, and the sleeves at the wall keep their order.
+pub fn Rack.lay_back(mut s: Rack, m: setup.Media) {
+    let files: Vec<str> = []
+    if !m.record.is_empty() {
+        let r = tt.Record { size: if m.size == 17 { 17 } else { 30 }, rpm: part(m.rpm, 30.0, 50.0), name: m.name.clone(), artist: m.artist.clone(), cover: m.cover.clone() }
+        for i in 0..2u64 {
+            let side = tt.Side {}
+            for x in m.record { if x.side == i { side.cuts.push((x.start, track_of(x))); side.secs = x.start + x.secs; need(mut files, x.file) } }
+            if !side.cuts.is_empty() { r.sides.push(move side) }
+        }
+        s.tt.restore(move r, m.back)
+    }
+    if !m.disc.is_empty() {
+        let tracks: Vec<sound.Track> = []
+        for x in m.disc { tracks.push(track_of(x)); need(mut files, x.file) }
+        s.cd.put(move tracks, m.disc_name)
+    }
+    if m.tape > 0 {
+        let c = deck.Cassette.blank(match m.tape { 1 => .Normal, 2 => .CrO2, _ => .Metal })
+        c.title = m.tape_name.clone(); c.side_b = m.side_b
+        for t in m.takes {
+            let k = deck.Take { start: t.start, dur: t.dur, off: t.off, uri: t.uri.clone(), file: t.file.clone(), dolby: t.dolby, title: t.title.clone(), marks: t.marks.clone() }
+            for x in t.titles { k.titles.push((x.start, x.title.clone())) }
+            need(mut files, t.file)
+            if t.side == 0 { c.a.push(move k) } else { c.b.push(move k) }
+        }
+        s.deck.restore(move c, part(m.pos, 0.0, s.deck.long))
+    }
+    if !files.is_empty() { s.wants.push(sound.Want { unit: .Cd, files: move files, back: true }) }
+}
+priv fn track_of(x: setup.Song) -> sound.Track { sound.Track { title: x.title.clone(), secs: x.secs, uri: x.uri.clone(), file: x.file.clone() } }
+priv fn need(mut files: Vec<str>, file: str) { if !file.is_empty() && !files.contains(file) { files.push(file.clone()) } }
+
+/// The files are read: what lies in the units has its sound again.
+pub fn Rack.refill(mut s: Rack, tracks: Vec<sound.Track>) {
+    for t in tracks {
+        if s.tt.disc is .Some(d) {
+            let r = d.clone()
+            for i in 0..r.sides.len() { for j in 0..r.sides[i].cuts.len() { if r.sides[i].cuts[j].1.file == t.file { r.sides[i].cuts[j].1.clip = t.clip } } }
+            s.tt.disc = .Some(move r)
+        }
+        if s.cd.disc is .Some(d) {
+            let r = d.clone()
+            for i in 0..r.tracks.len() { if r.tracks[i].file == t.file { r.tracks[i].clip = t.clip } }
+            s.cd.disc = .Some(move r)
+        }
+        if s.deck.cass is .Some(c) {
+            let r = c.clone()
+            for i in 0..r.a.len() { if r.a[i].file == t.file { r.a[i].clip = t.clip } }
+            for i in 0..r.b.len() { if r.b[i].file == t.file { r.b[i].clip = t.clip } }
+            s.deck.cass = .Some(move r)
+        }
+    }
+}

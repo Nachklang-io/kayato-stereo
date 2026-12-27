@@ -1,0 +1,53 @@
+namespace netplay
+
+priv fn some(n: u64, secs: f64 = 10.0) -> Vec<spotify.Song> { let v: Vec<spotify.Song> = []; for i in 0..n { v.push(spotify.Song { title: "Song ${i} – Band", uri: "spotify:track:${i}", secs }) }; v }
+priv fn player(n: u64) -> Net { let x = Net.new(); x.use(List { name: "Mix", kind: "playlist", id: "p", songs: some(n) }); x }
+priv fn Net.run(mut n: Net, secs: f32) { let left = secs; while left > 0.0 { n.step(0.05); left -= 0.05 } }
+
+test "a list plays through and stops at its end, REPEAT goes on" {
+    let n = player(3)
+    assert n.power && n.playing && n.m.idx == 0
+    n.run(11.0); assert n.m.idx == 1
+    n.run(20.0); assert !n.playing && n.m.idx == 0
+    n.press("npRep"); n.press("npPlay"); n.run(31.0)
+    assert n.playing && n.m.idx == 0
+    n.press("npRep"); n.run(25.0)
+    assert n.playing && n.m.idx == 0
+}
+test "a queued song comes next, then the list goes on where it was" {
+    let n = player(3)
+    let all = some(9)
+    n.line_up([all[7].clone(), all[8].clone()])
+    n.press("npNext"); assert n.now() == "Song 7 – Band"
+    n.press("npNext"); assert n.now() == "Song 8 – Band"
+    n.press("npNext"); assert n.now() == "Song 1 – Band"
+    n.run(5.0); n.press("npPrev"); assert n.pos == 0.0 && n.m.idx == 1
+    n.press("npPrev"); assert n.m.idx == 0
+}
+test "SHUFFLE plays every song once" {
+    let n = player(20)
+    n.press("npShuf")
+    let seen: Set<u64> = Set.new()
+    for _ in 0..20u64 { assert seen.insert(n.m.idx); n.press("npNext") }
+    assert seen.len() == 20
+}
+test "FAVORITE stores when held, and asks for a fresh list when touched" {
+    let n = player(3)
+    n.hold("npFav2", true); n.run(1.0); n.hold("npFav2", false)
+    assert n.m.favs[1].name == "Mix" && n.asks.len() == 1 // the song's own facts
+    n.asks = []
+    n.hold("npFav2", true); n.hold("npFav2", false)
+    assert n.asks.len() == 1
+    match n.asks[0] { .Fetch { entry, unit } => { assert entry.id == "p" && entry.kind == .Playlist && unit == .Np }, _ => { assert false } }
+    let again = Net.new(); again.recall(n.keep())
+    assert again.m.favs[1].songs.len() == 3 && !again.playing && !again.power
+}
+test "Spotify's place counts, but not an answer from before a jump" {
+    let n = player(3)
+    n.run(2.0); n.heard("spotify:track:0", 2.5, 0.1); assert std.f64.abs(n.pos - 2.6) < 0.001
+    n.seek(8.0); n.heard("spotify:track:0", 2.7, 0.1); assert n.pos == 8.0
+    n.heard("spotify:track:2", 7.0, 0.0); assert n.pos == 8.0
+    n.told(spotify.Facts { uri: "spotify:track:0", name: "Real name", artists: [("a", "One"), ("b", "Two")], liked: .Some(false) })
+    let (title, who) = n.names(); assert title == "Real name" && who == "One, Two"
+    n.press("npLike"); match n.asks[n.asks.len() - 1] { .Like { on, .. } => { assert on }, _ => { assert false } }
+}

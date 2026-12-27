@@ -1,0 +1,125 @@
+/// The settings, kept in one file in the user's Library. A file that is missing or broken gives the defaults.
+namespace setup
+
+/// A sound device of the Mac.
+@derive(std.Json, Eq)
+pub struct Device { uid: str = "", name: str = "", channels: u64 = 2, now: bool = false }
+
+/// The switches and the infrared sender of Home Assistant. The access token is not here: it is in the keychain.
+@derive(std.Json, Eq)
+pub struct Home {
+    url: str = "http://homeassistant.local:8123", remote: str = "", power: str = "", monitor: str = "",
+    power_name: str = "", monitor_name: str = "", show_power: bool = true, show_monitor: bool = true,
+    /// Seconds between repeated infrared steps, before another key of the GR-777, and how long the Z-5500 shows a level.
+    gap: f64 = 0.3, band_gap: f64 = 1.0, zs_show: f64 = 4.0,
+    /// The GR-777 is brought to a known curve with all bands down, not with its memory E.
+    floor: bool = false,
+}
+
+/// Knobs and switches of the units that outlast a restart.
+@derive(std.Json, Eq)
+pub struct Units {
+    /// By [[front.Unit.ix]], top to bottom.
+    order: Vec<u64> = [], hidden: Vec<bool> = [],
+    /// The size, and the place of the middle of the stack's foot on the screen; 0: as large as fits.
+    zoom: f64 = 0.0, x: f64 = 0.0, y: f64 = 0.0,
+    tuner: tuner.Memory = tuner.Memory {},
+    compact: bool = false, phones: bool = false,
+    fast: bool = false, big: bool = true, print: bool = true,
+    cd_repeat: u64 = 0, cd_reserve: u64 = 0, cd_ir: bool = false, cd_dimmed: bool = false, eq_ir: bool = false, cd_random: bool = false,
+    input: u64 = 2, rec: u64 = 2, vol: f64 = 0.4, spk: u64 = 1, bass: f64 = 0.0, treble: f64 = 0.0, bal: f64 = 0.0,
+    loud: bool = false, adpt: bool = false, direct: bool = false, phono: u64 = 2,
+    noise: f64 = 0.5, cd_level: f64 = 0.6, cd_time: u64 = 0, cd_space: bool = false,
+    rec_level: f64 = 0.5, rec_bal: f64 = 0.0, bias: f64 = 0.0, cal: f64 = 0.0, ph_level: f64 = 0.6, dolby: u64 = 1, mpx: bool = false, fine: bool = false,
+    eq_on: bool = true, eq_link: bool = false, eq_curve: Vec<f64> = [], eq_own: Vec<Vec<f64>> = [],
+}
+
+/// An arrangement with a name: the units, their order, and how all their knobs stand.
+@derive(std.Json, Eq)
+pub struct Profile {
+    name: str = "", units: Units = Units {},
+    finish: str = "black", brightness: u64 = 100, contrast: u64 = 100, mac_sound: bool = false,
+    speakers: Vec<Device> = [], both: bool = false, phones: Device = Device {},
+    /// The sleeves at the wall: 1 shown, 2 not, 0 in profiles from before that was kept.
+    sleeves: u64 = 0,
+    /// The power switches in the order of rack.SWITCHES; empty in profiles from before that was kept.
+    power: Vec<bool> = [],
+}
+
+/// A title on a record or a disc, or noted on a tape, with the second it begins at.
+@derive(std.Json, Eq)
+pub struct Song { title: str = "", uri: str = "", file: str = "", secs: f64 = 0.0, start: f64 = 0.0, side: u64 = 0 }
+/// A recording on a cassette.
+@derive(std.Json, Eq)
+pub struct Take { start: f64 = 0.0, dur: f64 = 0.0, off: f64 = 0.0, uri: str = "", file: str = "", dolby: u64 = 0, title: str = "", titles: Vec<Song> = [], marks: Vec<f64> = [], side: u64 = 0 }
+/// What lies in the PL-333, the PD-7700 and the CT-737; without songs or tape: nothing.
+@derive(std.Json, Eq)
+pub struct Media {
+    record: Vec<Song> = [], name: str = "", artist: str = "", cover: str = "", size: u64 = 30, rpm: f64 = 33.333, back: bool = false,
+    disc: Vec<Song> = [], disc_name: str = "",
+    /// 1 Normal, 2 CrO2, 3 Metal.
+    tape: u64 = 0, tape_name: str = "", side_b: bool = false, pos: f64 = 0.0, takes: Vec<Take> = [],
+}
+
+@derive(std.Json, Eq)
+pub struct Settings {
+    language: str = "auto",
+    finish: str = "black", brightness: u64 = 100, contrast: u64 = 100,
+    /// The picture beside this file is the logo on every front.
+    own_logo: bool = false,
+    /// The sound of all other apps runs through the amplifier while it is on.
+    mac_sound: bool = false,
+    /// Output of SPEAKERS A, B and A+B; empty: the Mac keeps its output. `both`: A+B plays on both at once.
+    speakers: Vec<Device> = [], both: bool = false,
+    phones: Device = Device {},
+    /// The sound card input that AUX plays, its two channels, and whether only the GR-777 shows it.
+    aux: Device = Device {}, aux_left: u64 = 1, aux_right: u64 = 2, aux_shown: bool = false,
+    home: Home = Home {},
+    /// The PDL-50: its list, what it remembers for each song, and the videos.
+    loops: loops.Memory = loops.Memory {},
+    /// Place and size of the PDL-50's list window, and whether it was open.
+    list_window: Vec<f64> = [], list_open: bool = false,
+    /// The N-737: its list, how it plays it, and the FAVORITE keys.
+    pod: pod.Memory = pod.Memory {}, eq_unit: eq.Unit = eq.Unit {},
+    net: netplay.Memory = netplay.Memory {},
+    units: Units = Units {}, media: Media = Media {}, on_top: bool = false,
+    /// How loud each input of the amplifier was, in dB, for the matching.
+    levels: Vec<f64> = [],
+    profiles: Vec<Profile> = [],
+    /// The music chosen last, the newest first, and whether its sleeves lean at the wall.
+    recent: Vec<wall.Sleeve> = [], show_wall: bool = true,
+}
+
+/// The folder of everything the app keeps.
+pub fn folder(home: str) -> str { "${home}/Library/Application Support/KAYATO Blood" }
+
+pub fn load(dir: str) -> Settings needs { std.sys.Fs } {
+    let s = match try std.sys.Fs.read("${dir}/settings.json") { .Ok(raw) => std.json.decode_bytes<Settings>(raw) catch { _ => Settings {} }, .Err(_) => Settings {} }
+    while s.speakers.len() < 3 { s.speakers.push(Device {}) }
+    s.brightness = std.num.min(300, s.brightness); s.contrast = std.num.min(300, s.contrast)
+    s
+}
+/// Writes the file anew and then puts it in the old one's place.
+pub fn save(dir: str, s: Settings) needs { std.sys.Fs } {
+    try {
+        if !std.sys.Fs.exists(dir)? { std.sys.Fs.make_dir_all(dir)? }
+        let part = "${dir}/settings.new"
+        std.sys.Fs.write(part, std.bytes.of_str(std.json.encode(s)))?
+        std.sys.Fs.rename(part, "${dir}/settings.json")?
+    } catch { _ => {} }
+}
+
+/// Is this an entity of Home Assistant in `domain`? Empty is allowed: not set.
+pub fn is_entity(domain: str, e: str) -> bool {
+    if e.is_empty() { return true }
+    if !e.starts_with("${domain}.") || e.len() > domain.len() + 81 || e.len() == domain.len() + 1 { return false }
+    for i in domain.len() + 1..e.len() { let b = e.byte(i); if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_') { return false } }
+    true
+}
+/// http or https, without a name or password in it.
+pub fn is_address(u: str) -> bool {
+    let rest = if u.starts_with("http://") { u[7..u.len()] } else if u.starts_with("https://") { u[8..u.len()] } else { "" }
+    if rest.is_empty() || rest.len() > 200 { return false }
+    for i in 0..rest.len() { let b = rest.byte(i); if b <= ' ' || b == '@' || b == '"' || b >= 127 { return false } }
+    true
+}

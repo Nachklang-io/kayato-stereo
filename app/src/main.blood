@@ -1,0 +1,525 @@
+/// The program: opens the window, loads the fonts and pictures, and hands every event to the rack.
+namespace kayato
+
+const TITLE: str = "KAYATO Stereo System"
+/// The windows: the stack, and the PDL-50's list.
+@derive(Copy, Eq, Show)
+pub enum Win { Main, List }
+
+/// Where the fonts and pictures are: `KAYATO_ASSETS`, or `Resources` of the app bundle.
+priv fn assets_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("KAYATO_ASSETS") is .Some(dir) { return dir }
+    let raw = std.sys.Env.arg0_bytes() ?? return "assets"
+    let exe = std.text.from_utf8_slice(raw.view_of()) catch { _ => return "assets" }
+    let cut = std.text.rfind(exe, "/") catch { _ => return "assets" }
+    "${exe[0..cut]}/../Resources"
+}
+
+/// Loads a PNG file for drawing; none when it is missing or broken.
+priv fn picture(mut w: ui.Window, path: str) -> ui.ImageId needs { std.sys.Fs, ui.WindowHost } {
+    let raw = std.sys.Fs.read(path) catch { _ => return ui.ImageId.none() }
+    match try image.png_decode(raw, image.Caps.default(), .Libpng) {
+        .Ok(pic) => w.upload_image(pic.pixels, pic.w.to_u64(), pic.h.to_u64()),
+        .Err(_) => ui.ImageId.none(),
+    }
+}
+
+/// Loads a PNG file as a print on the model; empty when it is missing.
+priv fn photo(path: str) -> scene.Photo needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read(path) catch { _ => return scene.Photo {} }
+    match try image.png_decode(raw, image.Caps.default(), .Libpng) {
+        .Ok(pic) => scene.Photo { w: pic.w.to_u64(), h: pic.h.to_u64(), px: pic.pixels.clone() },
+        .Err(_) => scene.Photo {},
+    }
+}
+/// Where the logo lies in the picture of the strip: left, top, width, height.
+const STRIP_LOGO: (u64, u64, u64, u64) = (564, 22, 224, 37)
+priv fn prints(dir: str) -> scene.Prints needs { std.sys.Fs } {
+    scene.Prints { badge: photo("${dir}/badge-gold.png"), sticker: photo("${dir}/sticker.png"), strip: photo("${dir}/strip.png") }
+}
+
+/// Draws the turntable alone into a file of raw RGBA pixels, for checking the model. The view comes from
+/// `KAYATO_VIEW`: eye height, lid, arm, lift, record size, looks through each pixel.
+priv fn model(dir: str, path: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    let set: [f32; 6] = [18.0, 0.0, 90.0, 0.0, 30.0, 4.0]
+    if std.sys.Env.var("KAYATO_VIEW") is .Some(text) {
+        let i: u64 = 0
+        for word in text.split(",") {
+            if i < 6 { set[i] = (std.num.parse_f64(word) catch { _ => 0.0 }).to_f32() }
+            i += 1
+        }
+    }
+    let m = scene.Mesh.new()
+    scene.body(mut m)
+    scene.platter(mut m)
+    tt.Motion { record: set[4].to_u64(), yaw: set[2], lift: set[3] / tt.TIP }.build(mut m)
+    let open = set[1] > 0.0
+    let f = scene.Frame { w: 1152.0, h: if open { 860.0 } else { 590.0 }, edge: if open { 790.0 } else { 515.0 }, res: 2.0 }
+    let all = scene.Cut { x: 0, y: 0, w: (f.w * f.res).to_u64(), h: (f.h * f.res).to_u64() }
+    let watch = std.time.Timer.start()
+    let stage = scene.Stage.new(move m)
+    let pic = scene.draw(stage, prints(dir), scene.Eye { up: set[0] }, f, all, scene.Pose { lid: set[1] }, set[5].to_u64())
+    std.sys.Stdio.eprintln("${stage.mesh.tris.len()} triangles, ${all.w} x ${all.h}, ${watch.elapsed_ms()} ms")
+    std.sys.Fs.write(path, pic) catch { _ => return 1 }
+    0
+}
+
+/// Writes everything the graphics card gets for one view of the turntable into files, for tools/shade_check.cpp.
+/// `KAYATO_VIEW`: cover 0 to 1, arm in degrees, lift 0 to 1, record size, seconds of putting it on, turn.
+priv fn stage_files(dir: str, path: str) -> u8 needs { std.sys.Env, std.sys.Fs } {
+    let set: [f32; 6] = [1.0, 90.0, 0.0, 30.0, 0.0, 0.6]
+    if std.sys.Env.var("KAYATO_VIEW") is .Some(text) {
+        let i: u64 = 0
+        for word in text.split(",") { if i < 6 { set[i] = (std.num.parse_f64(word) catch { _ => 0.0 }).to_f32() }; i += 1 }
+    }
+    let m = tt.Motion { open: true, lid: set[0], yaw: set[1], lift: set[2], record: set[3].to_u64(), act: if set[4] > 0.0 { .Put } else { .None }, act_at: set[4], spin: set[5], long: 1200.0, titles: 3 }
+    m.starts[0] = 2.0; m.starts[1] = 405.0; m.starts[2] = 788.0
+    let still = scene.Mesh.new()
+    scene.body(mut still); scene.platter(mut still); scene.controls(mut still, scene.Knobs {})
+    let (yoke, wand, disc) = (scene.Mesh.new(), scene.Mesh.new(), scene.Mesh.new())
+    let o = scene.Place.flat(scene.all(0.0))
+    scene.yoke(mut yoke, o); scene.wand(mut wand, o)
+    if m.record != 0 { scene.disc(mut disc, o, m.record) }
+    let out: [Vec<f32>; 5] = [still.packed(), [], yoke.packed(), disc.packed(), wand.packed()]
+    for i in 0..5u64 { if !keep(path, "mesh${i}", out[i]) { return 1 } }
+    if !keep(path, "look", tt.look(m, .Black, 1.0, tt.swing_height())) { return 1 }
+    let p = prints(dir)
+    for (name, x) in [("badge", p.badge), ("sticker", p.sticker), ("strip", p.strip)] {
+        std.sys.Fs.write("${path}/${name}-${x.w}x${x.h}.rgba", x.px.clone()) catch { _ => return 1 }
+    }
+    0
+}
+priv fn keep(path: str, name: str, v: Vec<f32>) -> bool needs { std.sys.Fs } {
+    let out: Vec<u8> = []
+    for x in v { let b = x.to_bits(); for i in 0..4u32 { out.push(((b >> (i * 8)) & 255).to_u8()) } }
+    std.sys.Fs.write("${path}/${name}.f32", out) catch { _ => return false }
+    true
+}
+
+/// Puts the pictures that are ready where they belong. True when a front is among them.
+priv fn hang(mut s: rack.Rack, mut r: ui.app.Runner<Win, rack.Msg>) -> bool needs { host.Sys, ui.WindowHost } {
+    let news = false
+    while !s.paints.done.is_empty() {
+        let done = s.paints.done.remove(0) catch { _ => break }
+        match move done {
+            .Front { unit, photo } => {
+                r.with_window(Win.Main) { mut w => s.paints.faces[unit.ix()] = w.replace_image(s.paints.faces[unit.ix()], photo.px, photo.w, photo.h) }
+                news = true
+            },
+            .Cover { at, small, big, tint } => {
+                if at == s.paints.cover_at && small.w == 0 { s.paints.cover_there = false; news = true }
+                if at == s.paints.cover_at && small.w > 0 {
+                    r.with_window(Win.Main) { mut w =>
+                        s.paints.cover = w.replace_image(s.paints.cover, small.px, small.w, small.h)
+                        s.paints.cover_big = w.replace_image(s.paints.cover_big, big.px, big.w, big.h)
+                    }
+                    s.paints.tint = tint; s.paints.cover_there = true; news = true
+                }
+            },
+            .Label { under, photo } => { if s.staged { tt.show_photo(if under { tt.UNDER } else { tt.LABEL }, photo); if !under { s.tt.m.wait = 0.0 } } },
+            .Sleeve { key, title, form, photo } => {
+                let (wide, high) = form.size()
+                host.Sys.wall_sleeve(key, std.bytes.of_str(title).view_of(), photo.px.view_of(), photo.w.to_u32(), photo.h.to_u32(), wide.to_f64(), high.to_f64())
+                if !s.paints.made.contains(key) { s.paints.made.push(key) }
+                s.paints.moved = true
+            },
+        }
+        s.paints.count += 1
+    }
+    news
+}
+priv fn paint_of(f: front.Finish) -> scene.Paint { match f { .Black => .Black, .Silver => .Silver, .Gold => .Gold } }
+
+/// Waits until a helper has stopped.
+priv fn finish<T>(move t: std.Result<std.sys.Thread<()>, std.sys.Thread.SpawnError<std.sync.Shared<std.sync.Mutex<T>>>>) {
+    match move t {
+        .Ok(h) => std.sys.Thread.join(move h),
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            std.sync.Shared.release_mutex(move arg)
+        },
+    }
+}
+
+/// The system's dialog for audio files; empty when nothing was chosen.
+priv fn ask_files(unit: front.Unit) -> Vec<str> needs { ui.desktop.Host } {
+    let picked = ui.desktop.open_files(ui.desktop.OpenFileOptions {
+        title: .Some(if unit == .Tt { "One audio file per side" } else if unit == .Deck { "A recording for the cassette" } else { "Audio files for the CD" }), allows_multiple: unit != .Deck,
+        allowed_extensions: ["mp3", "m4a", "aac", "wav", "aif", "aiff", "flac", "caf"],
+    }) catch { _ => return [] }
+    let files = picked ?? []
+    if unit == .Tt { while files.len() > 2 { let _ = files.pop() catch { _ => break } } }
+    files
+}
+
+/// Writes a film of the turntable as raw RGBA pictures in a row, 15 a second: cover up, start, play.
+priv fn film(dir: str, path: str) -> u8 needs { std.sys.Fs, std.tasks.Tasks } {
+    let t = tt.Turntable.new()
+    t.set(tt.Record { sides: [tt.Side { secs: 1200.0 }] })
+    t.m.open = false; t.m.lid = 0.0
+    let art = prints(dir)
+    let still = scene.Mesh.new()
+    scene.body(mut still)
+    scene.platter(mut still)
+    for i in 0..165u64 {
+        if i == 8 { t.m.open = true }
+        if i == 34 { t.start() }
+        if i == 125 { t.start() }
+        t.step(1.0 / 15.0)
+        let m = scene.Mesh { tris: still.tris.clone() }
+        t.m.build(mut m)
+        let g = t.m.frame()
+        let f = scene.Frame { w: tt.WIDE, h: 854.0, edge: 854.0 - g.h + g.edge, res: 0.75 }
+        let pic = scene.draw(scene.Stage.new(move m), art, t.m.eye(), f, scene.Cut { x: 0, y: 0, w: 975, h: 640 }, t.m.pose(), 2)
+        std.sys.Fs.write("${path}/${i + 1000}.raw", pic) catch { _ => return 1 }
+    }
+    0
+}
+
+/// Draws one unit's front into a file of raw RGBA pixels, for checking it: `KAYATO_VIEW` is unit, width, finish.
+priv fn front_file(dir: str, path: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let set: [f64; 3] = [8.0, 1140.0, 0.0]
+    if std.sys.Env.var("KAYATO_VIEW") is .Some(text) {
+        let i: u64 = 0
+        for word in text.split(",") { if i < 3 { set[i] = std.num.parse_f64(word) catch { _ => 0.0 } }; i += 1 }
+    }
+    let u = front.UNITS[set[0].to_u64()]
+    let w = set[1].to_u64()
+    let h = (std.f64.round((u.height() + front.FEET).to_f64() * set[1] / 1140.0)).to_u64()
+    let watch = std.time.Timer.start()
+    let all = front.Fronts.load()
+    let pic = front.front_picture(u, all.sheet[u.ix()], stock(dir), front.Look { finish: if set[2] > 1.0 { .Gold } else if set[2] > 0.0 { .Silver } else { .Black } }, w, h)
+    std.sys.Stdio.eprintln("${w}x${h} ${watch.elapsed_ms()} ms")
+    std.sys.Fs.write(path, pic.px.clone()) catch { _ => return 1 }
+    0
+}
+priv fn stock(dir: str) -> front.Stock needs { std.sys.Fs } {
+    front.Stock { badge: photo("${dir}/badge.png"), foot: scene.Photo { px: front.foot_picture(), w: front.FOOT_W, h: front.FOOT_H }, logo: photo("${dir}/cd-logo.png") }
+}
+
+/// Does what needs a dialog of the system or its list of devices.
+priv fn errand(mut s: rack.Rack, dir: str) needs { host.Sys, ui.desktop.Host, std.sys.Fs } {
+    let what = s.errand
+    s.errand = .None
+    match what {
+        .None => {},
+        .Outputs | .Inputs => { for d in host.devices(what == .Inputs) { s.options.devices.push(setup.Device { uid: d.0.clone(), name: d.1.clone(), channels: d.2, now: d.3 }) } },
+        .Privacy => host.Sys.privacy_open(),
+        .Token => {
+            let (title, text, ok, no) = (std.bytes.of_str(s.words.t("Access token")), std.bytes.of_str(s.words.t("Long-lived token from Home Assistant: Profile → Security → Long-lived access tokens. It is kept in the keychain of this Mac only.")), std.bytes.of_str(s.words.t("Save")), std.bytes.of_str(s.words.t("Cancel")))
+            let got = host.Sys.token_ask(0, title.view_of(), text.view_of(), ok.view_of(), no.view_of())
+            s.options.has_token = host.Sys.token_has(0) != 0
+            s.options.bad = got < 0
+            s.options.note = s.words.t(if got == 1 { "Token stored in the keychain." } else if got == 0 { "" } else { "That does not look like an access token" })
+            if got == 1 { s.home_asks.push(.Look) }
+        },
+        .TubeKey => {
+            let (title, text, ok, no) = (std.bytes.of_str(s.words.t("YouTube API key")), std.bytes.of_str(s.words.t("Your own key for the YouTube Data API v3, from console.cloud.google.com. It is kept in the keychain of this Mac only and sent to YouTube only.")), std.bytes.of_str(s.words.t("Save")), std.bytes.of_str(s.words.t("Cancel")))
+            let got = host.Sys.token_ask(1, title.view_of(), text.view_of(), ok.view_of(), no.view_of())
+            s.tube.look = true
+            if got != 0 { s.tube.note = s.words.t(if got == 1 { "Key stored in the keychain." } else { "That does not look like an API key" }) }
+        },
+        .TubeDrop => { let _ = host.Sys.token_drop(1); s.tube.look = true; s.tube.note = s.words.t("Key deleted.") },
+        .Logo => {
+            let picked = ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some(s.words.t("Unit logo")), allows_multiple: false, allowed_extensions: ["png", "webp", "svg", "jpg", "jpeg"] }) catch { _ => return }
+            let files = picked ?? []
+            if files.is_empty() { return }
+            let into: Vec<u8> = Vec.filled(1040 * 320 * 4, 0u8)
+            let size: [i32; 2] = [0; 2]
+            if host.Sys.picture(std.bytes.of_str(files[0]).view_of(), 1040, 320, mut into.view_of_mut(), mut size) == 0 || size[0] < 1 || size[1] < 1 { s.tell(s.words.t("The picture cannot be read")); return }
+            // the logo is kept as plain pixels with its width in front
+            let out: Vec<u8> = [(size[0] & 255).to_u8(), (size[0] >> 8).to_u8()]
+            for i in 0..(size[0] * size[1] * 4).to_u64() { out.push(into[i]) }
+            std.sys.Fs.make_dir_all(dir) catch { _ => {} }
+            std.sys.Fs.write("${dir}/logo.rgba", out) catch { _ => { s.tell(s.words.t("The picture cannot be read")); return } }
+            s.set.own_logo = true; s.logo_changed = true
+        },
+    }
+}
+/// The logo that was chosen; empty when there is none.
+priv fn own_logo(dir: str) -> scene.Photo needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read("${dir}/logo.rgba") catch { _ => return scene.Photo {} }
+    if raw.len() < 6 { return scene.Photo {} }
+    let w = raw[0].to_u64() + raw[1].to_u64() * 256
+    if w == 0 || (raw.len() - 2) % (w * 4) != 0 { return scene.Photo {} }
+    let px: Vec<u8> = []
+    for i in 2..raw.len() { px.push(raw[i]) }
+    scene.Photo { w, h: (raw.len() - 2) / (w * 4), px: move px }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, ui.desktop.Host.Live, std.sys.Threads.Live, host.Sys, std.tasks.PoolTasks } {
+        let dir = assets_dir()
+        if std.sys.Env.var("KAYATO_MODEL") is .Some(path) { return model(dir, path) }
+        if std.sys.Env.var("KAYATO_STAGE") is .Some(path) { return stage_files(dir, path) }
+        if std.sys.Env.var("KAYATO_FRONT") is .Some(path) { return front_file(dir, path) }
+        if std.sys.Env.var("KAYATO_FILM") is .Some(path) { return film(dir, path) }
+        let r = ui.app.Runner.open<Win, rack.Msg>()
+        defer r.close()
+        for i in 0..front.FONTS.len {
+            r.font(front.MICRO + i.to_u8(), "${dir}/${front.FONTS[i]}")
+            r.font(front.MICRO + (front.FONTS.len + i).to_u8(), "${dir}/small-${front.FONTS[i]}")
+        }
+        let s = rack.Rack.new()
+        // what was kept; runs for pictures neither read nor write it
+        let kept_in = if std.sys.Env.var("KAYATO_TALL").is_some() { "" } else if std.sys.Env.var("KAYATO_KEEP") is .Some(k) { k.clone() } else if std.sys.Env.var("HOME") is .Some(home) { setup.folder(home) } else { "" }
+        s.mac_german = host.Sys.german() != 0
+        s.speak()
+        let screen: [f64; 5] = [0.0; 5]
+        host.Sys.window_room(mut screen)
+        // a larger screen for pictures of the whole rack
+        s.room = if std.sys.Env.var("KAYATO_TALL").is_some() { ui.Size { w: 1300.0, h: 2900.0 } } else { ui.Size { w: screen[2].to_f32(), h: screen[3].to_f32() } }
+        s.fit()
+        if std.sys.Env.var("KAYATO_ZOOM") is .Some(z) { s.zoom_to((std.num.parse_f64(z) catch { _ => 1.0 }).to_f32()) }
+        if !kept_in.is_empty() { s.take_over(setup.load(kept_in)); if s.go_to.is_some() { s.to_floor = false } }
+        let saved = s.keep()
+        let save_at: f64 = 0.0
+        if std.sys.Env.var("KAYATO_LANG") is .Some(l) { s.set.language = l.clone(); s.speak() }
+        if std.sys.Env.var("KAYATO_MENU") is .Some(m) { if m == "settings" { s.option(.Open) } else if m == "stations" { s.seek(.Open) } else if m == "pod" { s.show_unit(.Zs); s.pod.press("zsOptical"); s.pod.press("zsVolUp"); s.pod.step(5.0) } else if m == "ir" { s.menu = .Infrared } else if m == "net" || m == "netbig" {
+            s.show_unit(.Np); s.net.press("npPower")
+            s.net.use(netplay.List { name: "Evening mix", kind: "playlist", id: "x", songs: [spotify.Song { title: "A blue song – The Band", uri: "spotify:track:x", secs: 251.0 }, spotify.Song { title: "The next one – The Band", uri: "spotify:track:y", secs: 200.0 }] })
+            for _ in 0..1500 { s.net.step(0.033) }
+            s.net.told(spotify.Facts { uri: "spotify:track:x", name: "A blue song", artists: [("a", "The Band")], album: "Colours", album_id: "k", date: "1977-02-04", no: 3, of: 9, liked: .Some(true) })
+            s.net.press("npShuf"); s.net.press("npRep")
+            if m == "netbig" { s.menu = .Big }
+        } else if m == "loops" || m == "list" || m == "videos" { s.show_unit(.Lt); s.loops.press("ltPower"); s.loops.use("PRACTICE", "Band", "playlist", [loops.Song { title: "A long title of a song that does not fit into the line – The Band", secs: 251.0, uri: "spotify:track:x" }, loops.Song { title: "Two", secs: 200.0, uri: "spotify:track:y" }]); for _ in 0..1500 { s.loops.step(0.033) }; s.loops.press("ltIn"); for _ in 0..900 { s.loops.step(0.033) }; s.loops.press("ltOut"); s.loops.press("ltSlow"); if m == "videos" { s.source("ltYt"); s.tube.has_key = true; s.tube.hits = [tube.Hit { id: "abcdefghijk", title: "A video that was found", channel: "Some channel" }] } } else { s.menu = .Units; s.profile(.Ask); s.profile(.Store); s.menu = .Units } }
+        // for pictures: the machines with something in them
+        if std.sys.Env.var("KAYATO_SHOW") is .Some(show) {
+            s.deck.cass = .Some(deck.Cassette.blank(if show == "metal" { .Metal } else if show == "chrome" { .CrO2 } else { .Normal }))
+            s.deck.pos = 600.0
+            s.deck.power = true
+            s.cd.open = show == "open"
+            s.cd.disc = .Some(cd.Disc { title: "MY CD", tracks: [] })
+            let long: Vec<(f64, sound.Track)> = [(2.0, sound.Track { title: "One", secs: 400.0 }), (405.0, sound.Track { title: "Two", secs: 380.0 }), (788.0, sound.Track { title: "Three", secs: 412.0 })]
+            s.tt.set(tt.Record { name: "MY RECORD", sides: [tt.Side { secs: 1200.0, cuts: move long }] })
+            s.eq.press("eqPower")
+            s.tuner.press("tuPower")
+            s.tuner.press("tuP2")
+            for _ in 0..60 { s.tuner.step(0.033) }
+            s.eq.press("eqM0")
+            s.tt.m.open = show == "open"
+            if show != "open" { s.tt.m.lid = 0.0 }
+            if std.sys.Env.var("KAYATO_COMPACT").is_some() { s.amp.compact = true }
+            if show == "music" { s.music.signed_in = true; s.listen(.Open { unit: .Cd }) }
+            if show == "open" { s.tt.start() }
+            if show == "open" { s.deck.door = true }
+            for _ in 0..40 { s.deck.step(0.033); s.cd.step(0.033) }
+            if show == "open" { for _ in 0..300 { s.tt.step(0.033) } }
+        }
+        s.model.prints = prints(dir)
+        let studio = std.sync.Shared.new_mutex(sound.Studio.new())
+        let player = std.sys.Thread.spawn(studio.share(), std.sys.Thread.Options { name: .Some("sound") }, { move st => sound.play(st); std.sync.Shared.release_mutex(move st) })
+        let loader = std.sys.Thread.spawn(studio.share(), std.sys.Thread.Options { name: .Some("loader") }, { move st => sound.load(st); std.sync.Shared.release_mutex(move st) })
+        let tuner = std.sys.Thread.spawn(studio.share(), std.sys.Thread.Options { name: .Some("radio") }, { move st => sound.tune(st); std.sync.Shared.release_mutex(move st) })
+        let finder = std.sys.Thread.spawn(studio.share(), std.sys.Thread.Options { name: .Some("stations") }, { move st => sound.look_up(st); std.sync.Shared.release_mutex(move st) })
+        let recorder = std.sys.Thread.spawn(studio.share(), std.sys.Thread.Options { name: .Some("recorder") }, { move st => sound.record(st); std.sync.Shared.release_mutex(move st) })
+        let desk = std.sync.Shared.new_mutex(spotify.Desk.new(std.sys.Env.var("HOME") ?? ""))
+        let spotter = std.sys.Thread.spawn(desk.share(), std.sys.Thread.Options { name: .Some("spotify") }, { move d => spotify.help(d); std.sync.Shared.release_mutex(move d) })
+        if std.sys.Env.var("HOME") is .Some(home) { std.sync.Shared.with_mutex(studio) { mut st => st.folder = "${home}/Music/KAYATO Aufnahmen" } }
+        let easel = std.sync.Shared.new_mutex(wall.Desk { assets: dir.clone(), stock: stock(dir) })
+        let painter = std.sys.Thread.spawn(easel.share(), std.sys.Thread.Options { name: .Some("painter") }, { move d => wall.paint(d); std.sync.Shared.release_mutex(move d) })
+        let stage = std.sync.Shared.new_mutex(tt.Stage {})
+        let drawer = std.sys.Thread.spawn(stage.share(), std.sys.Thread.Options { name: .Some("turntable") }, { move g => tt.draw_stage(g, tt.swing_height()); std.sync.Shared.release_mutex(move g) })
+        let house = std.sync.Shared.new_mutex(home.Desk.new())
+        let keeper = std.sys.Thread.spawn(house.share(), std.sys.Thread.Options { name: .Some("home") }, { move d => home.help(d); std.sync.Shared.release_mutex(move d) })
+        let shelf = std.sync.Shared.new_mutex(tube.Desk {})
+        let seeker = std.sys.Thread.spawn(shelf.share(), std.sys.Thread.Options { name: .Some("youtube") }, { move d => tube.help(d); std.sync.Shared.release_mutex(move d) })
+        if s.set.own_logo { s.logo_changed = true }
+        let ready = false
+        let (dressed, on_top, fitted, stood) = (false, false, true, 4u64)
+        let sunk: (f64, f64) = (0.0, 0.0)
+        let laid = false
+        // for pictures: the list instead of the stack
+        let only_list = (std.sys.Env.var("KAYATO_MENU") ?? "") == "list"
+        let size = s.window()
+        s.stepped = host.Sys.clock()
+        loop {
+            let more = r.next(mut s,
+                { s, mut sh =>
+                    let (w, h) = s.window()
+                    sh.window_with(Win.Main, TITLE, ui.app.WindowSpec { kind: .FloatingPanel { size: ui.app.Size.new(w, h), focus: .Activating, close: .Close } })
+                    if s.list.open {
+                        let b: [f32; 2] = if s.set.list_window.len() == 4 { [s.set.list_window[2].to_f32(), s.set.list_window[3].to_f32()] } else { [380.0, 460.0] }
+                        sh.window_with(Win.List, s.list_title(), ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size.new(b[0], b[1]), min: .Some(ui.app.Size.new(260.0, 160.0)) } })
+                        sh.on_close(.List { act: .Close })
+                        sh.on_change() { i => .List { act: .Size { h: i.h } } }
+                    }
+                    sh.every("tick", std.time.millis(if s.calm() { 250 } else { 33 }), .Tick)
+                },
+                { id, s, mut v => if id == Win.List || only_list { rack.draw_list(s, mut v) } else { rack.draw(s, mut v) } },
+                { mut s, move m, mut _c =>
+                    if m is .Tick {
+                        // the same clock as the graphics card's thread: `stepped` is the moment that the parts are right for
+                        let now = host.Sys.clock()
+                        s.dt = std.num.clamp((now - s.stepped).to_f32(), 0.0, if s.calm() { 0.3 } else { 0.1 })
+                        s.stepped = now
+                    }
+                    rack.update(mut s, move m)
+                },
+            )
+            if !more || s.quit || (ready && !r.is_open(Win.Main)) { break }
+            // the list's window: where it was, and where it is
+            if s.list.open {
+                let title = std.bytes.of_str(s.list_title())
+                if !laid && r.is_open(Win.List) { laid = s.set.list_window.len() != 4 || host.Sys.window_lay(title.view_of(), s.set.list_window.view_of()) != 0 }
+                if s.list.raise { s.list.raise = false; host.Sys.window_raise(title.view_of()) }
+                let at: [f64; 4] = [0.0; 4]
+                if laid && host.Sys.window_where(title.view_of(), mut at) != 0 { s.set.list_window = at.to_vec() }
+            } else { laid = false }
+            if !dressed {
+                dressed = host.Sys.window_dress(std.bytes.of_str(TITLE).view_of()) != 0
+                if dressed && (try std.sys.Fs.read("${dir}/turntable.metal")) is .Ok(program) { s.staged = tt.open_stage(program.view_of(), s.model.prints) }
+                // pictures without a screen show the stack alone
+                if dressed && std.sys.Env.var("KAYATO_TALL").is_none() { s.snug = false }
+            }
+            if s.go_to is .Some(p) && dressed && fitted && s.window() == size { host.Sys.window_put(p.0, p.1, s.shut_high()); stood = 0; s.go_to = .None }
+            if s.to_floor && dressed && fitted && s.window() == size {
+                let foot: [f64; 2] = [0.0; 2]
+                host.Sys.window_foot(mut foot)
+                host.Sys.window_put(foot[0], screen[1], s.shut_high())
+                stood = 0
+                s.to_floor = false
+            }
+            if s.go_to is .None && dressed && fitted {
+                let foot: [f64; 2] = [s.foot_x, s.foot_y]
+                host.Sys.window_foot(mut foot)
+                s.foot_x = foot[0]; s.foot_y = foot[1]
+            }
+            errand(mut s, kept_in)
+            if !s.link.is_empty() { host.open_url(s.link); s.link = "" }
+            // the PDL-50's video window
+            for t in s.loops.tells {
+                match t {
+                    .Show { id, from, play } => { let w: [f64; 4] = [0.0; 4]; if s.loops.m.window.len() == 4 { for i in 0..4u64 { w[i] = s.loops.m.window[i] } }; let _ = host.Sys.video_show(std.bytes.of_str(id).view_of(), from, if play { 1 } else { 0 }, w) },
+                    .Pause => host.Sys.video_do(0, 0.0), .Play => host.Sys.video_do(1, 0.0), .Seek { to } => host.Sys.video_do(2, to),
+                    .Rate { x } => host.Sys.video_do(3, x), .Volume { x } => host.Sys.video_do(4, x), .Close => host.Sys.video_do(5, 0.0),
+                }
+            }
+            s.loops.tells = []
+            let (said, yt, title) = host.video_news()
+            if said[10] > 100.0 { s.loops.m.window = [said[8], said[9], said[10], said[11]] }
+            s.loops.watch(loops.Video { open: said[0] != 0.0, ready: said[1] != 0.0, id: yt, state: said[2].to_i64(), time: said[3], age: said[4], secs: said[5], rate: said[6], fault: said[7].to_i64(), title }, s.amp.lets_through(4).to_f64())
+            if !s.loops.again.is_empty() { s.wants.push(sound.Want { unit: .Lt, files: s.loops.again.clone() }); s.loops.again = [] }
+            if s.token_off { s.token_off = false; let _ = host.Sys.token_drop(0); s.options.has_token = false; s.options.note = s.words.t("Token deleted."); s.options.bad = false }
+            if s.logo_changed {
+                s.logo_changed = false
+                let logo = if s.set.own_logo { own_logo(kept_in) } else { scene.Photo {} }
+                if logo.w == 0 { s.set.own_logo = false; logo = photo("${dir}/badge.png") }
+                std.sync.Shared.with_mutex(easel) { mut d => d.badge = .Some(front.framed(logo, 432, 66)) }
+                s.repaint()
+                // the turntable carries it twice: on the cover, and on the strip along the front edge
+                let own = s.set.own_logo
+                s.model.prints.badge = if own { front.framed(logo, 432, 66) } else { photo("${dir}/badge-gold.png") }
+                s.model.prints.strip = photo("${dir}/strip.png")
+                if own { front.lay_in(mut s.model.prints.strip, front.framed(logo, STRIP_LOGO.2, STRIP_LOGO.3), STRIP_LOGO.0, STRIP_LOGO.1) }
+                s.model.dressed += 1; s.paints.count += 1
+                if s.staged { tt.show_photo(tt.BADGE, s.model.prints.badge); tt.show_photo(tt.STRIP, s.model.prints.strip) }
+            }
+            std.sync.Shared.with_mutex(house) { mut d => s.rooms(mut d) }
+            std.sync.Shared.with_mutex(shelf) { mut d => s.watch_tube(mut d) }
+            if !kept_in.is_empty() && s.stepped - save_at > 2.0 {
+                save_at = s.stepped
+                let k = s.keep()
+                if k != saved { setup.save(kept_in, k); saved = move k }
+            }
+            if s.carry is .Some(start) { host.Sys.window_carry(if start { 1 } else { 0 }); s.carry = .None }
+            if s.window() != size { size = s.window(); fitted = false; stood = 0 } else { fitted = true; if stood < 4 { stood += 1 } }
+            // the open turntable shall be on the screen; and once more a little after a change of size, should the system
+            // have moved the window with it
+            let sinks = s.sinks()
+            if fitted && (stood == 1 || stood == 3 || sinks != sunk) { sunk = sinks; host.Sys.window_stand(sinks.0, sinks.1) }
+            host.Sys.window_solid(s.window().0.to_f64(), if s.menu == .None { s.solid().1.to_f64() } else { s.window().1.to_f64() })
+            let out: [f64; 4] = [0.0; 4]
+            s.near = host.Sys.window_seen(mut out) != 0
+            for i in 0..4u64 { s.beyond[i] = out[i].to_f32() }
+            if s.on_top != on_top { on_top = s.on_top; host.Sys.window_on_top(if on_top { 1 } else { 0 }) }
+            let fade = std.sync.Shared.with_mutex(studio) { mut st => s.sync(mut st); st.engine.cd.fade.cur }
+            std.sync.Shared.with_mutex(desk) { mut d => s.talk(mut d, fade) }
+            s.show()
+            if s.ask is .Some(unit) {
+                s.ask = .None
+                let files = ask_files(unit)
+                if !files.is_empty() {
+                    if unit == .Cd { s.cd.loading() }
+                    std.sync.Shared.with_mutex(studio) { mut st => st.want.push(sound.Want { unit, files: move files }) }
+                }
+            }
+            for w in s.wants { std.sync.Shared.with_mutex(studio) { mut st => st.want.push(sound.Want { unit: w.unit, files: w.files.clone(), back: w.back }) } }
+            s.wants = []
+            // the pictures: fronts in the size of the screen, labels, sleeves
+            host.Sys.window_room(mut screen)
+            if std.sys.Env.var("KAYATO_TALL").is_none() && screen[3] > 100.0 { s.room = ui.Size { w: screen[2].to_f32(), h: screen[3].to_f32() } }
+            s.paints.dots = if screen[4] > 0.0 { screen[4].to_f32() } else { 1.0 }
+            s.want_fronts()
+            s.want_labels()
+            s.want_cover()
+            std.sync.Shared.with_mutex(easel) { mut d => s.trade(mut d) }
+            let news = hang(mut s, mut r)
+            if news { r.invalidate_all() }
+            // the wall behind the stack
+            if s.paints.moved {
+                s.paints.moved = false
+                let row: Vec<u64> = []
+                for x in s.wall { if s.paints.made.contains(x.key()) { row.push(x.key()) } }
+                host.Sys.wall_row(row.view_of())
+            }
+            host.Sys.wall_scale((s.zoom * scene.PT).to_f64(), if s.show_wall { 1 } else { 0 })
+            let picked = host.Sys.wall_picked()
+            if picked != 0 { s.choose_again(picked); s.wake() }
+            // the turntable: the graphics card's thread gets its parts and moves them on by itself
+            if s.staged {
+                let (m, since, changes) = (s.tt.m, s.stepped, s.paints.count)
+                std.sync.Shared.with_mutex(stage) { mut g => g.m = m; g.since = since; g.changes = changes; g.paint = paint_of(s.panel.look.finish); g.bright = s.panel.look.bright; g.ready = true }
+                let high = tt.swing_height()
+                let on = !s.hidden[front.Unit.Tt.ix()]
+                let k: f64 = if on { s.zoom.to_f64() } else { 0.0 }
+                let box: [f64; 4] = [0.0, (s.ground() + s.under_tt()).to_f64(), tt.WIDE.to_f64() * k, high.to_f64() * k]
+                host.Sys.stage_place(box)
+            } else {
+                let moved = false
+                r.with_window(Win.Main) { mut w => moved = s.model.refresh(s.tt.m, mut w) }
+                if moved { r.invalidate_all() }
+            }
+            if !ready {
+                ready = true
+                r.with_window(Win.Main) { mut w =>
+                    s.art.logo = picture(mut w, "${dir}/cd-logo.png")
+                    s.art.door = w.upload_image(front.metal_picture(332, 236), 332, 236)
+                    s.art.disc = w.upload_image(front.disc_picture(), front.DISC_W, front.DISC_H)
+                    s.art.shell = [
+                        w.upload_image(front.shell_picture(.Normal), front.SHELL_W, front.SHELL_H),
+                        w.upload_image(front.shell_picture(.CrO2), front.SHELL_W, front.SHELL_H),
+                        w.upload_image(front.shell_picture(.Metal), front.SHELL_W, front.SHELL_H),
+                    ]
+                }
+                r.invalidate_all()
+            }
+        }
+        if !kept_in.is_empty() { let k = s.keep(); if k != saved { setup.save(kept_in, k) } }
+        // a running recording is finished before the program ends
+        s.deck.stop()
+        std.sync.Shared.with_mutex(studio) { mut st => s.sync(mut st); st.quit = true }
+        std.sync.Shared.with_mutex(desk) { mut d => d.quit = true }
+        std.sync.Shared.with_mutex(easel) { mut d => d.quit = true }
+        std.sync.Shared.with_mutex(house) { mut d => d.quit = true }
+        std.sync.Shared.with_mutex(shelf) { mut d => d.quit = true }
+        std.sync.Shared.with_mutex(stage) { mut g => g.quit = true }
+        finish(move seeker)
+        std.sync.Shared.release_mutex(move shelf)
+        finish(move keeper)
+        std.sync.Shared.release_mutex(move house)
+        finish(move painter)
+        finish(move drawer)
+        std.sync.Shared.release_mutex(move easel)
+        std.sync.Shared.release_mutex(move stage)
+        finish(move player)
+        finish(move loader)
+        finish(move recorder)
+        finish(move tuner)
+        finish(move finder)
+        finish(move spotter)
+        std.sync.Shared.release_mutex(move desk)
+        std.sync.Shared.release_mutex(move studio)
+        0
+    }
+}

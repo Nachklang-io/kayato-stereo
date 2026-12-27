@@ -1,0 +1,215 @@
+/// The amplifier A-676: selectors, tone, loudness, DIRECT, the loop for the equalizer, phono input,
+/// speaker relay, and the level matching of its inputs.
+namespace amp
+
+/// Attenuation as printed round the volume knob, evenly spread from silence (left) to 0 dB (right).
+const VOL_DB: [f32; 31] = [999.0, 80.0, 70.0, 62.0, 56.0, 52.0, 48.0, 44.0, 40.0, 36.0, 32.0, 28.0, 24.0, 21.0, 18.0, 16.0, 14.0, 13.0, 12.0, 11.0, 10.0, 9.0, 8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0, 0.0]
+/// Loudness every input is brought to: mean power above 100 Hz, in dB.
+const TARGET: f32 = -18.0
+
+priv fn from_db(db: f32) -> f32 { std.f32.pow(10.0, db / 20.0) }
+priv fn vol_step(i: u64) -> f32 { if i == 0 { 0.0 } else { from_db(2.3 - VOL_DB[i]) } }
+/// Gain for the volume knob at 0 to 1; 2.3 dB of headroom at the right stop.
+pub fn vol_gain(v: f32) -> f32 {
+    let x = std.num.clamp(v, 0.0, 1.0) * 30.0
+    let i = std.num.min(29, x.to_u64())
+    vol_step(i) + (vol_step(i + 1) - vol_step(i)) * (x - i.to_f32())
+}
+
+/// What the matching has learned about one input.
+@derive(Copy)
+priv struct Heard { db: f32 = -18.0, n: u64 = 0, peak: f32 = 0.5 }
+
+pub struct Amp {
+    power: bool = false,
+    /// The speaker relay has closed.
+    relay: bool = false,
+    priv wait: f32 = 0.0,
+    /// Position in [[engine.INPUTS]].
+    input: u64 = 2,
+    /// SPOTIFY, PRACTICE, SOURCE, OFF, CD, TUNER.
+    rec: u64 = 2,
+    vol: f32 = 0.4,
+    /// OFF, A, B, A+B.
+    spk: u64 = 1,
+    bass: f32 = 0.0,
+    treble: f32 = 0.0,
+    bal: f32 = 0.0,
+    loud: bool = false,
+    adpt: bool = false,
+    direct: bool = false,
+    /// MC with subsonic filter, MC, MM, MM with subsonic filter.
+    phono: u64 = 2,
+    phones: bool = false,
+    /// The low view with keys and sliders instead of the full front.
+    compact: bool = false,
+    priv heard: [Heard; 7] = [Heard {}, Heard {}, Heard {}, Heard {}, Heard {}, Heard {}, Heard {}],
+    /// The music plays past the engine: what the engine hears then is noise only, which teaches the matching nothing.
+    past: bool = false,
+    priv last: u64 = 99,
+    priv since: f32 = 0.0,
+    /// Clicks of switches still to be heard.
+    priv clicks: Vec<f32> = [],
+}
+pub fn Amp.new() -> Amp { Amp {} }
+
+pub fn Amp.press(mut a: Amp, id: str) {
+    match id {
+        "ampPower" => {
+            a.power = !a.power
+            a.relay = false
+            a.wait = 3.0
+            if !a.power { a.clicks.push(0.2) }
+        },
+        "ampLoud" => { a.loud = !a.loud },
+        "ampAdpt" => { a.adpt = !a.adpt },
+        "ampDirect" => { a.direct = !a.direct },
+        "ampPhones" => { a.phones = !a.phones },
+        "ampView" => { a.compact = !a.compact },
+        "amcKey0" => { a.loud = !a.loud }, "amcKey1" => { a.adpt = !a.adpt }, "amcKey2" => { a.direct = !a.direct },
+        // SPEAKERS like the selector: one of A, B, A+B; the lit key again is OFF
+        "amcKey3" => a.speak(1), "amcKey4" => a.speak(2), "amcKey5" => a.speak(3),
+        "amcIn0" => a.listen(0), "amcIn1" => a.listen(1), "amcIn2" => a.listen(2), "amcIn3" => a.listen(3), "amcIn4" => a.listen(4), "amcIn5" => a.listen(5), "amcIn6" => a.listen(6),
+        "amcRec0" => { a.rec = 0 }, "amcRec1" => { a.rec = 1 }, "amcRec2" => { a.rec = 2 }, "amcRec3" => { a.rec = 3 }, "amcRec4" => { a.rec = 4 }, "amcRec5" => { a.rec = 5 },
+        _ => {},
+    }
+}
+
+priv fn Amp.speak(mut a: Amp, i: u64) { a.spk = if a.spk == i { 0 } else { i }; a.clicks.push(0.2) }
+priv fn Amp.listen(mut a: Amp, i: u64) { a.input = i; a.clicks.push(0.05) }
+/// The volume as the compact view writes it.
+pub fn Amp.volume_text(a: Amp) -> str {
+    let x = std.num.clamp(a.vol, 0.0, 1.0) * 30.0
+    let i = std.num.min(29, x.to_u64())
+    let f = x - i.to_f32()
+    if i == 0 && f < 0.5 { return "−∞ dB" }
+    let from = if i == 0 { 90.0 } else { VOL_DB[i] }
+    let db = from + (VOL_DB[i + 1] - from) * f
+    if db < 0.05 { return "0 dB" }
+    if db < 9.95 { let t = std.f32.round(db * 10.0).to_u64(); "−${t / 10}.${t % 10} dB" } else { "−${std.f32.round(db).to_u64()} dB" }
+}
+priv fn tone_text(v: f32) -> str { let n = std.f32.round(std.f32.abs(v) * 10.0).to_u64(); if n == 0 { "0 dB" } else { "${if v > 0.0 { "+" } else { "−" }}${n} dB" } }
+priv fn balance_text(v: f32) -> str { if std.f32.abs(v) < 0.025 { "CENTER" } else { "${if v < 0.0 { "L" } else { "R" }} ${std.f32.round(std.f32.abs(v) * 100.0).to_u64()}" } }
+
+pub fn Amp.dial(a: Amp, id: str) -> Option<front.Dial> {
+    match id {
+        "ampRec" => .Some(front.Dial { at: a.rec.to_f32() / 5.0, steps: 6, a0: -90.0, a1: 60.0 }),
+        "ampIn" => .Some(front.Dial { at: a.input.to_f32() / 6.0, steps: 7, a0: -60.0, a1: 120.0 }),
+        "ampVol" => .Some(front.Dial { at: a.vol, a0: -150.0, a1: 150.0, sens: 260.0, notch: 0.01 }),
+        "ampSpk" => .Some(front.Dial { at: a.spk.to_f32() / 3.0, steps: 4, a0: -40.0, a1: 80.0 }),
+        "ampBass" => .Some(front.Dial { at: (a.bass + 1.0) / 2.0, detent: true }),
+        "ampTreble" => .Some(front.Dial { at: (a.treble + 1.0) / 2.0, detent: true }),
+        "ampBal" => .Some(front.Dial { at: (a.bal + 1.0) / 2.0, detent: true }),
+        "amcVol" => .Some(front.Dial { at: a.vol, a0: 0.0, a1: 1.0, notch: 0.01 }),
+        "amcBass" => .Some(front.Dial { at: (a.bass + 1.0) / 2.0, a0: 0.0, a1: 1.0, detent: true }),
+        "amcTreble" => .Some(front.Dial { at: (a.treble + 1.0) / 2.0, a0: 0.0, a1: 1.0, detent: true }),
+        "amcBal" => .Some(front.Dial { at: (a.bal + 1.0) / 2.0, a0: 0.0, a1: 1.0, detent: true }),
+        "ampPhono" => .Some(front.Dial { at: a.phono.to_f32() / 3.0, steps: 4, a0: -40.0, a1: 65.0 }),
+        _ => .None,
+    }
+}
+/// Turns a knob to `x`, 0 to 1 of its way.
+pub fn Amp.turn(mut a: Amp, id: str, x: f32) {
+    match id {
+        "ampRec" => { a.rec = std.f32.round(x * 5.0).to_u64(); a.clicks.push(0.06) },
+        "ampIn" => { a.input = std.f32.round(x * 6.0).to_u64(); a.clicks.push(0.06) },
+        "ampVol" | "amcVol" => { a.vol = x },
+        "ampSpk" => { a.spk = std.f32.round(x * 3.0).to_u64(); a.clicks.push(0.2) },
+        "ampBass" | "amcBass" => { a.bass = x * 2.0 - 1.0 },
+        "ampTreble" | "amcTreble" => { a.treble = x * 2.0 - 1.0 },
+        "ampBal" | "amcBal" => { a.bal = x * 2.0 - 1.0 },
+        "ampPhono" => { a.phono = std.f32.round(x * 3.0).to_u64(); a.clicks.push(0.06) },
+        _ => {},
+    }
+}
+
+/// Does the record selector send this input to the deck?
+pub fn Amp.records(a: Amp, i: u64) -> bool {
+    if !a.power { return false }
+    match a.rec {
+        0 => i == 3,
+        1 => i == 4,
+        2 => i == a.input && i != 0, // a deck never records itself
+        4 => i == 1,
+        5 => i == 5,
+        _ => false,
+    }
+}
+
+/// How loud input `i` reaches the loudspeakers, 0 to 1; for sound that does not run through the engine.
+pub fn Amp.lets_through(a: Amp, i: u64) -> f32 {
+    if !a.power || !a.relay || (a.spk == 0 && !a.phones) || a.input != i { 0.0 } else { std.num.clamp(vol_gain(a.vol), 0.0, 1.0) }
+}
+
+pub fn Amp.step(mut a: Amp, dt: f32) {
+    if a.power && !a.relay {
+        a.wait -= dt
+        if a.wait <= 0.0 { a.relay = true; a.clicks.push(0.35) }
+    }
+    a.since += dt
+}
+
+/// Evens out the inputs: learns how loud each one is, quickly at first, then over about 20 seconds.
+priv fn Amp.match_level(mut a: Amp, mut e: engine.Amplifier) {
+    if !a.power || e.heard == 0 { return }
+    let db = 10.0 * std.f32.log10(e.power / e.heard.to_f32() + 0.000000000001)
+    let m = a.heard[a.input]
+    if db > -46.0 && !a.past { // music, not a pause
+        m.db += (db - m.db) * (if m.n < 40 { 0.08 } else { 0.005 })
+        m.n += 1
+        m.peak = std.num.max(e.peak, m.peak * 0.999)
+        a.heard[a.input] = m
+    }
+    e.power = 0.0; e.peak = 0.0; e.heard = 0
+    if a.past { e.even.go(1.0, 0.05); a.last = 99; return }
+    let trim = std.num.min(std.num.clamp(TARGET - m.db, -12.0, 9.0), -20.0 * std.f32.log10(std.num.max(m.peak, 0.05)))
+    e.even.go(from_db(trim), if a.last == a.input { 0.8 } else { 0.02 })
+    a.last = a.input
+}
+
+/// How loud each input is, in whole dB, for the next start.
+pub fn Amp.learned(a: Amp) -> Vec<f64> { let v: Vec<f64> = []; for h in a.heard { v.push(std.f64.round(h.db.to_f64())) }; v }
+pub fn Amp.recall(mut a: Amp, v: Vec<f64>) {
+    if v.len() == 7 { for i in 0..7u64 { a.heard[i] = Heard { db: std.num.clamp(v[i].to_f32(), -46.0, 0.0), n: 20 } } }
+}
+
+/// Sets the engine to where the knobs stand.
+pub fn Amp.apply(mut a: Amp, mut e: engine.Engine) {
+    for v in a.clicks { e.click(v) }
+    a.clicks = []
+    for i in 0..7u64 {
+        e.amp.sel[i].go(if a.power && i == a.input { 1.0 } else { 0.0 })
+        e.amp.rec[i].go(if a.records(i) { 1.0 } else { 0.0 })
+    }
+    e.amp.phono.go(if a.phono <= 1 { 7.0 } else { 1.0 }) // an MC input overloads with an MM cartridge
+    e.amp.subsonic.tune(.High, if a.phono == 0 || a.phono == 3 { 22.0 } else { 5.0 }, 0.7)
+    e.amp.around.go(if a.adpt { 0.0 } else { 1.0 })
+    e.amp.send.go(if a.adpt { 1.0 } else { 0.0 })
+    e.amp.bass.tune(.LowShelf, 120.0, 0.7, a.bass * 10.0)
+    e.amp.treble.tune(.HighShelf, 9000.0, 0.7, a.treble * 10.0)
+    let lf: f32 = if a.loud { 0.4 + 0.6 * std.f32.sqrt(1.0 - a.vol) } else { 0.0 } // stronger the quieter
+    e.amp.loud_low.tune(.LowShelf, 110.0, 0.7, lf * 16.0)
+    e.amp.loud_high.tune(.HighShelf, 8000.0, 0.7, lf * 9.0)
+    e.amp.tone.go(if a.direct { 0.0 } else { 1.0 })
+    e.amp.direct.go(if a.direct { 1.0 } else { 0.0 })
+    let bal = if a.direct { 0.0 } else { a.bal }
+    e.amp.left.go(if bal > 0.0 { 1.0 - bal } else { 1.0 })
+    e.amp.right.go(if bal < 0.0 { 1.0 + bal } else { 1.0 })
+    e.amp.volume.go(vol_gain(a.vol))
+    e.amp.speakers.go(if a.relay && a.power && (a.spk > 0 || a.phones) { 1.0 } else { 0.0 })
+    if a.since >= 0.1 { a.since = 0.0; a.match_level(mut e.amp) }
+}
+
+/// Lamps on the front.
+pub fn Amp.show(a: Amp, mut p: front.Panel, blink: bool) {
+    if a.compact {
+        for i in 0..7u64 { p.led("amcIn${i}", a.input == i) }
+        for i in 0..6u64 { p.led("amcRec${i}", a.rec == i) }
+        for (i, on) in [(0u64, a.loud), (1u64, a.adpt), (2u64, a.direct), (3u64, a.spk == 1), (4u64, a.spk == 2), (5u64, a.spk == 3)] { p.led("amcKey${i}", on) }
+        p.write("amcDb", a.volume_text()); p.write("amcBassV", tone_text(a.bass)); p.write("amcTrebleV", tone_text(a.treble)); p.write("amcBalV", balance_text(a.bal))
+    }
+    p.led("ampPowerLed", a.power && (a.relay || blink))
+    p.led("ampLoudLed", a.power && a.loud)
+    p.led("ampAdptLed", a.power && a.adpt)
+    p.led("ampDirectLed", a.power && a.direct)
+}

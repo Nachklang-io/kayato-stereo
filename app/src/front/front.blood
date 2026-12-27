@@ -1,0 +1,513 @@
+/// The unit fronts: measured geometry (`data.blood`), the state of lamps, texts and knobs (`Panel`)
+/// and the drawing that turns both into native UI nodes.
+namespace front
+
+/// The user faces registered with the window, in the order of [[FONTS]].
+pub const MICRO: u8 = 16
+pub const NARROW: u8 = 17
+pub const SERIF: u8 = 18
+pub const SCRIPT: u8 = 19
+pub const MONO: u8 = 20
+pub const HAND: u8 = 21
+pub const SYM: u8 = 22
+
+/// Michroma, bold and slanted, for the motor print of the turntable.
+pub const SLANT: u8 = 23
+pub const BLACK: u8 = 24
+
+/// The key names, and the lamps in the displays: thin and strong.
+pub const KEYS: u8 = 25
+pub const THIN: u8 = 26
+pub const STRONG: u8 = 27
+/// The frame print of the noise reduction, and further cuts of the wide print: bold, slanted, spaced, and both bold and spaced.
+pub const PLATE: u8 = 28
+pub const BOLD: u8 = 29
+pub const LEANS: u8 = 30
+pub const WIDE: u8 = 31
+pub const HEAD: u8 = 32
+
+/// Font files in the assets folder, one per face from [[MICRO]] on.
+pub const FONTS: [str; 17] = ["Michroma.ttf", "ArchivoNarrow.ttf", "Marcellus.ttf", "PinyonScript.ttf", "ShareTechMono.ttf", "Caveat.ttf", "KayatoSymbols.ttf", "MichromaSlant.ttf", "ArchivoBlack.ttf", "KeyFace.ttf", "LampThin.ttf", "LampBold.ttf", "RussoOne.ttf", "MichromaBold.ttf", "MichromaItalic.ttf", "MichromaWide.ttf", "MichromaHead.ttf"]
+
+/// How far a key is down.
+pub fn Panel.depth(p: Panel, id: str) -> f32 { for d in p.down { if d.0 == id { return d.1 } }; 0.0 }
+
+/// Which of the front's colours a print uses.
+@derive(Copy, Eq)
+pub enum Ink { Print, Dim, Gold, Light, Blue, Red, Alarm }
+
+/// A fixed text on a front.
+/// `mid`: it keeps its middle instead of its left end.
+pub struct Print { x: f32, y: f32, w: f32, h: f32, size: f32, face: u8, ink: Ink, text: str, mid: bool = false }
+
+/// `Word` lights up as a whole, `Boxed` too with a frame, `Line` shows changing text.
+@derive(Copy, Eq)
+pub enum LampKind { Word, Boxed, Line }
+
+/// A display segment that a unit lights or writes.
+pub struct Lamp { id: str, kind: LampKind, x: f32, y: f32, w: f32, h: f32, size: f32, face: u8, text: str }
+
+@derive(Copy, Eq)
+pub enum PartKind { Key, Round, Rock, Knob, Slide, Led, Glass, Jack, Zone }
+
+/// A key, knob, lamp, display glass or other part of a front.
+pub struct Part { id: str, kind: PartKind, x: f32, y: f32, w: f32, h: f32, hint: str }
+
+@derive(Copy)
+pub struct Tick { x0: f32, y0: f32, x1: f32, y1: f32 }
+
+/// What the fronts show right now. The units write into it, the drawing reads it.
+pub struct Panel {
+    look: Look = Look {},
+    /// Counts changes of the look and the logo; the fixed parts are drawn again then.
+    dressed: u64 = 0,
+    priv lit: Set<str> = Set.new(),
+    priv text: Map<str, str> = Map.new(),
+    priv angle: Map<str, f32> = Map.new(),
+    /// How far keys are down, 0 to 1; only those that are not up.
+    down: Vec<(str, f32)> = [],
+}
+
+pub fn Panel.new() -> Panel { Panel {} }
+pub fn Panel.led(mut p: Panel, id: str, on: bool) {
+    let _ = if on { p.lit.insert(id.clone()) } else { p.lit.remove(id) }
+}
+pub fn Panel.is_lit(p: Panel, id: str) -> bool { p.lit.contains_str(id) }
+pub fn Panel.write(mut p: Panel, id: str, text: str) { p.text.insert(id.clone(), text.clone()) }
+pub fn Panel.read(p: Panel, id: str) -> Option<view str> { p.text.get_view(id) }
+/// Turns the pointer of a knob or places a slider: degrees for knobs, 0 to 1 for sliders.
+pub fn Panel.turn(mut p: Panel, id: str, to: f32) { p.angle.insert(id.clone(), to) }
+pub fn Panel.turned(p: Panel, id: str) -> f32 { p.angle.lookup(id) ?? 0.0 }
+
+/// Where a knob stands and how it turns. `at` runs from 0 to 1 between the angles `a0` and `a1`.
+pub struct Dial {
+    at: f32,
+    /// Positions that click, or 0 for a smooth knob.
+    steps: u64 = 0,
+    a0: f32 = -135.0,
+    a1: f32 = 135.0,
+    /// Points of hand movement for the whole way.
+    sens: f32 = 160.0,
+    /// One notch of the wheel.
+    notch: f32 = 0.025,
+    /// The knob catches in the middle.
+    detent: bool = false,
+}
+pub fn Dial.angle(d: Dial) -> f32 { d.a0 + (d.a1 - d.a0) * d.at }
+/// The nearest place the knob can stand at.
+pub fn Dial.fit(d: Dial, to: f32) -> f32 {
+    let x = std.num.clamp(to, 0.0, 1.0)
+    if d.steps > 1 { let n = (d.steps - 1).to_f32(); return std.f32.round(x * n) / n }
+    if d.detent && std.f32.abs(x - 0.5) < 0.025 { 0.5 } else { x }
+}
+
+/// The units, top to bottom as in the original stack. `Slim` is the amplifier in its compact view.
+@derive(Copy, Eq, Show)
+pub enum Unit { Tt, Eq, Tuner, Cd, Deck, Lt, Np, Zs, Amp, Slim }
+
+pub const UNITS: [Unit; 9] = [.Tt, .Eq, .Tuner, .Cd, .Deck, .Lt, .Np, .Zs, .Amp]
+
+pub fn Unit.ix(u: Unit) -> u64 {
+    match u { .Tt => 0, .Eq => 1, .Tuner => 2, .Cd => 3, .Deck => 4, .Lt => 5, .Np => 6, .Zs => 7, .Amp => 8, .Slim => 9 }
+}
+pub fn Unit.height(u: Unit) -> f32 {
+    match u { .Tt => TT_H, .Eq => EQ_H, .Tuner => TUNER_H, .Cd => CD_H, .Deck => DECK_H, .Lt => LT_H, .Np => NP_H, .Zs => ZS_H, .Amp => AMP_H, .Slim => SLIM_H }
+}
+pub fn Unit.name(u: Unit) -> str {
+    match u { .Tt => "PL-333", .Eq => "GR-777", .Tuner => "F-550RDS", .Cd => "PD-7700", .Deck => "CT-737", .Lt => "PDL-50", .Np => "N-737", .Zs => "Z-5500", .Amp | .Slim => "A-676" }
+}
+
+/// One unit's measured front.
+pub struct Sheet { prints: Vec<Print>, lamps: Vec<Lamp>, parts: Vec<Part>, ticks: Vec<Tick> }
+
+/// All fronts, by [[Unit.ix]].
+pub struct Fronts { sheet: Vec<Sheet> }
+
+/// The measured fronts, built once at the start.
+pub fn Fronts.load() -> Fronts {
+    let f = measured()
+    // the names over the equalizer's display stand in the middle of the metal above it, clear of the glass
+    let e = Unit.Eq.ix()
+    for i in 0..f.sheet[e].prints.len() {
+        let p = f.sheet[e].prints[i].clone()
+        if p.y > 17.0 || p.x < 140.0 { continue }
+        if p.face == SERIF { p.size = 19.0; p.h = 24.0 }
+        p.y = EQ_HEAD - p.h * 0.5
+        f.sheet[e].prints[i] = move p
+    }
+    // the N-737's LIST key carries its name itself
+    let n = Unit.Np.ix()
+    for i in 0..f.sheet[n].prints.len() { if f.sheet[n].prints[i].text == "LIST" { f.sheet[n].prints[i].y = 75.5 } }
+    f
+}
+/// Middle of the line of names above the equalizer's display.
+pub const EQ_HEAD: f32 = 13.4
+priv fn measured() -> Fronts {
+    Fronts { sheet: [
+        Sheet { prints: TT_PRINT.to_vec(), lamps: [], parts: TT_PART.to_vec(), ticks: [] },
+        Sheet { prints: EQ_PRINT.to_vec(), lamps: EQ_LAMP.to_vec(), parts: EQ_PART.to_vec(), ticks: EQ_TICK.to_vec() },
+        Sheet { prints: TUNER_PRINT.to_vec(), lamps: TUNER_LAMP.to_vec(), parts: TUNER_PART.to_vec(), ticks: [] },
+        Sheet { prints: CD_PRINT.to_vec(), lamps: CD_LAMP.to_vec(), parts: CD_PART.to_vec(), ticks: [] },
+        Sheet { prints: DECK_PRINT.to_vec(), lamps: DECK_LAMP.to_vec(), parts: DECK_PART.to_vec(), ticks: DECK_TICK.to_vec() },
+        Sheet { prints: LT_PRINT.to_vec(), lamps: LT_LAMP.to_vec(), parts: LT_PART.to_vec(), ticks: LT_TICK.to_vec() },
+        Sheet { prints: NP_PRINT.to_vec(), lamps: NP_LAMP.to_vec(), parts: NP_PART.to_vec(), ticks: [] },
+        Sheet { prints: ZS_PRINT.to_vec(), lamps: ZS_LAMP.to_vec(), parts: ZS_PART.to_vec(), ticks: [] },
+        Sheet { prints: AMP_PRINT.to_vec(), lamps: [], parts: AMP_PART.to_vec(), ticks: AMP_TICK.to_vec() },
+        slim_sheet(),
+    ] }
+}
+
+/// What a hand does to a part. `ix` is the part's place in its unit's list.
+@derive(Copy)
+pub enum Touch {
+    /// Pressed at this place inside the part (0 to 1 each way).
+    Press { x: f32, y: f32 }
+    /// Moved this far since the press, in points.
+    Drag { x: f32, y: f32, dx: f32, dy: f32 }
+    Release
+    /// Pressed and let go from the keyboard.
+    Tap
+    /// A finger is on the key, and has left it: over the key, which then does its work, or beside it.
+    Down
+    Up { inside: bool }
+    Wheel { dy: f32, fine: bool }
+}
+
+pub const C_PRINT: ui.Color = ui.Color.srgb(212, 178, 106, 1.0)
+pub const C_GOLD: ui.Color = ui.Color.srgb(221, 184, 102, 1.0)
+pub const C_VFD: ui.Color = ui.Color.srgb(82, 240, 212, 1.0)
+pub const C_OFF: ui.Color = ui.Color.srgb(80, 240, 210, 0.08)
+
+priv fn rgb(r: u8, g: u8, b: u8) -> ui.Color { ui.Color.srgb(r, g, b, 1.0) }
+priv fn ink(i: Ink) -> ui.Color {
+    match i { .Print => C_PRINT, .Dim => rgb(154, 130, 83), .Gold => C_GOLD, .Light => rgb(216, 216, 212), .Blue => rgb(90, 168, 255), .Red => rgb(238, 51, 51), .Alarm => rgb(255, 74, 58) }
+}
+priv fn shade(from: ui.Color, to: ui.Color) -> Option<ui.Gradient> { .Some(ui.Gradient { from, to, vertical: true }) }
+
+/// A length on the front as whole points on the screen, `z` points for each of the front's: everything then lies on
+/// whole pixels and stays sharp at every size.
+pub fn snap(x: f32, z: f32) -> f32 { std.f32.round(x * z) }
+priv fn grown(s: ui.Style, z: f32) -> ui.Style {
+    ui.Style { radius: s.radius * z, border_w: if s.border_w > 0.0 { std.num.max(1.0, std.f32.round(s.border_w * z)) } else { 0.0 }, shadow_blur: s.shadow_blur * z, shadow_dy: s.shadow_dy * z, ..s }
+}
+
+/// A box at a place on the front.
+@inline
+pub fn at<Msg>(mut v: ui.View<Msg>, z: f32, name: str, ix: u64, x: f32, y: f32, w: f32, h: f32, body: |mut ui.View<Msg>| -> ()) {
+    let (x0, y0) = (snap(x, z), snap(y, z))
+    v.stack_at(name, ix, ui.Box { w: .Fixed { pt: std.num.max(x0, snap(x + w, z)) }, h: .Fixed { pt: std.num.max(y0, snap(y + h, z)) }, pad: ui.Insets { left: x0, top: y0, right: 0.0, bottom: 0.0, specified: true } }) { mut v => body(mut v) }
+}
+
+/// A filled box at a place on the front.
+pub fn plate<Msg>(mut v: ui.View<Msg>, z: f32, name: str, ix: u64, x: f32, y: f32, w: f32, h: f32, s: ui.Style) {
+    let st = v.style(grown(s, z))
+    let (pw, ph) = (std.num.max(1.0, snap(x + w, z) - snap(x, z)), std.num.max(1.0, snap(y + h, z) - snap(y, z)))
+    at(mut v, z, name, ix, x, y, w, h) { mut v => v.rect("b", ui.Box { w: .Fixed { pt: pw }, h: .Fixed { pt: ph }, style: st }) }
+}
+
+/// The smallest text the ui sets, in points. It enlarges what is smaller, and then labels run into each other.
+const LEAST: f32 = 6.0
+/// The same faces with an em eight times as large, registered behind [[FONTS]].
+const FINE: f32 = 8.0
+/// The font for text on the units, true to size at any size of the stack.
+pub fn font(face: u8, size: f32, align: ui.TextAlign = .Left) -> ui.Font {
+    if size >= LEAST { ui.Font { face, size_pt: size, align } } else { ui.Font { face: face + FONTS.len.to_u8(), size_pt: size * FINE, align } }
+}
+
+/// One line of text at a place on the front.
+pub fn write<Msg>(mut v: ui.View<Msg>, z: f32, name: str, ix: u64, x: f32, y: f32, w: f32, h: f32, text: str, size: f32, face: u8, color: ui.Color, align: ui.TextAlign = .Left) {
+    let st = v.style(ui.Style { color: .Some(color), font: font(face, size * z, align) })
+    at(mut v, z, name, ix, x, y, w, h) { mut v => v.text_box("t", text, .Fixed { pt: std.f32.ceil(w * z) }, .Fixed { pt: std.f32.ceil(h * z) }, st) }
+}
+
+/// The print on a dark glass or on the tuner's dark strip keeps its light colour in every finish.
+priv fn in_glass(parts: Vec<Part>, p: Print) -> bool {
+    for q in parts { if (q.kind == .Glass || q.id == "tuStrip" || q.id == "dkWell" || q.id == "cdTray") && p.x >= q.x - 3.0 && p.x < q.x + q.w && p.y >= q.y - 3.0 && p.y < q.y + q.h { return true } }
+    false
+}
+
+/// The fixed part of a unit: its painted front with the feet, and the printing over it. It is drawn once for each size.
+priv fn base<Msg>(mut v: ui.View<Msg>, z: f32, u: Unit, sheet: Sheet, face: ui.ImageId, l: Look) {
+    let (w, h) = (1140.0 * z, snap(u.height() + FEET, z))
+    if face.is_none() { plate(mut v, z, "metal", 0, 0.0, 0.0, 1140.0, u.height(), ui.Style { radius: 4.0, gradient: l.sheet() }) } else { v.image("face", ui.Size { w, h }, face) }
+    let set = sheet.prints
+    for i in 0..set.len() { word(mut v, z, "p", i, set[i], if in_glass(sheet.parts, sheet.prints[i]) { ink(set[i].ink) } else { l.ink(set[i].ink) }) }
+}
+priv fn word<Msg>(mut v: ui.View<Msg>, z: f32, name: str, i: u64, p: Print, color: ui.Color) {
+    if !p.mid { write(mut v, z, name, i, p.x, p.y, p.w + 12.0, p.h, p.text, p.size, p.face, color); return }
+    // as wide a box round its middle as the front has room for
+    let mid = p.x + p.w * 0.5
+    let half = std.num.min(200.0, std.num.min(mid, 1140.0 - mid))
+    let st = v.style(ui.Style { color: .Some(color), font: font(p.face, p.size * z) })
+    at(mut v, z, name, i, mid - half, p.y, half * 2.0, p.h) { mut v =>
+        v.row("m", ui.Box { w: .Fixed { pt: std.f32.ceil(half * 2.0 * z) }, h: .Fixed { pt: std.f32.ceil(p.h * z) }, align: .Center, justify: .Center }) { mut v => v.text_box("t", p.text, .Hug, .Hug, st) }
+    }
+}
+
+/// How far a key goes down, in points of the front.
+const TRAVEL: f32 = 2.0
+priv fn between(a: f32, b: f32, t: f32) -> u8 { (a + (b - a) * t).to_u8() }
+/// Keys that are down or lit, over the painted front. A key that is down has sunk into its opening: the dark gap above
+/// it opens, its face turns away from the lamp, and its name goes with it. A lit one shines from behind.
+priv fn moved<Msg>(mut v: ui.View<Msg>, z: f32, u: Unit, sheet: Sheet, p: Panel) {
+    let set = sheet.prints
+    let parts = sheet.parts
+    for i in 0..parts.len() {
+        let q = parts[i]
+        if q.kind != .Key && q.kind != .Round && q.kind != .Rock { continue }
+        let (far, on) = (p.depth(q.id), p.is_lit(q.id))
+        if far <= 0.0 && !on { continue }
+        let d = TRAVEL * far
+        if q.kind == .Round {
+            plate(mut v, z, "sunk", i, q.x, q.y, q.w, q.h, ui.Style { corners: .Circle, bg: .Some(ui.Color.srgb(0, 0, 0, 0.42 * far)) })
+            if on { lamp(mut v, z, i, q.x + q.w * 0.5, q.y + q.h * 0.5) }
+            continue
+        }
+        if far > 0.0 {
+            plate(mut v, z, "gap", i, q.x, q.y, q.w, q.h, ui.Style { radius: 2.0, bg: .Some(rgb(2, 2, 2)) })
+            let dark = p.look.is_dark()
+            let face = if dark { shade(rgb(between(58.0, 27.0, far), between(58.0, 27.0, far), between(61.0, 29.0, far)), rgb(between(26.0, 37.0, far), between(26.0, 37.0, far), between(28.0, 39.0, far))) } else { let m = p.look.metal(); shade(m.low, m.mid) }
+            plate(mut v, z, "face", i, q.x + 0.4 * far, q.y + d, q.w - 0.8 * far, q.h - d, ui.Style { radius: 2.0, gradient: face })
+            plate(mut v, z, "shade", i, q.x + 0.4 * far, q.y + d, q.w - 0.8 * far, std.num.min(5.0, q.h * 0.3), ui.Style { gradient: shade(ui.Color.srgb(0, 0, 0, 0.55 * far), ui.Color.srgb(0, 0, 0, 0.0)) })
+            if q.id.ends_with("Power") { plate(mut v, z, "mill", i, q.x + q.w * 0.23, q.y + q.h * 0.5 - 0.6 + d, q.w * 0.54, 1.4, ui.Style { bg: .Some(if dark { rgb(96, 96, 98) } else { rgb(240, 240, 238) }) }) }
+        }
+        // the name on the key
+        let named = q.id.starts_with("tuP")
+        let names: Vec<u64> = []
+        for j in 0..set.len() {
+            let (mx, my) = (set[j].x + set[j].w * 0.5, set[j].y + set[j].h * 0.5)
+            if mx > q.x && mx < q.x + q.w && my > q.y && my < q.y + q.h && !set[j].text.is_empty() { names.push(j); named = true }
+        }
+        if on && named {
+            plate(mut v, z, "warm", i, q.x + 1.0, q.y + 1.0 + d, q.w - 2.0, q.h - 2.0 - d, ui.Style { radius: 1.5, gradient: shade(ui.Color.srgb(255, 176, 84, 0.10), ui.Color.srgb(255, 150, 60, 0.32)) })
+        } else if on { lamp(mut v, z, i, q.x + q.w * 0.5, q.y + q.h * 0.5 + d) }
+        for j in names { word(mut v, z, "name", j, Print { y: set[j].y + d, text: set[j].text.clone(), ..set[j].clone() }, if on { rgb(255, 232, 178) } else { p.look.ink(set[j].ink) }) }
+    }
+}
+/// The red lamp behind a dark, translucent key.
+priv fn lamp<Msg>(mut v: ui.View<Msg>, z: f32, i: u64, x: f32, y: f32) {
+    let ring: [(f32, f32); 6] = [(15.0, 0.05), (11.5, 0.07), (8.5, 0.11), (6.3, 0.18), (4.6, 0.34), (3.3, 0.95)]
+    for k in 0..6u64 { let (r, a) = ring[k]; plate(mut v, z, "glow", i * 8 + k, x - r, y - r, r * 2.0, r * 2.0, ui.Style { corners: .Circle, bg: .Some(ui.Color.srgb(255, 48, 32, a)) }) }
+    plate(mut v, z, "glow", i * 8 + 6, x - 1.7, y - 1.9, 3.2, 3.2, ui.Style { corners: .Circle, bg: .Some(ui.Color.srgb(255, 176, 160, 0.95)) })
+}
+
+/// Fine ribs across a grip, `wide` points each, from `x0` to `x1`.
+priv fn ribs<Msg>(mut v: ui.View<Msg>, z: f32, name: str, i: u64, x: f32, y: f32, w: f32, h: f32, dark: f32, wide: f32, light: ui.Color) {
+    at(mut v, z, name, i, x, y, w, h) { mut v =>
+        v.canvas_static("c", ui.Size { w: w * z, h: h * z }) { mut c =>
+            let step = std.num.max(2.0, std.f32.round((dark + wide) * z)) // whole points, or the ribs would beat against the pixels
+            let at = step * 0.5
+            while at < w * z {
+                c.line(ui.canvas.Pt.new(at, 0.0), ui.canvas.Pt.new(at, h * z), ui.canvas.StrokeStyle { width: step * wide / (dark + wide), ink: light })
+                at += step
+            }
+        }
+    }
+}
+
+/// The part of a slider that a finger moves, at `to` (0 to 1) of its way.
+priv fn grip<Msg>(mut v: ui.View<Msg>, z: f32, i: u64, q: Part, to: f32) {
+    if q.id.starts_with("amc") { // the same, larger or smaller with the slider
+        let (g, t): (f32, f32) = if q.h > 20.0 { (22.0, 10.0) } else { (14.0, 6.0) }
+        let x = q.x + to * (q.w - g)
+        plate(mut v, z, "gold", i, q.x, q.y + (q.h - t) * 0.5, x - q.x + g * 0.5, t, ui.Style { radius: t * 0.5, gradient: .Some(ui.Gradient { from: rgb(138, 106, 44), to: rgb(201, 164, 90), vertical: false }) })
+        plate(mut v, z, "grip", i, x, q.y, g, q.h * 0.55, ui.Style { radius: 2.0, gradient: shade(rgb(244, 244, 242), rgb(154, 157, 161)), shadow_blur: 4.0, shadow_dy: 2.0, shadow_alpha: 0.9 })
+        plate(mut v, z, "gripl", i, x, q.y + q.h * 0.53, g, q.h * 0.47, ui.Style { radius: 2.0, gradient: shade(rgb(154, 157, 161), rgb(217, 219, 221)) })
+        return
+    }
+    if q.id == "ttNoise" { // a gold track up to a bright metal grip
+        plate(mut v, z, "gold", i, q.x, q.y + 6.0, 7.0 + to * (q.w - 14.0), 6.0, ui.Style { radius: 3.0, gradient: .Some(ui.Gradient { from: rgb(138, 106, 44), to: rgb(201, 164, 90), vertical: false }) })
+        let x = q.x + to * (q.w - 14.0)
+        plate(mut v, z, "grip", i, x, q.y, 14.0, 10.0, ui.Style { radius: 2.0, gradient: shade(rgb(244, 244, 242), rgb(154, 157, 161)), shadow_blur: 3.0, shadow_dy: 1.0, shadow_alpha: 0.9 })
+        plate(mut v, z, "gripl", i, x, q.y + 9.5, 14.0, 8.5, ui.Style { radius: 2.0, gradient: shade(rgb(154, 157, 161), rgb(217, 219, 221)) })
+        return
+    }
+    if q.id == "dkTimer" {
+        plate(mut v, z, "grip", i, q.x + 2.0 + to * 48.0, q.y + 1.0, 16.0, q.h - 2.0, ui.Style { radius: 1.0, gradient: shade(rgb(196, 196, 200), rgb(104, 104, 108)) })
+        return
+    }
+    let cue = q.id == "ttCue"
+    let (w, x): (f32, f32) = if cue { (q.w * 0.58, q.x + q.w * (0.03 + 0.36 * to)) } else { (q.w * 0.46, q.x + q.w * (0.03 + 0.48 * to)) }
+    let (y, h) = (q.y + 2.0, q.h - 4.0)
+    plate(mut v, z, "grip", i, x, y, w, h, ui.Style { radius: 1.0, bg: .Some(if cue { rgb(16, 16, 17) } else { rgb(27, 27, 28) }), shadow_blur: 2.0, shadow_dy: 1.0, shadow_alpha: 1.0 })
+    if cue { // ribs at both ends and a gold line in the middle
+        let r = w * 0.24
+        ribs(mut v, z, "ribl", i, x, y, r, h, 1.4, 1.0, rgb(51, 51, 54))
+        ribs(mut v, z, "ribr", i, x + w - r, y, r, h, 1.4, 1.0, rgb(51, 51, 54))
+        plate(mut v, z, "mark", i, x + w * 0.5 - 1.0, y, 2.0, h, ui.Style { bg: .Some(rgb(201, 164, 90)) })
+    } else {
+        ribs(mut v, z, "rib", i, x, y, w, h, 2.0, 1.0, rgb(42, 42, 44))
+    }
+    plate(mut v, z, "shine", i, x, y, w, 1.0, ui.Style { bg: .Some(ui.Color.srgb(255, 255, 255, 0.14)) })
+}
+
+/// The colour of a lit lamp; DIMMER darkens those of the N-737 and the PD-7700.
+priv fn glow(p: Panel, id: str) -> ui.Color { if (id.starts_with("np") && p.is_lit("npDimmed")) || (id.starts_with("cd") && p.is_lit("cdDimmed")) { ui.Color.srgb(82, 240, 212, 0.45) } else { C_VFD } }
+priv fn bar_y(q: Part) -> f32 { (q.h - 4.0) * 0.5 }
+/// The moving part of a unit: lamps, display texts, knob pointers.
+priv fn live<Msg>(mut v: ui.View<Msg>, z: f32, sheet: Sheet, p: Panel, awake: bool) {
+    let parts = sheet.parts
+    for i in 0..parts.len() {
+        let q = parts[i]
+        match q.kind {
+            .Led => {
+                let on = p.is_lit(q.id)
+                if on { // its light falls on the metal round it
+                    let round: [(f32, f32); 4] = [(7.0, 0.05), (5.6, 0.07), (4.4, 0.12), (3.4, 0.25)]
+                    for k in 0..4u64 { let (r, a) = round[k]; plate(mut v, z, "halo", i * 8 + k, q.x + q.w * 0.5 - r, q.y + q.h * 0.5 - r, r * 2.0, r * 2.0, ui.Style { corners: .Circle, bg: .Some(ui.Color.srgb(255, 30, 40, a)) }) }
+                }
+                plate(mut v, z, "led", i, q.x, q.y, q.w, q.h, ui.Style { corners: .Circle, bg: .Some(if on { rgb(255, 42, 53) } else { rgb(58, 13, 16) }) })
+            },
+            .Knob => {
+                let a = (p.turned(q.id) - 90.0) * 0.017453293
+                let r = q.w * 0.5 * z
+                // the selectors and the volume carry a brass dot, REC LEVEL a long white line, the others a short one
+                let dot = q.id == "ampVol" || q.id == "ampRec" || q.id == "ampIn"
+                let long = q.id == "dkRecLevel"
+                let cap = r * (if long || q.id == "ampVol" { 0.91 } else { 0.82 })
+                let (r0, r1): (f32, f32) = if long { (cap * 0.24, cap * 0.88) } else { (cap * 0.58, cap * 0.86) }
+                at(mut v, z, "ptr", i, q.x, q.y, q.w, q.h) { mut v =>
+                    v.canvas("c", ui.Size { w: q.w * z, h: q.h * z }) { mut c, _ =>
+                        let (dx, dy) = (std.f32.cos(a), std.f32.sin(a))
+                        if dot {
+                            let m = cap * 0.84 - 4.5 * z
+                            let (x, y) = (r + dx * m, r + dy * m)
+                            band(mut c, x, y + 1.0 * z, 0.0, 4.9 * z, ui.Color.srgb(0, 0, 0, 0.8))
+                            band(mut c, x, y, 0.0, 4.5 * z, rgb(150, 116, 54))
+                            band(mut c, x - 0.3 * z, y - 0.4 * z, 0.0, 3.8 * z, rgb(208, 172, 98))
+                            band(mut c, x - 0.6 * z, y - 0.9 * z, 0.0, 2.6 * z, rgb(236, 210, 148))
+                            band(mut c, x - 0.8 * z, y - 1.2 * z, 0.0, 1.4 * z, rgb(255, 244, 207))
+                        } else {
+                            let st = ui.canvas.StrokeStyle { width: std.num.max(3.0, if long { 3.0 } else { q.w * 0.05 }) * z, ink: if !p.look.is_dark() { p.look.ink(.Print) } else if long { rgb(216, 216, 214) } else { rgb(232, 232, 230) }, caps: if long { 0u32 } else { ui.CAP_ROUND } }
+                            let more = if long { 0.0 } else { 1.4 * z } // the round ends lie within its length
+                            c.line(ui.canvas.Pt.new(r + dx * (r0 + more), r + dy * (r0 + more)), ui.canvas.Pt.new(r + dx * std.num.max(r0 + more + 0.1, r1 - more), r + dy * std.num.max(r0 + more + 0.1, r1 - more)), st)
+                        }
+                    }
+                }
+            },
+            .Zone => {
+                if (q.id == "ltBar" || q.id == "npBar") && p.is_lit(q.id) { // the way through the song, with the loop marked on it
+                    let loops = q.id == "ltBar"
+                    let (to, a, b) = (p.turned(q.id), if loops { p.turned("ltBarA") } else { -1.0f32 }, if loops { p.turned("ltBarB") } else { -1.0f32 })
+                    ribs(mut v, z, "way", i, q.x, q.y + bar_y(q), q.w, 4.0, 4.0, 2.0, C_OFF)
+                    if to * q.w >= 2.0 { ribs(mut v, z, "run", i, q.x, q.y + bar_y(q), std.f32.round(q.w * to / 4.0) * 4.0, 4.0, 4.0, 2.0, glow(p, q.id)) }
+                    if a >= 0.0 { plate(mut v, z, "cuea", i, q.x + (q.w - 2.0) * a, q.y, 2.0, q.h, ui.Style { bg: .Some(C_VFD) }) }
+                    if b >= 0.0 { plate(mut v, z, "cueb", i, q.x + (q.w - 2.0) * b, q.y, 2.0, q.h, ui.Style { bg: .Some(C_VFD) }) }
+                    if loops && p.is_lit("ltBarLoop") && b > a { plate(mut v, z, "cuel", i, q.x + (q.w - 2.0) * a, q.y, (q.w - 2.0) * (b - a), 2.0, ui.Style { bg: .Some(C_VFD) }) }
+                }
+                if q.id == "tuSig" { for k in 0..10u64 { let t = k.to_f32(); plate(mut v, z, "sig", k, q.x + t * 15.0, q.y + 7.0 - t * 0.7, 12.0, 3.0 + t * 0.7, ui.Style { bg: .Some(if t < p.turned(q.id) { C_VFD } else { C_OFF }) }) } }
+            },
+            .Slide => grip(mut v, z, i, q, p.turned(q.id)),
+            .Key | .Round | .Rock => {
+                // a station key carries the name of what is stored on it, an empty one its numbers
+                if q.id.starts_with("tuP") && q.id != "tuPower" && p.read(q.id) is .Some(t) {
+                    let st = v.style(ui.Style { color: .Some(p.look.ink(if t.is_empty() { .Dim } else { .Print })), font: font(NARROW, (if t.is_empty() { 6.5 } else { 9.5 }) * z) })
+                    let i = (std.num.parse_f64("${q.id[3..q.id.len()]}") catch { _ => 0.0 }).to_u64()
+                    at(mut v, z, "key", i, q.x, q.y + TRAVEL * p.depth(q.id), q.w, q.h) { mut v =>
+                        v.row("m", ui.Box { w: .Fixed { pt: std.f32.ceil(q.w * z) }, h: .Fixed { pt: std.f32.ceil(q.h * z) }, align: .Center, justify: .Center }) { mut v => v.text_box("t", if t.is_empty() { "${i + 1}/${i + 13}/${i + 25}" } else { "${t}" }, .Hug, .Hug, st) }
+                    }
+                }
+            },
+            _ => {},
+        }
+    }
+    let lamps = sheet.lamps
+    for i in 0..lamps.len() {
+        let l = lamps[i]
+        let on = awake && p.is_lit(l.id)
+        match l.kind {
+            .Line => {
+                if awake && p.read(l.id) is .Some(t) && !t.is_empty() {
+                    write(mut v, z, "line", i, l.x, l.y, std.num.max(l.w, 200.0), l.h, t, l.size, l.face, if l.id.starts_with("amc") { p.look.ink(.Gold) } else { glow(p, l.id) })
+                }
+            },
+            _ => {
+                // some prints in the displays can be read without being lit
+                let color = if l.id == "dkScale" { ui.Color.srgb(80, 240, 210, if on { 0.45 } else { 0.05 }) } else if on { glow(p, l.id) } else if l.id.starts_with("eqViP") || l.id.starts_with("eqViA") { rgb(77, 102, 97) } else { C_OFF }
+                let text: str = if p.read(l.id) is .Some(t) { t.to_owned() } else { l.text.clone() }
+                if l.kind == .Boxed {
+                    let w = if l.text.is_empty() { 8.0 + 4.6 * text.len().to_f32() } else { l.w }
+                    let h = if l.text.is_empty() { 11.0 } else { l.h }
+                    plate(mut v, z, "box", i, l.x, l.y, w, h, ui.Style { radius: 2.0, border_w: 0.8, border: .Some(color) })
+                    let st = v.style(ui.Style { color: .Some(color), font: font(l.face, std.num.min(l.size, h * 0.78) * z) })
+                    at(mut v, z, "word", i, l.x, l.y, w, h) { mut v =>
+                        v.row("m", ui.Box { w: .Fixed { pt: std.f32.round(w * z) }, h: .Fixed { pt: std.f32.round(h * z) }, align: .Center, justify: .Center }) { mut v => v.text_box("t", text, .Hug, .Hug, st) }
+                    }
+                } else {
+                    write(mut v, z, "word", i, l.x, l.y - 1.0, l.w + 30.0, l.h + 2.0, text, l.size, l.face, color)
+                }
+            },
+        }
+    }
+}
+
+/// Parts that a hand holds or turns. The others are pressed: releasing a part that can be dragged is never
+/// reported as a click.
+priv fn is_held(q: Part) -> bool {
+    if q.kind == .Knob || q.id == "cdRew" || (q.kind == .Slide && q.id.starts_with("amc")) || q.id == "cdFwd" || q.id == "tuUp" || q.id == "tuDown" || q.id == "ltBar" || q.id == "npBar" || q.id == "eqIr" || q.id == "cdTimeKey" || q.id.starts_with("npFav") || q.id.starts_with("ltMem") { return true }
+    q.id.len() == 5 && (q.id.starts_with("eqL") || q.id.starts_with("eqR")) && q.id != "eqRev"
+}
+
+/// Lays a touch area over every part a hand can use.
+priv fn hands<Msg>(mut v: ui.View<Msg>, z: f32, u: Unit, sheet: Sheet, send: fn(Unit, u64, Touch) -> Msg) {
+    let parts = sheet.parts
+    for i in 0..parts.len() {
+        let q = parts[i]
+        if q.kind == .Led || q.id == "ampSub" || q.id == "tuStrip" || q.id == "ttPlate" || q.id == "npArt" { continue }
+        at(mut v, z, "hand", i, q.x, q.y, q.w, q.h) { mut v =>
+            v.rect("h", ui.Box { w: .Fixed { pt: std.f32.ceil(q.w * z) }, h: .Fixed { pt: std.f32.ceil(q.h * z) } })
+            v.on_click(send(u, i, .Tap))
+            if is_held(q) { v.on_drag() { e =>
+                match e.kind {
+                    .Start => .Some(send(u, i, .Press { x: e.ratio_x(), y: e.ratio_y() })),
+                    .Move => .Some(send(u, i, .Drag { x: e.ratio_x(), y: e.ratio_y(), dx: e.dx, dy: e.dy })),
+                    .End | .Cancel => .Some(send(u, i, .Release)),
+                }
+            } } else { v.on_drag() { e =>
+                match e.kind {
+                    .Start => .Some(send(u, i, .Down)),
+                    .End => .Some(send(u, i, .Up { inside: e.ratio_x() >= 0.0 && e.ratio_x() <= 1.0 && e.ratio_y() >= 0.0 && e.ratio_y() <= 1.0 })),
+                    .Cancel => .Some(send(u, i, .Up { inside: false })),
+                    _ => .None,
+                }
+            } }
+            if q.kind == .Knob || q.kind == .Slide {
+                v.on_input() { move e =>
+                    match e.kind {
+                        .Wheel { dy, .. } => .Send(send(u, i, .Wheel { dy, fine: e.mods.shift })),
+                        _ => .Pass,
+                    }
+                }
+            }
+            if !q.hint.is_empty() { v.describe_click_label(q.hint) }
+        }
+    }
+}
+
+/// Draws a unit's fixed and moving parts, `z` points on the screen for each of the front's. Call it inside a stack of
+/// the unit's size. `painted` counts the pictures of the front.
+pub fn face<Msg: std.Clone>(mut v: ui.View<Msg>, z: f32, u: Unit, f: Fronts, p: Panel, awake: bool, picture: ui.ImageId, painted: u64) {
+    let sheet = f.sheet[u.ix()]
+    let rev = (z * 100000.0).to_u64() * 4096 + painted * 4 + (if picture.is_none() { 0 } else { 1 })
+    let (w, h) = (1140.0 * z, snap(u.height() + FEET, z))
+    v.col_rev("base", rev, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+        v.stack("s", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v => base(mut v, z, u, sheet, picture, p.look) }
+    }
+    // the keys only change now and then
+    let sum: u64 = rev
+    for i in 0..sheet.parts.len() {
+        let q = sheet.parts[i]
+        if q.kind != .Key && q.kind != .Round && q.kind != .Rock { continue }
+        let state = (p.depth(q.id) * 32.0).to_u64() * 2 + (if p.is_lit(q.id) { 1 } else { 0 })
+        sum = (sum ^ (state + i * 128)) % 1099511627776 * 1048583
+    }
+    v.col_rev("moved", sum, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+        v.stack("s", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v => moved(mut v, z, u, sheet, p) }
+    }
+    live(mut v, z, sheet, p, awake)
+}
+
+/// Lays the touch areas of a unit over everything drawn before.
+pub fn reach<Msg: std.Clone>(mut v: ui.View<Msg>, z: f32, u: Unit, f: Fronts, send: fn(Unit, u64, Touch) -> Msg) {
+    hands(mut v, z, u, f.sheet[u.ix()], send)
+}

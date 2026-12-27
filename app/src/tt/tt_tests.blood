@@ -1,0 +1,166 @@
+namespace tt
+
+/// Runs the turntable for `sec` seconds in steps of a tick.
+priv fn run(mut t: Turntable, sec: f32) { for _ in 0..(sec * 30.0).to_u64() { t.step(1.0 / 30.0) } }
+/// A record of `secs` seconds a title, two sides if there are enough.
+priv fn record(secs: [f64]) -> Record {
+    let tracks: Vec<sound.Track> = []
+    for i in 0..secs.len { tracks.push(sound.Track { title: "Title ${i + 1}", secs: secs[i] }) }
+    Record.press("Record", tracks)
+}
+priv fn ready(secs: [f64]) -> Turntable { let t = Turntable.new(); t.set(record(secs)); t }
+
+test "start leads the needle to the edge of the record and lowers it" {
+    let t = ready([200.0, 200.0, 200.0, 200.0])
+    t.start()
+    run(mut t, 9.0)
+    assert t.m.motor && t.m.lift == 0.0
+    let r = scene.needle_radius(t.m.yaw)
+    assert r < scene.LP_R && r > scene.LP_R - 8.0
+    assert t.m.at > 1.0
+}
+
+test "stop takes the arm home and the motor off" {
+    let t = ready([200.0, 200.0, 200.0])
+    t.start()
+    run(mut t, 8.0)
+    t.start()
+    run(mut t, 9.0)
+    assert !t.m.motor && t.m.yaw == REST && t.m.lift == 0.0 && t.m.rpm == 0.0
+}
+
+test "at the end of the side the arm returns by itself" {
+    let t = ready([3.0])
+    t.start()
+    run(mut t, 30.0)
+    assert !t.m.motor && t.m.yaw == REST
+}
+
+test "with ARM-ELEVATION up the needle hovers until it is lowered" {
+    let t = ready([200.0, 200.0, 200.0])
+    t.cue()
+    t.start()
+    run(mut t, 6.0)
+    assert t.m.lift > 0.9 && t.m.at == 0.0
+    t.cue()
+    run(mut t, 3.0)
+    assert t.m.lift == 0.0 && t.m.at > 0.0
+}
+
+test "without a record only the platter turns" {
+    let t = Turntable.new()
+    t.start()
+    run(mut t, 6.0)
+    assert t.m.motor && t.m.yaw == REST && t.m.rpm > 33.0
+}
+
+test "the arm never touches its rest on the way out and back, nor in a hurried hand" {
+    let t = ready([200.0, 200.0, 200.0])
+    let least: f32 = 1000.0
+    for i in 0..600u64 {
+        if i == 0 || i == 240 { t.start() }
+        if i == 480 { t.m.take(); t.m.pull(120.0) }
+        t.step(1.0 / 30.0)
+        if t.m.yaw < 100.0 { least = std.num.min(least, scene.rest_gap(t.m.yaw, t.m.lift * TIP)) }
+    }
+    assert t.m.yaw > 110.0
+    assert least > 0.0 && least < 1.0 // and it does lie in it
+}
+
+test "the hand sets the arm down anywhere, and near the start of a title it catches there" {
+    let t = ready([300.0, 300.0, 300.0, 300.0, 300.0, 300.0]) // three titles a side
+    t.start()
+    run(mut t, 8.0)
+    t.m.take()
+    t.m.pull(scene.yaw_for(t.m.radius_at(450.0)))
+    assert t.m.caught < 0.0
+    t.m.let_go()
+    run(mut t, 4.0)
+    assert t.m.down && t.m.at > 440.0 && t.m.at < 462.0
+    // a millimetre beside the second title's start
+    t.m.take()
+    t.m.pull(scene.yaw_for(t.m.radius_at(t.m.starts[1]) + 1.0))
+    assert t.m.caught == t.m.starts[1]
+    t.m.let_go()
+    run(mut t, 2.0)
+    assert t.m.down && t.title_ix() == 1 && t.m.at >= t.m.starts[1] && t.m.at < t.m.starts[1] + 2.0
+    // beside the rest it lies down in it, and the platter runs on
+    t.m.take()
+    t.m.pull(REST + 2.0)
+    t.m.let_go()
+    run(mut t, 5.0)
+    assert t.m.yaw == REST && t.m.lift == 0.0 && t.m.motor
+}
+
+test "a title from the list is led to directly" {
+    let t = ready([300.0, 300.0, 300.0, 300.0, 300.0, 300.0])
+    t.play_title(2)
+    run(mut t, 9.0)
+    assert t.m.down && t.title_ix() == 2 && t.m.at < t.m.starts[2] + 6.0
+}
+
+test "a new record waits for the arm, the cover and the old record" {
+    let t = Turntable.new()
+    t.lay(record([200.0, 200.0]))
+    run(mut t, 1.0)
+    assert t.m.record == 0 && t.disc.is_none()
+    run(mut t, 0.5)
+    assert t.m.act == .Put && t.m.record == 17
+    run(mut t, 2.5)
+    assert t.m.at_rest() && t.m.lid == 1.0
+    t.start()
+    run(mut t, 8.0)
+    t.lay(record([200.0, 200.0, 200.0, 200.0]))
+    run(mut t, 2.0)
+    assert t.m.record == 17
+    run(mut t, 10.0)
+    assert t.m.record == 30 && t.m.at_rest() && !t.m.motor
+    t.flip()
+    run(mut t, 2.0)
+    assert t.m.back && t.now() == "Title 3"
+    t.take_off()
+    run(mut t, 2.0)
+    assert t.disc.is_none() && t.m.record == 0
+}
+
+test "on its way the record stays clear of the cover and the arm" {
+    for act in [Act.Put, Act.Turn, Act.Off] {
+        for i in 0..61u64 {
+            let m = Motion { record: 30, lid: 1.0, open: true, act, act_at: act.secs() * i.to_f32() / 60.0 }
+            let (p, _) = m.disc()
+            let back = scene.panes(scene.LID_OPEN)[0]
+            for k in 0..48u64 {
+                let (s, c) = std.f32.sin_cos(k.to_f32() * 0.1309)
+                let q = p.put(scene.v3(scene.LP_R * c, 0.0, scene.LP_R * s))
+                // in front of the open cover, and above the plinth
+                assert scene.dot(q - back.at, back.n) < 0.0 - 1.0 || scene.y_of(q) < 52.0
+                assert scene.y_of(q) > 12.0
+            }
+        }
+    }
+}
+
+test "a copy that runs in other steps comes to the same place" {
+    let t = ready([200.0, 200.0, 200.0])
+    t.m.lead(0.0)
+    let (a, b) = (t.m, t.m)
+    for _ in 0..90 { let _ = a.step(1.0 / 30.0) }
+    for _ in 0..360 { let _ = b.step(1.0 / 120.0) }
+    assert std.f32.abs(a.yaw - b.yaw) < 0.05 && std.f32.abs(a.spin - b.spin) < 0.02
+}
+
+test "a record that is gone does not show up again, whichever thread counts the time" {
+    let t = ready([200.0, 200.0])
+    t.take_off()
+    let copy = t.m
+    let _ = copy.step(1.79)
+    assert copy.record == 17
+    // the drawing thread runs a copy ahead of the window: past the end the platter is empty there too
+    let _ = copy.step(0.02)
+    assert copy.record == 0 && copy.act == .None
+    let u = ready([200.0, 200.0]); u.flip()
+    let c = u.m; let _ = c.step(1.71)
+    assert c.back && c.act == .None
+    run(mut u, 1.75)
+    assert u.m.back && u.now() == "Title 2"
+}

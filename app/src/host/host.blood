@@ -1,0 +1,154 @@
+/// The few things that come from the system through `host/kayato_host.h`: sound output, decoding and
+/// the video window. On Linux they are stand-ins for development.
+namespace host
+
+pub shareable extern service Sys {
+    fn out_open(rate: u32, frames: u32, count: u32) -> i32 = "kayato_out_open";
+    fn out_push(pcm: [f32]) -> i32 = "kayato_out_push";
+    fn out_close() = "kayato_out_close";
+    fn file_open(path: [u8]) -> u64 = "kayato_file_open";
+    fn file_read(file: u64, mut pcm: [i16]) -> i64 = "kayato_file_read";
+    fn file_close(file: u64) = "kayato_file_close";
+    fn radio_open(kind: u32, rate: u32, channels: u32, config: [u8]) -> u64 = "kayato_radio_open";
+    fn radio_packet(dec: u64, data: [u8], frames: u32, mut pcm: [f32]) -> i64 = "kayato_radio_packet";
+    fn radio_close(dec: u64) = "kayato_radio_close";
+    fn stream_open(url: [u8]) -> u64 = "kayato_stream_open";
+    fn stream_info(s: u64) -> i64 = "kayato_stream_info";
+    fn stream_read(s: u64, mut into: [u8]) -> i64 = "kayato_stream_read";
+    fn stream_close(s: u64) = "kayato_stream_close";
+    fn fetch_open(method: [u8], url: [u8], bearer: [u8], kind: [u8], body: [u8]) -> u64 = "kayato_fetch";
+    fn fetch_status(reply: u64) -> i32 = "kayato_fetch_status";
+    fn fetch_read(reply: u64, mut into: [u8]) -> i64 = "kayato_fetch_read";
+    fn fetch_close(reply: u64) = "kayato_fetch_close";
+    fn open_link(url: [u8]) = "kayato_open_link";
+    fn stage_open(program: [u8]) -> i32 = "kayato_stage_open";
+    fn stage_mesh(part: u32, corners: [f32]) = "kayato_stage_mesh";
+    fn stage_picture(slot: u32, rgba: [u8], w: u32, h: u32) = "kayato_stage_picture";
+    fn stage_place(box: [f64]) = "kayato_stage_place";
+    fn stage_changes() -> u64 = "kayato_stage_changes";
+    fn stage_next() -> i32 = "kayato_stage_next";
+    fn stage_draw(look: [f32]) = "kayato_stage_draw";
+    fn clock() -> f64 = "kayato_clock";
+    fn text(text: [u8], font: [u8], w: u32, h: u32, middle: i32, mut into: [u8]) -> i32 = "kayato_text";
+    fn picture(path: [u8], max_w: u32, max_h: u32, mut into: [u8], mut size: [i32]) -> i32 = "kayato_picture";
+    fn wall_sleeve(key: u64, title: [u8], rgba: [u8], w: u32, h: u32, wide: f64, high: f64) = "kayato_wall_sleeve";
+    fn wall_row(keys: [u64]) = "kayato_wall_row";
+    fn wall_scale(point: f64, shown: i32) = "kayato_wall_scale";
+    fn wall_picked() -> u64 = "kayato_wall_picked";
+    fn window_room(mut box: [f64]) = "kayato_window_room";
+    fn window_foot(mut place: [f64]) = "kayato_window_foot";
+    fn window_put(x: f64, y: f64, high: f64) = "kayato_window_put";
+    fn german() -> i32 = "kayato_german";
+    fn devices(inputs: i32, mut into: [u8]) -> i64 = "kayato_devices";
+    fn out_default(uid: [u8]) -> i32 = "kayato_out_default";
+    fn side_open(slot: u32, uid: [u8], rate: u32, frames: u32, count: u32) -> i32 = "kayato_side_open";
+    fn side_push(slot: u32, pcm: [f32]) = "kayato_side_push";
+    fn side_close(slot: u32) = "kayato_side_close";
+    fn apps_start() -> i32 = "kayato_apps_start";
+    fn apps_spotify() -> i32 = "kayato_apps_spotify";
+    fn input_start(uid: [u8], left: u32, right: u32) -> i32 = "kayato_input_start";
+    fn feed_state(feed: u32) -> i32 = "kayato_feed_state";
+    fn feed_rate(feed: u32) -> f64 = "kayato_feed_rate";
+    fn feed_read(feed: u32, mut pcm: [f32]) -> i64 = "kayato_feed_read";
+    fn feed_stop(feed: u32) = "kayato_feed_stop";
+    fn privacy_open() = "kayato_privacy_open";
+    fn token_ask(which: u32, title: [u8], what: [u8], ok: [u8], no: [u8]) -> i32 = "kayato_token_ask";
+    fn token_has(which: u32) -> i32 = "kayato_token_has";
+    fn token_drop(which: u32) -> i32 = "kayato_token_drop";
+    fn tube_find(query: [u8]) -> u64 = "kayato_tube_find";
+    fn window_raise(title: [u8]) = "kayato_window_raise";
+    fn window_where(title: [u8], mut box: [f64]) -> i32 = "kayato_window_where";
+    fn window_lay(title: [u8], box: [f64]) -> i32 = "kayato_window_lay";
+    fn home_open(method: [u8], url: [u8], body: [u8], seconds: u32) -> u64 = "kayato_home_fetch";
+    fn window_dress(title: [u8]) -> i32 = "kayato_window_dress";
+    fn window_stand(need: f64, share: f64) = "kayato_window_stand";
+    fn window_solid(wide: f64, high: f64) = "kayato_window_solid";
+    fn window_carry(start: i32) = "kayato_window_carry";
+    fn window_seen(mut beyond: [f64]) -> i32 = "kayato_window_seen";
+    fn window_on_top(on: i32) = "kayato_window_on_top";
+    fn video_show(id: [u8], from: f64, play: i32, box: [f64]) -> i32 = "kayato_video_show";
+    fn video_do(kind: i32, x: f64) = "kayato_video_do";
+    fn video_news(mut out: [f64], mut name: [u8]) -> i32 = "kayato_video_news";
+}
+
+/// Decodes a whole audio file to stereo at 48 kHz; `None` if the system cannot read it.
+pub fn decode(path: str) -> Option<Vec<i16>> needs { Sys } {
+    let f = Sys.file_open(std.bytes.of_str(path).view_of())
+    if f == 0 { return .None }
+    defer Sys.file_close(f)
+    let pcm: Vec<i16> = []
+    let part: [i16; 8192] = [0; 8192]
+    loop {
+        let n = Sys.file_read(f, mut part)
+        if n < 0 { return if pcm.is_empty() { .None } else { .Some(move pcm) } }
+        if n == 0 { break }
+        for i in 0..n.to_u64() { pcm.push(part[i]) }
+    }
+    if pcm.is_empty() { .None } else { .Some(move pcm) }
+}
+
+/// The answer to a web request; status 0 when there was none.
+pub struct Reply { status: i32, body: Vec<u8> }
+/// Asks a web server through the system's own TLS and waits up to ten seconds.
+pub fn fetch(method: str, url: str, bearer: str, kind: str, body: str) -> Reply needs { Sys } {
+    read_reply(Sys.fetch_open(std.bytes.of_str(method).view_of(), std.bytes.of_str(url).view_of(), std.bytes.of_str(bearer).view_of(), std.bytes.of_str(kind).view_of(), std.bytes.of_str(body).view_of()))
+}
+/// Asks Home Assistant with the token from the keychain, which never comes into this program's own memory.
+pub fn ask_home(method: str, url: str, body: str, seconds: u32) -> Reply needs { Sys } {
+    read_reply(Sys.home_open(std.bytes.of_str(method).view_of(), std.bytes.of_str(url).view_of(), std.bytes.of_str(body).view_of(), seconds))
+}
+/// Asks YouTube for videos with the key from the keychain.
+pub fn ask_tube(query: str) -> Reply needs { Sys } { read_reply(Sys.tube_find(std.bytes.of_str(query).view_of())) }
+priv fn read_reply(r: u64) -> Reply needs { Sys } {
+    if r == 0 { return Reply { status: 0, body: [] } }
+    defer Sys.fetch_close(r)
+    let out: Vec<u8> = []
+    let part: [u8; 8192] = [0; 8192]
+    loop {
+        let n = Sys.fetch_read(r, mut part)
+        if n <= 0 { break }
+        for i in 0..n.to_u64() { out.push(part[i]) }
+    }
+    Reply { status: Sys.fetch_status(r), body: move out }
+}
+/// The Mac's sound outputs or inputs, as setup.Device: identifier, name, channels, in use now.
+pub fn devices(inputs: bool) -> Vec<(str, str, u64, bool)> needs { Sys } {
+    let raw: Vec<u8> = Vec.filled(65536, 0u8)
+    let n = std.num.max(0, Sys.devices(if inputs { 1 } else { 0 }, mut raw.view_of_mut())).to_u64()
+    let list = std.text.from_utf8_slice(raw[0..n]) catch { _ => return [] }
+    let out: Vec<(str, str, u64, bool)> = []
+    for line in list.split("\n") {
+        let q: Vec<str> = []
+        for w in line.split("\t") { q.push("${w}") }
+        if q.len() == 4 { out.push((q[0].clone(), q[1].clone(), (std.num.parse_f64(q[2]) catch { _ => 2.0 }).to_u64(), q[3] == "1")) }
+    }
+    out
+}
+/// Streams from the net.
+pub struct Stream {}
+pub fn Stream.open(url: str) -> u64 needs { Sys } { Sys.stream_open(std.bytes.of_str(url).view_of()) }
+/// The text behind an address, up to `most` bytes and for at most five seconds.
+pub fn Stream.read_all(url: str, most: u64) -> str needs { Sys } {
+    let s = Stream.open(url)
+    defer Sys.stream_close(s)
+    let (out, part): (Vec<u8>, [u8; 4096]) = ([], [0; 4096])
+    let end = Sys.clock() + 5.0
+    while out.len() < most && Sys.clock() < end {
+        let n = Sys.stream_read(s, mut part)
+        if n < 0 { break }
+        for i in 0..n.to_u64() { out.push(part[i]) }
+    }
+    std.text.from_utf8_slice(out.view_of()) catch { _ => "" }
+}
+
+/// Opens a page in the default browser.
+pub fn open_url(url: str) needs { Sys } { Sys.open_link(std.bytes.of_str(url).view_of()) }
+
+/// What the video window says: twelve numbers as in kayato_host.h, the video's number, and its title.
+pub fn video_news() -> ([f64; 12], str, str) needs { Sys } {
+    let (out, raw): ([f64; 12], [u8; 2048]) = ([0.0; 12], [0; 2048])
+    let n = std.num.max(0, Sys.video_news(mut out, mut raw)).to_u64()
+    let both = std.text.from_utf8_slice(raw[0..n]) catch { _ => "" }
+    let at = std.text.find(both, "\n") ?? return (out, "", "")
+    (out, "${both[0..at]}", "${both[at + 1..both.len()]}")
+}

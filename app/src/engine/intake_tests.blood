@@ -1,0 +1,41 @@
+namespace engine
+
+test "sound with another clock comes in without gaps" {
+    let q = Intake { rate: 44100.0 }
+    let out = zeros(BLOCK * 2)
+    let (gaps, step, phase, sent): (u64, f32, f32, f64) = (0, 0.0, 0.0, 0.0)
+    let last: f32 = 0.0
+    for b in 0..4000u64 {
+        // the other clock runs 0.1 per cent fast
+        sent += 256.0 * 44100.0 * 1.001 / 48000.0
+        let part: Vec<f32> = []
+        while sent >= 1.0 { sent -= 1.0; phase = std.f32.fract(phase + 200.0 / 44100.0); let x = std.f32.sin(phase * 6.2831853); part.push(x); part.push(x) }
+        q.add(part)
+        clear(mut out)
+        q.pull(mut out)
+        if b < 40 { last = out[BLOCK * 2 - 2]; continue }
+        for f in 0..BLOCK { step = std.num.max(step, std.f32.abs(out[f * 2] - last)); last = out[f * 2] }
+        if out[0] == 0.0 && out[100] == 0.0 { gaps += 1 }
+    }
+    assert gaps == 0 && step < 0.03
+    assert q.fill() > 900.0 && q.fill() < 9000.0
+}
+
+test "the Mac's sound is heard behind the selector, and recorded in a unit" {
+    for (into, recorded) in [(Into.Line, false), (Into.Cd, true)] {
+        let e = Engine.new()
+        e.into = into
+        e.amp.sel[1].set(1.0); e.amp.rec[1].set(1.0); e.cd.out.set(1.0); e.deck.level.set(1.0)
+        e.amp.volume.set(1.0); e.amp.speakers.set(1.0)
+        let out = zeros(BLOCK * 2)
+        let on: Vec<f32> = Vec.filled(BLOCK * 2, 0.0f32)
+        let t: f32 = 0.0
+        for _ in 0..60u64 {
+            for f in 0..BLOCK { t = std.f32.fract(t + 440.0 / 48000.0); on[f * 2] = 0.3 * std.f32.sin(t * 6.2831853); on[f * 2 + 1] = on[f * 2] }
+            e.mac.add(on)
+            e.render(mut out)
+        }
+        assert e.meter.db(0) > -20.0
+        assert (e.deck.rec_meter.db(0) > -40.0) == recorded
+    }
+}

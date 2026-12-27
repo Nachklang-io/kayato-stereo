@@ -1,0 +1,256 @@
+/// Everything of the turntable that moves. It is plain numbers, so that the drawing can run a copy of it ahead
+/// to the very moment a picture is shown.
+namespace tt
+
+/// Resting angle of the arm, and how far it tips when it is up.
+pub const REST: f32 = 90.0
+pub const TIP: f32 = 3.0
+/// The arm goes no nearer to the spindle by hand than this, in millimetres.
+const INMOST: f32 = 52.0
+
+/// Where an automatic arm movement leads.
+@derive(Copy, Eq)
+enum Way { None, Lead, Home }
+
+/// What a hand does with the record, and how long it takes.
+@derive(Copy, Eq)
+pub enum Act { None, Put, Turn, Off }
+pub fn Act.secs(a: Act) -> f32 { match a { .None => 0.0, .Put => 2.4, .Turn => 1.7, .Off => 1.8 } }
+
+/// The most titles of a side whose starts are marked on the record.
+pub const CUTS: u64 = 32
+
+/// What was heard or came to its end during a step.
+@derive(Copy)
+struct News { thud: f32 = 0.0, click: f32 = 0.0, done: Act = .None }
+
+@derive(Copy, Eq)
+pub struct Motion {
+    /// The cover is open, or on its way there.
+    open: bool = false,
+    lid: f32 = 0.0,
+    motor: bool = false,
+    fast: bool = false,
+    cue_up: bool = false,
+    big: bool = true,
+    noise: f32 = 0.5,
+    /// Size of the record: 30, 17, or 0 for none; the speed it was cut for, and the length of its side in seconds.
+    record: u64 = 0,
+    cut_for: f32 = 33.333,
+    long: f32 = 1200.0,
+    /// Side B faces up.
+    back: bool = false,
+    /// Seconds at which the titles of the side begin.
+    starts: [f32; 32] = [0.0; 32],
+    titles: u64 = 0,
+    /// Place of the needle in the side, in seconds.
+    at: f32 = 0.0,
+    rpm: f32 = 0.0,
+    spin: f32 = 0.0,
+    yaw: f32 = REST,
+    lift: f32 = 0.0,
+    lift_to: f32 = 0.0,
+    way: Way = .None,
+    way_to: f32 = REST,
+    down: bool = false,
+    runout: f32 = 0.0,
+    turns: u64 = 0,
+    /// A hand holds the arm and wants it at `hand_to`; `caught` is the start of a title it caught at, below 0 none.
+    hand: bool = false,
+    hand_to: f32 = REST,
+    caught: f32 = -1.0,
+    /// What the hand does with the record, and since when.
+    act: Act = .None,
+    act_at: f32 = 0.0,
+    /// Seconds for which a new record still waits for the picture on its label before it comes into sight.
+    wait: f32 = 0.0,
+    /// Knobs as they are drawn: they glide to where they are set.
+    knobs: scene.Knobs = scene.Knobs {},
+    start_down: f32 = 0.0,
+    /// How far LYRICS, YT SEARCH and TITLE are down, and which of them a finger holds.
+    keys: [f32; 3] = [0.0; 3],
+    finger: [bool; 3] = [false; 3],
+}
+
+/// First and last radius of the grooves in millimetres.
+pub fn Motion.grooves(m: Motion) -> (f32, f32) { if m.record == 17 { (84.0, 47.0) } else { (scene.LP_R - 4.0, 57.0) } }
+/// Radius of the groove at `sec` seconds.
+pub fn Motion.radius_at(m: Motion, sec: f32) -> f32 {
+    let (out, inner) = m.grooves()
+    out - (out - inner) * std.num.clamp(sec / std.num.max(m.long, 1.0), 0.0, 1.03)
+}
+/// Nothing moves: the record can be turned over or taken off.
+pub fn Motion.at_rest(m: Motion) -> bool { !m.motor && !m.hand && m.act == .None && m.yaw < REST + 1.0 && m.lift < 0.01 }
+/// Nothing moves: platter, arm and cover are where they stay.
+pub fn Motion.still(m: Motion) -> bool { m.at_rest() && m.rpm < 0.01 && m.lid == (if m.open { 1.0 } else { 0.0 }) && m.start_down == 0.0 }
+/// How fast the music runs. The wrong speed sounds four semitones off, not the whole way from 33 to 45.
+pub fn Motion.pace(m: Motion) -> f32 { std.f32.pow(m.rpm / m.cut_for, 4.0 / (12.0 * std.f32.log2(45.0 / 33.33))) }
+pub fn Motion.target(m: Motion) -> f32 { if !m.motor { 0.0 } else if m.fast { 45.0 } else { 33.333 } }
+
+pub fn Motion.go_home(mut m: Motion) {
+    m.motor = false
+    if m.yaw > REST + 0.4 { m.way = .Home; m.raise(); m.way_to = REST }
+}
+/// The needle leaves the groove at once, before the arm is seen to rise: from here on nothing sounds.
+pub fn Motion.raise(mut m: Motion) { m.lift_to = 1.0; m.down = false }
+/// Leads the arm over the record's edge, or over `sec` seconds of its side.
+pub fn Motion.lead(mut m: Motion, sec: f32) {
+    m.motor = true
+    m.way = .Lead
+    m.raise()
+    m.caught = if sec > 0.0 { sec } else { -1.0 }
+    // SIZE set wrong: the needle comes down beside the record's edge or beyond it
+    m.way_to = scene.yaw_for(if sec > 0.0 { m.radius_at(sec) } else if m.big { scene.LP_R - 1.6 } else { 85.6 })
+}
+
+/// A hand takes the arm: it rises, and nothing automatic goes on.
+pub fn Motion.take(mut m: Motion) {
+    if m.act != .None || !m.open { return }
+    m.hand = true; m.way = .None; m.raise(); m.hand_to = m.yaw; m.caught = -1.0
+}
+/// The hand wants the arm at `yaw`. Near the start of a title it catches there; elsewhere it stays where it is let go.
+pub fn Motion.pull(mut m: Motion, yaw: f32) {
+    if !m.hand { return }
+    m.hand_to = std.num.clamp(yaw, REST, scene.yaw_for(INMOST))
+    m.caught = -1.0
+    if m.record == 0 { return }
+    let r = scene.needle_radius(m.hand_to)
+    // it catches just at a start: never further off than a sixth of the title, or a needle that is set down in a short
+    // title would always begin it anew
+    for i in 0..m.titles {
+        let q = m.radius_at(m.starts[i])
+        let next = if i + 1 < m.titles { m.starts[i + 1] } else { m.long }
+        if std.f32.abs(q - r) < std.num.min(1.6, (q - m.radius_at(next)) / 6.0) { m.caught = m.starts[i]; m.hand_to = scene.yaw_for(q) }
+    }
+}
+/// The hand lets go: over the record the needle comes down, beside the rest the arm lies down in it.
+pub fn Motion.let_go(mut m: Motion) {
+    if !m.hand { return }
+    m.hand = false
+    if m.hand_to < REST + 4.0 { m.way = .Home; m.way_to = REST; return }
+    // the arm still glides to where the hand was; then it goes down
+    m.way = .Lead; m.way_to = m.hand_to
+}
+
+priv fn glide(from: f32, to: f32, most: f32) -> f32 { from + std.num.clamp(to - from, 0.0 - most, most) }
+
+/// Moves everything on by `dt` seconds, in small even steps, so that a copy that runs in other steps comes to the same place.
+pub fn Motion.step(mut m: Motion, dt: f32) -> News {
+    let news = News {}
+    let left = dt
+    while left > 0.0 {
+        let d = std.num.min(left, 1.0 / 240.0)
+        m.bit(d, mut news)
+        left -= d
+    }
+    news
+}
+priv fn Motion.bit(mut m: Motion, dt: f32, mut news: News) {
+    m.lid = glide(m.lid, if m.open { 1.0 } else { 0.0 }, dt / 1.2)
+    let target = m.target()
+    m.rpm += (target - m.rpm) * std.num.min(1.0, dt * (if target > m.rpm { 1.6 } else { 1.1 }))
+    if std.f32.abs(m.rpm - target) < 0.02 { m.rpm = target }
+    m.spin = (m.spin + m.rpm / 60.0 * 6.2831855 * dt) % 6.2831855
+    m.lift = glide(m.lift, m.lift_to, dt * (if m.lift_to > m.lift { 3.0 } else { 1.1 }))
+    if m.hand {
+        // it follows the hand softly, and only once it is clear of the arm rest
+        if m.lift > 0.97 || m.yaw > REST + 8.0 { m.yaw += (m.hand_to - m.yaw) * std.num.min(1.0, dt * 22.0) }
+    } else if m.way != .None && m.lift > 0.97 {
+        // the drive starts and stops gently
+        let far = m.way_to - m.yaw
+        let most = std.num.min(22.0, 2.5 + std.f32.abs(far) * 6.0) * dt
+        if std.f32.abs(far) <= std.num.max(most, 0.01) {
+            m.yaw = m.way_to
+            m.lift_to = if m.way == .Lead && m.cue_up { 1.0 } else { 0.0 }
+            m.way = .None
+        } else { m.yaw += if far > 0.0 { most } else { 0.0 - most } }
+    }
+    let r = scene.needle_radius(m.yaw)
+    let (outer, inner) = m.grooves()
+    let down = m.record != 0 && m.act == .None && m.lift < 0.04 && m.lift_to <= 0.0 && r < outer + 4.0 && r > inner - 6.0
+    if down && !m.down {
+        news.thud = 0.35
+        m.at = if m.caught >= 0.0 { m.caught } else { std.num.clamp((outer - r) / (outer - inner), 0.0, 1.0) * m.long }
+        m.caught = -1.0
+        m.runout = 0.0
+    }
+    m.down = down
+    if down && m.rpm > 0.5 && (m.rpm >= target * 0.97 || m.at > 0.0) {
+        m.at += dt * m.pace()
+        if m.at > m.long + 3.0 {
+            m.runout += dt
+            // the locked groove clicks once a turn
+            let n = (m.at * m.rpm / 60.0).to_u64()
+            if n != m.turns { m.turns = n; news.click = 0.12 }
+            if m.runout > 2.5 && m.way == .None { m.go_home() }
+        } else {
+            // the needle settles into its groove instead of jumping there
+            m.yaw += (scene.yaw_for(m.radius_at(m.at)) - m.yaw) * std.num.min(1.0, dt * 6.0)
+        }
+    }
+    if m.act != .None {
+        if m.act == .Put && m.wait > 0.0 { m.wait -= dt } else { m.act_at += dt }
+        if m.act_at >= m.act.secs() {
+            // what the hand did holds from this very moment, also for the copy that the drawing thread runs ahead:
+            // the record that was taken off would else lie on the platter again for a picture
+            if m.act == .Off { m.record = 0; m.titles = 0; m.back = false }
+            if m.act == .Turn { m.back = !m.back }
+            news.done = m.act; m.act = .None; m.act_at = 0.0
+        }
+    }
+    m.start_down = glide(m.start_down, 0.0, dt * 5.0)
+    for i in 0..3u64 { m.keys[i] = glide(m.keys[i], if m.finger[i] { 1.0 } else { 0.0 }, dt / (if m.finger[i] { 0.04 } else { 0.11 })) }
+    let k = dt / 0.15
+    m.knobs = scene.Knobs {
+        speed: glide(m.knobs.speed, if m.fast { 1.0 } else { 0.0 }, k), cue: glide(m.knobs.cue, if m.cue_up { 1.0 } else { 0.0 }, k),
+        size: glide(m.knobs.size, if m.big { 1.0 } else { 0.0 }, k), noise: m.noise, start: std.num.min(1.0, m.start_down * 1.6),
+        lyrics: m.keys[0], search: m.keys[1], title: m.keys[2],
+    }
+}
+
+/// Soft start and stop.
+pub fn ease(x: f32) -> f32 { x * x * (3.0 - 2.0 * x) }
+priv fn out(x: f32) -> f32 { let y = 1.0 - std.num.clamp(x, 0.0, 1.0); 1.0 - y * y * y }
+
+/// Where the record is, and how much of it shows. On its way it stays clear of the open cover: it leaves the spindle
+/// straight up and then comes towards the listener.
+pub fn Motion.disc(m: Motion) -> (scene.Place, f32) {
+    let p = std.num.clamp(m.act_at / std.num.max(0.1, m.act.secs()), 0.0, 1.0)
+    let (high, turn, shows): (f32, f32, f32) = match m.act {
+        .None => (0.0, 0.0, 1.0),
+        .Put => (1.0 - out((p - 0.1) / 0.9), 0.0, std.num.clamp((p - 0.1) * 5.0, 0.0, 1.0)),
+        .Off => (1.0 - out(1.0 - p), 0.0, 1.0 - std.num.clamp((p - 0.75) * 4.0, 0.0, 1.0)),
+        .Turn => (std.f32.sin(3.1415927 * ease(p)), 3.1415927 * ease(std.num.clamp((p - 0.12) / 0.76, 0.0, 1.0)), 1.0),
+    }
+    let up = high * (if m.act == .Turn { 172.0 } else { 150.0 })
+    let ahead = std.num.max(0.0, up - 10.0) * 0.8
+    let (s, c) = std.f32.sin_cos(m.spin + high * (if m.act == .Turn { 0.0 } else { 0.44 }))
+    let (st, ct) = std.f32.sin_cos(turn)
+    let (sn, cn) = std.f32.sin_cos(if m.act == .Turn { 0.0 } else { high * 0.22 }) // the near edge hangs a little
+    // spin about its own axis, then the turn about the line towards the listener, then the nod
+    let way = Tilt { st, ct, sn, cn }
+    let at = scene.v3(scene.HUB_X, scene.DISC_Y + up, scene.HUB_Z + ahead)
+    (scene.Place { at, ex: way.put(scene.v3(c, 0.0, s)), ey: way.put(scene.v3(0.0, 1.0, 0.0)), ez: way.put(scene.v3(0.0 - s, 0.0, c)) }, shows)
+}
+/// A turn about the line towards the listener, then a nod about the line across.
+priv struct Tilt { st: f32, ct: f32, sn: f32, cn: f32 }
+priv fn Tilt.put(t: Tilt, v: simd<f32, 4>) -> simd<f32, 4> {
+    let (x, y, z) = (scene.x_of(v) * t.ct - scene.y_of(v) * t.st, scene.x_of(v) * t.st + scene.y_of(v) * t.ct, scene.z_of(v))
+    scene.v3(x, y * t.cn - z * t.sn, y * t.sn + z * t.cn)
+}
+
+/// From where the turntable is seen: straight from the front with the cover shut, like the other units, and
+/// from above with it open.
+priv fn eye_at(lid: f32) -> scene.Eye { scene.Eye { up: 46.0 * ease(lid) } }
+pub fn Motion.eye(m: Motion) -> scene.Eye { eye_at(m.lid) }
+priv fn edge_at(lid: f32) -> f32 { scene.cover_top(eye_at(lid), scene.LID_OPEN * ease(lid)) + 6.0 }
+/// The picture's frame.
+pub fn Motion.frame(m: Motion) -> scene.Frame {
+    let edge = edge_at(m.lid)
+    // down to the ground the feet stand on: exactly there the next unit begins, with no gap
+    let f = scene.Frame { w: WIDE, h: 0.0, edge, res: 2.0 }
+    let (_, ground) = scene.spot(m.eye(), f, scene.v3(scene.WIDE * 0.5, 0.0 - scene.FRONT - scene.FEET, scene.DEEP - scene.FOOT_IN))
+    scene.Frame { h: std.f32.floor(ground - 0.5), ..f }
+}
+/// The same view in a frame that is `high` points high and ends at the same ground.
+pub fn Motion.frame_in(m: Motion, high: f32) -> scene.Frame { let f = m.frame(); scene.Frame { h: high, edge: high - f.h + f.edge, ..f } }

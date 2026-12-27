@@ -1,0 +1,339 @@
+/// The graphic equalizer GR-777: two banks of ten bands, five memory keys, tape monitor, and the
+/// double spectrum analyzer.
+namespace eq
+
+/// Bands of a bank, then its level, each -1 to 1 for -10 to +10 dB.
+pub const COLUMNS: u64 = 11
+/// Rows of light in the display.
+pub const ROWS: u64 = 11
+
+struct Preset { name: str, curve: [f32; 10] }
+/// Factory curves of the memory keys, 32 Hz to 16 kHz.
+const PRESETS: [Preset; 5] = [
+    Preset { name: "HEAVY", curve: [0.6, 0.7, 0.5, 0.2, 0.0, -0.1, 0.0, 0.1, 0.2, 0.2] },
+    Preset { name: "CLEAR", curve: [0.0, 0.0, -0.1, -0.1, 0.0, 0.1, 0.3, 0.5, 0.6, 0.5] },
+    Preset { name: "SOFT", curve: [0.1, 0.2, 0.1, 0.0, 0.0, -0.1, -0.2, -0.3, -0.4, -0.5] },
+    Preset { name: "VISUAL", curve: [-0.3, -0.1, 0.1, 0.2, 0.3, 0.4, 0.4, 0.2, 0.0, -0.2] },
+    Preset { name: "VOCAL", curve: [-0.2, -0.1, 0.0, 0.1, 0.3, 0.5, 0.5, 0.3, 0.1, 0.0] },
+]
+const LETTER: [str; 5] = ["A", "B", "C", "D", "E"]
+const FLAT: [f32; 10] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+/// A band switch under the finger.
+@derive(Copy)
+priv struct Held { bank: u64, band: u64, by: f32, wait: f32 }
+
+/// What a real GR-777 has: the steps of its bands (none when they are not known), whether it plays a memory of its own,
+/// and how the app stood when infrared was switched off.
+@derive(std.Json, std.Eq)
+pub struct Unit { dev: Vec<i64> = [], own: bool = false, kept: bool = false, on: bool = true, program: bool = false, sel: i64 = -1, curve: Vec<f64> = [], curve_dev: Vec<i64> = [], curve_own: bool = false }
+
+pub struct Eq {
+    /// The curve goes to a real GR-777 by infrared, in steps of 1 dB for both channels.
+    ir: bool = false, unit: Unit = Unit {}, sends: Vec<(str, u64)> = [], beam_ready: bool = false, sending: bool = false, floor: bool = false,
+    /// The curve that was looked at last, and the seconds until a change goes out.
+    priv seen: [i64; 10] = [0; 10], priv seen_own: bool = false, priv ir_wait: f32 = 0.0, priv no_home: f32 = 0.0,
+    power: bool = false,
+    on: bool = true,
+    monitor: bool = false,
+    /// SET L&R: a switch moves both banks.
+    link: bool = false,
+    /// The memory keys call own curves instead of the factory's.
+    program: bool = false,
+    sel: Option<u64> = .None,
+    /// The display shows the curve, not the spectrum.
+    curve_shown: bool = false,
+    /// Left bank, then right.
+    value: [f32; 20] = [0.0; 20],
+    priv from: [f32; 20] = [0.0; 20],
+    priv to: [f32; 20] = [0.0; 20],
+    /// How much of the glide to a new curve is left, 1 to 0.
+    priv glide: f32 = 0.0,
+    own: [Option<[f32; 20]>; 5] = [.None, .None, .None, .None, .None],
+    priv show_curve: f32 = 0.0,
+    priv store: f32 = 0.0,
+    priv empty: f32 = 0.0,
+    priv held: Option<Held> = .None,
+    /// Smoothed power of each column, left then right, and the marks that stay at the peaks.
+    priv power_of: [f32; 22] = [0.0; 22],
+    priv level: [f32; 22] = [0.0; 22],
+    priv peak: [f32; 22] = [0.0; 22],
+    priv rest: [f32; 22] = [0.0; 22],
+    priv re: Vec<f32> = [],
+    priv im: Vec<f32> = [],
+}
+pub fn Eq.new() -> Eq { Eq {} }
+
+/// The curve that is set, also while the sliders are still on their way.
+pub fn Eq.curve(q: Eq) -> [f32; 20] { if q.glide > 0.0 { q.to } else { q.value } }
+/// Sets a curve at once.
+pub fn Eq.bend(mut q: Eq, c: [f32; 20]) { q.value = c; q.to = c; q.glide = 0.0 }
+priv fn Eq.go(mut q: Eq, to: [f32; 20]) {
+    q.from = q.value
+    q.to = to
+    q.glide = 1.0
+    q.show_curve = 2.0
+}
+priv fn both(c: [f32; 10]) -> [f32; 20] {
+    let v: [f32; 20] = [0.0; 20]
+    for i in 0..10u64 { v[i] = c[i]; v[i + 10] = c[i] }
+    v
+}
+
+// ---- infrared
+const BAND: [str; 10] = ["b32", "b63", "b125", "b250", "b500", "b1k", "b2k", "b4k", "b8k", "b16k"]
+priv fn Eq.steps(q: Eq) -> [i64; 10] { let c = q.curve(); let out: [i64; 10] = [0; 10]; for i in 0..10u64 { out[i] = std.f32.round(c[i] * 10.0).to_i64() }; out }
+priv fn Eq.send(mut q: Eq, command: str, n: u64 = 1) { if q.ir { q.sends.push((command.clone(), n)) } }
+/// A key that makes the unit use a memory of its own: its curve is not known any more.
+priv fn Eq.recall(mut q: Eq, command: str) { if q.ir { q.send(command); q.unit.own = true; q.unit.dev = []; q.seen_own = false; q.ir_wait = 0.0 } }
+priv fn Eq.push_steps(mut q: Eq) {
+    if !q.ir || q.unit.dev.len() != 10 || !q.power { return }
+    let to = q.steps()
+    for i in 0..10u64 {
+        let d = to[i] - q.unit.dev[i]
+        if d == 0 { continue }
+        q.unit.dev[i] = to[i]
+        q.send("${BAND[i]}${if d > 0 { "_up" } else { "_down" }}", (if d < 0 { 0 - d } else { d }).to_u64())
+    }
+}
+/// Brings the unit to a known curve first: its memory E with a flat one, or every band all the way down.
+pub fn Eq.sync(mut q: Eq) {
+    if !q.ir { return }
+    q.unit.own = false; q.ir_wait = 0.0
+    if q.floor { q.unit.dev = Vec.filled(10, -10i64); for i in 0..10u64 { q.send("${BAND[i]}_down", 20) } } else {
+        if !q.program { q.send("preset_program"); q.program = true; q.sel = .None }
+        q.unit.dev = Vec.filled(10, 0i64)
+        q.send("mem_e")
+    }
+    q.seen = q.steps()
+    q.push_steps()
+}
+/// Commands did not go out: what the unit has is not known.
+pub fn Eq.lost(mut q: Eq) { if q.ir { q.unit.dev = [] } }
+pub fn Eq.infrared(mut q: Eq, on: bool) {
+    if on == q.ir { return }
+    if !on { // the unit keeps its settings while infrared is off
+        q.unit.kept = true; q.unit.on = q.on; q.unit.program = q.program; q.unit.sel = if q.sel is .Some(i) { i.to_i64() } else { -1 }
+        q.unit.curve = []; let c = q.curve(); for x in c { q.unit.curve.push(x.to_f64()) }
+        q.unit.curve_dev = q.unit.dev.clone(); q.unit.curve_own = q.unit.own
+        q.ir = false
+        return
+    }
+    if q.unit.kept && q.unit.curve.len() == 20 { // the app goes back to what the unit has
+        let c: [f32; 20] = [0.0; 20]
+        for i in 0..20u64 { c[i] = std.num.clamp(q.unit.curve[i].to_f32(), -1.0, 1.0) }
+        q.bend(c); q.on = q.unit.on; q.program = q.unit.program; q.sel = if q.unit.sel >= 0 && q.unit.sel < 5 { .Some(q.unit.sel.to_u64()) } else { .None }
+        q.unit.dev = q.unit.curve_dev.clone(); q.unit.own = q.unit.curve_own
+    }
+    q.ir = true; q.link = true; q.seen_own = false
+    let c = q.curve()
+    for i in 0..10u64 { c[i + 10] = c[i] }
+    q.bend(c)
+    q.seen = q.steps()
+    if !q.beam_ready { q.no_home = 3.0 } else if q.unit.dev.is_empty() && !q.unit.own { q.sync() }
+}
+/// Sends a changed curve once the hand rests.
+priv fn Eq.follow(mut q: Eq, dt: f32) {
+    q.no_home = std.num.max(0.0, q.no_home - dt)
+    if !q.ir || q.glide > 0.0 { return }
+    let now = q.steps()
+    if q.unit.own && !q.seen_own { q.seen = now; q.seen_own = true; return }
+    if now != q.seen { q.seen = now; q.ir_wait = 0.35; return }
+    if q.ir_wait > 0.0 { q.ir_wait -= dt; if q.ir_wait <= 0.0 { if q.unit.own { q.sync() } else { q.push_steps() } } }
+}
+
+pub fn Eq.press(mut q: Eq, id: str) {
+    if id == "eqPower" { q.power = !q.power; q.held = .None; return }
+    if id == "eqIr" { q.infrared(!q.ir); return }
+    if !q.power { return }
+    match id {
+        "eqOn" => { q.on = !q.on; q.send("eq_onoff") },
+        "eqMon" => { q.monitor = !q.monitor },
+        "eqSpa" => { q.curve_shown = false; q.show_curve = 0.0 },
+        "eqEqd" => { q.curve_shown = true },
+        "eqLink" => { q.link = !q.link },
+        "eqMode" => { q.program = !q.program; q.sel = .None; q.recall("preset_program") },
+        "eqMem" => { q.store = 5.0 },
+        "eqFlat" => { q.go(both(FLAT)); q.sel = .None },
+        "eqRev" => { let v = q.value; for i in 0..20u64 { v[i] = 0.0 - v[i] }; q.go(v); q.sel = .None },
+        "eqM0" => q.memory(0),
+        "eqM1" => q.memory(1),
+        "eqM2" => q.memory(2),
+        "eqM3" => q.memory(3),
+        "eqM4" => q.memory(4),
+        _ => {},
+    }
+}
+priv fn Eq.memory(mut q: Eq, i: u64) {
+    if q.store > 0.0 { // MEMORY was pressed: keep the curve as program A to E
+        if !q.program { q.send("preset_program") }
+        q.own[i] = .Some(q.value)
+        q.store = 0.0; q.program = true; q.sel = .Some(i); q.show_curve = 2.0
+        return
+    }
+    q.recall("mem_${LETTER[i].lower()}")
+    if !q.program { q.go(both(PRESETS[i].curve)) } else if q.own[i] is .Some(v) { q.go(v) } else { q.empty = 2.0; return }
+    q.sel = .Some(i)
+}
+
+/// A band switch goes down: one step of 1 dB, repeated while it is held.
+pub fn Eq.hold(mut q: Eq, id: str) {
+    let .Some((bank, band, by)) = band_of(id) else { return }
+    if !q.power { return }
+    q.bump(bank, band, by)
+    q.held = .Some(Held { bank, band, by, wait: 0.4 })
+}
+pub fn Eq.let_go(mut q: Eq) { q.held = .None }
+/// Bank, band and direction of a switch such as `eqL3u`.
+priv fn band_of(id: str) -> Option<(u64, u64, f32)> {
+    let b = std.bytes.of_str(id).view_of()
+    if b.len != 5 || (b[2] != 'L' && b[2] != 'R') || b[3] < '0' || b[3] > '9' { return .None }
+    .Some((if b[2] == 'L' { 0 } else { 1 }, (b[3] - '0').to_u64(), if b[4] == 'u' { 0.1 } else { -0.1 }))
+}
+priv fn Eq.bump(mut q: Eq, bank: u64, band: u64, by: f32) {
+    q.glide = 0.0
+    for b in 0..2u64 {
+        if b != bank && !q.link { continue }
+        let i = b * 10 + band
+        q.value[i] = std.num.clamp(std.f32.round((q.value[i] + by) * 10.0) / 10.0, -1.0, 1.0)
+    }
+    q.sel = .None
+    q.show_curve = 2.0
+}
+
+pub fn Eq.step(mut q: Eq, dt: f32) {
+    q.show_curve = std.num.max(0.0, q.show_curve - dt)
+    q.store = std.num.max(0.0, q.store - dt)
+    q.empty = std.num.max(0.0, q.empty - dt)
+    if q.glide > 0.0 {
+        q.glide = std.num.max(0.0, q.glide - dt / 0.25)
+        for i in 0..20u64 { q.value[i] = q.to[i] + (q.from[i] - q.to[i]) * q.glide }
+    }
+    if q.held is .Some(h) {
+        let w = h.wait - dt
+        while w <= 0.0 { q.bump(h.bank, h.band, h.by); w += 0.09 }
+        q.held = .Some(Held { wait: w, ..h })
+    }
+    q.follow(dt)
+    // the columns: what sounds, or for a moment the curve
+    for i in 0..22u64 {
+        let lit = q.level[i] * ROWS.to_f32()
+        if lit >= q.peak[i] { q.peak[i] = lit; q.rest[i] = 0.0 } else {
+            q.rest[i] += dt
+            if q.rest[i] > 1.2 { q.peak[i] = std.num.max(lit, q.peak[i] - dt * 14.0) }
+        }
+    }
+}
+
+pub fn Eq.apply(mut q: Eq, mut e: engine.Equalizer) {
+    let act = q.power && q.on
+    e.wet.go(if act { 1.0 } else { 0.0 })
+    e.dry.go(if act { 0.0 } else { 1.0 })
+    let mon = q.power && q.monitor
+    e.input.go(if mon { 0.0 } else { 1.0 })
+    e.monitor.go(if mon { 1.0 } else { 0.0 })
+    for i in 0..20u64 { e.band[i].tune(.Peak, engine.BANDS[i % 10], 1.4, q.value[i] * 10.0) }
+    if q.power { q.listen(e) } else { q.level = [0.0; 22]; q.power_of = [0.0; 22] }
+}
+
+const N: u64 = 4096
+/// Measures the spectrum of the last 4096 frames in octaves. Both channels go through one transform.
+pub fn Eq.listen(mut q: Eq, e: engine.Equalizer) {
+    if q.re.len() != N { q.re = Vec.filled(N, 0.0f32); q.im = Vec.filled(N, 0.0f32) }
+    for i in 0..N {
+        let a = 6.2831853 * i.to_f32() / N.to_f32()
+        let w = 0.42 - 0.5 * std.f32.cos(a) + 0.08 * std.f32.cos(2.0 * a)
+        let at = (e.spy_at + i * 2) % e.spy.len()
+        q.re[i] = e.spy[at] * w
+        q.im[i] = e.spy[at + 1] * w
+    }
+    transform(mut q.re, mut q.im)
+    let hz = engine.RATE.to_f32() / N.to_f32()
+    let sums: [f32; 22] = [0.0; 22]
+    for b in 0..10u64 {
+        let first = std.num.max(1, (engine.BANDS[b] / 1.41421356 / hz).to_u64())
+        let last = std.num.min(N / 2 - 1, std.f32.ceil(engine.BANDS[b] * 1.41421356 / hz).to_u64())
+        for k in first..last + 1 {
+            // the left channel is the even part of the result, the right one the odd part
+            let (a, c, d, g) = (q.re[k], q.im[k], q.re[N - k], q.im[N - k])
+            let (l0, l1, r0, r1) = ((a + d) * 0.5, (c - g) * 0.5, (c + g) * 0.5, (d - a) * 0.5)
+            let s = 1.0 / (N.to_f32() * N.to_f32())
+            let (l, r) = ((l0 * l0 + l1 * l1) * s, (r0 * r0 + r1 * r1) * s)
+            sums[b] += l; sums[b + 11] += r
+            sums[10] += l; sums[21] += r
+        }
+    }
+    let range: f32 = 60.0
+    for i in 0..22u64 {
+        q.power_of[i] = q.power_of[i] * 0.55 + sums[i] * 0.45
+        let db = 10.0 * std.f32.log10(q.power_of[i] + 0.00000000000001) - (if i % 11 == 10 { 9.0 } else { 6.0 })
+        q.level[i] = std.num.clamp((db + range + 10.0) / range, 0.0, 1.0)
+    }
+}
+/// Fast Fourier transform in place; the length is a power of two.
+priv fn transform(mut re: [f32], mut im: [f32]) {
+    let n = re.len
+    let j: u64 = 0
+    for i in 1..n {
+        let bit = n / 2
+        while j & bit != 0 { j = j ^ bit; bit = bit / 2 }
+        j = j ^ bit
+        if i < j {
+            let (a, b) = (re[i], im[i])
+            re[i] = re[j]; im[i] = im[j]
+            re[j] = a; im[j] = b
+        }
+    }
+    let len: u64 = 2
+    while len <= n {
+        let half = len / 2
+        for k in 0..half {
+            let (s, c) = std.f32.sin_cos(-6.2831853 * k.to_f32() / len.to_f32())
+            let i = k
+            while i < n {
+                let (x, y) = (re[i + half] * c - im[i + half] * s, re[i + half] * s + im[i + half] * c)
+                re[i + half] = re[i] - x; im[i + half] = im[i] - y
+                re[i] += x; im[i] += y
+                i += len
+            }
+        }
+        len *= 2
+    }
+}
+
+/// Is this light of the display on? `col` counts 11 columns on the left, then 11 on the right; row 0 is the lowest.
+pub fn Eq.lit(q: Eq, col: u64, row: u64) -> bool {
+    if !q.power { return false }
+    if q.curve_shown || q.show_curve > 0.0 { // a bar from the 0 dB row up or down
+        let v: f32 = if col % 11 == 10 { 0.0 } else { q.value[(col / 11) * 10 + col % 11] }
+        let top = std.f32.round((v + 1.0) * 5.0).to_u64()
+        return row >= std.num.min(5, top) && row <= std.num.max(5, top)
+    }
+    row < std.f32.round(q.level[col] * ROWS.to_f32()).to_u64() || row + 1 == q.peak[col].to_u64()
+}
+
+pub fn Eq.show(q: Eq, mut p: front.Panel, blink: bool) {
+    let on = q.power
+    p.led("eqPowerLed", on)
+    p.led("eqViMon", on && q.monitor)
+    p.led("eqViEq", on && q.on)
+    p.led("eqPreLed", on && !q.program)
+    p.led("eqPrgLed", on && q.program)
+    p.led("eqViLink", on && q.link)
+    p.led("eqLink", on && q.link)
+    p.led("eqViMem", on && q.store > 0.0 && blink)
+    p.led("eqViDisp", on)
+    p.write("eqViDisp", if q.curve_shown { "EQ" } else { "SPA" })
+    let flat = true
+    for v in q.value { if std.f32.abs(v) > 0.005 { flat = false } }
+    for i in 0..5u64 {
+        let mine = on && (q.sel ?? 9) == i
+        p.led("eqViP${i}", mine && q.on && !q.program)
+        p.led("eqViA${i}", mine && q.on && q.program)
+        p.led("eqM${i}", mine && q.store == 0.0)
+    }
+    let name = if !on { "" } else if !q.on { "BYPASS" } else if q.sel is .Some(i) { if q.program { "PROGRAM ${LETTER[i]}" } else { PRESETS[i].name.clone() } } else if flat { "FLAT" } else { "MANUAL" }
+    p.write("eqViName", name)
+    p.led("eqIrLed", q.ir)
+    p.write("eqViSub2", if !on { "" } else if q.no_home > 0.0 { "NO HA" } else if q.ir && q.sending { "IR SENDING" } else if q.ir && q.unit.own { "IR: ${if q.program { "PROGRAM" } else { "PRESET" }}" } else if q.ir && q.unit.dev.is_empty() { "IR: SYNC" } else if q.store > 0.0 { "SELECT A-E" } else if q.empty > 0.0 { "EMPTY" } else if q.program { "PROGRAM" } else { "PRESET" })
+}

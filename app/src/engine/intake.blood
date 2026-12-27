@@ -1,0 +1,51 @@
+/// Sound that comes in from elsewhere, with a clock of its own: kept about 40 ms full, and read a little faster or
+/// slower so that it neither runs dry nor piles up. That also turns its sample rate into the stack's.
+namespace engine
+
+const IN_N: u64 = 65536
+const IN_M: u64 = 65535
+
+pub struct Intake {
+    /// Sample rate of what arrives.
+    rate: f64 = 48000.0,
+    priv buf: Vec<f32> = [], priv w: u64 = 0, priv r: f64 = 0.0, priv flowing: bool = false, priv drift: f64 = 1.0,
+}
+/// Drops what is there, for a new beginning.
+pub fn Intake.reset(mut q: Intake) { q.r = q.w.to_f64(); q.flowing = false; q.drift = 1.0 }
+pub fn Intake.add(mut q: Intake, pcm: [f32]) {
+    if q.buf.is_empty() { q.buf = zeros(IN_N * 2) }
+    for f in 0..pcm.len / 2 {
+        let k = ((q.w + f) & IN_M) * 2
+        q.buf[k] = pcm[f * 2]; q.buf[k + 1] = pcm[f * 2 + 1]
+    }
+    q.w += pcm.len / 2
+    if q.w.to_f64() - q.r > (IN_N - 4096).to_f64() { q.r = q.w.to_f64() - q.rate * 0.04 }
+}
+/// Frames waiting.
+pub fn Intake.fill(q: Intake) -> f64 { q.w.to_f64() - q.r }
+/// Adds the next block to `out`.
+pub fn Intake.pull(mut q: Intake, mut out: [f32]) {
+    let n = out.len / 2
+    let aim = q.rate * 0.04
+    let fill = q.fill()
+    if !q.flowing { if q.buf.is_empty() || fill < aim { return }; q.flowing = true }
+    let step = q.rate / R32.to_f64() * q.drift
+    if fill < step * n.to_f64() + 4.0 { q.flowing = false; return } // ran dry: wait until there is enough again
+    if fill > aim * 6.0 { q.r = q.w.to_f64() - aim }
+    let want = 1.0 + std.num.clamp((fill - aim) / aim * 0.002, -0.005, 0.005)
+    q.drift += (want - q.drift) * 0.04
+    for f in 0..n {
+        let k = std.f64.floor(q.r)
+        let t = (q.r - k).to_f32()
+        let (a, b) = ((k.to_u64() & IN_M) * 2, ((k.to_u64() + 1) & IN_M) * 2)
+        out[f * 2] += q.buf[a] + (q.buf[b] - q.buf[a]) * t
+        out[f * 2 + 1] += q.buf[a + 1] + (q.buf[b + 1] - q.buf[a + 1]) * t
+        q.r += step
+    }
+}
+
+/// Where the sound of the Mac's other apps enters: behind the input selector, or in the unit that plays Spotify, so
+/// that it is heard, recorded and changed like that unit's own sound.
+@derive(Copy, Eq, Show)
+/// Nowhere: it is thrown away, while a song that no unit plays any more dies down.
+pub enum Into { Line, Cd, Phono, Deck, Practice, Network, Nowhere }

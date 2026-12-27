@@ -1,0 +1,256 @@
+// The turntable on the graphics card: a Metal layer in the main window, under the ui package's own, which is clear where
+// the turntable stands. assets/turntable.metal holds the program; src/tt/stage.blood says what is drawn.
+#import <AppKit/AppKit.h>
+#import <Metal/Metal.h>
+#import <QuartzCore/QuartzCore.h>
+#import <stdatomic.h>
+#include "../kayato_host.h"
+
+NSWindow *kayato_main_window(void); // kayato_mac.m
+double kayato_clock(void) { return CACurrentMediaTime(); }
+
+#define PARTS 5
+#define SLOTS 5
+#define LOOKS 60 // rows of four numbers
+#define MAP 2048
+#define DISC 3
+#define LOOKS_AT_ONCE 4 // samples a pixel
+
+@interface KayatoStageView : NSView
+@end
+@implementation KayatoStageView
+- (CALayer *)makeBackingLayer { return [CAMetalLayer layer]; }
+- (NSView *)hitTest:(NSPoint)p { (void)p; return nil; } // the ui package gets every click
+- (BOOL)wantsUpdateLayer { return YES; }
+@end
+
+static KayatoStageView *g_view;
+static CAMetalLayer *g_layer;
+static id<MTLDevice> g_card;
+static id<MTLCommandQueue> g_queue;
+static id<MTLRenderPipelineState> g_solid, g_clear, g_shade, g_glass, g_finish;
+static id<MTLDepthStencilState> g_deep, g_flat;
+static id<MTLBuffer> g_mesh[PARTS];
+static NSUInteger g_corners[PARTS];
+static id<MTLTexture> g_picture[SLOTS], g_map, g_many, g_depth, g_light;
+static id<CAMetalDrawable> g_next;
+static _Atomic uint64_t g_changes;
+static NSLock *g_lock; // pictures come from the main thread while the other one draws
+
+static id<MTLRenderPipelineState> way(id<MTLLibrary> l, NSString *corner, NSString *colour, bool blend, MTLPixelFormat to, NSUInteger samples, bool deep, NSError **e) {
+    MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+    d.vertexFunction = [l newFunctionWithName:corner];
+    d.fragmentFunction = colour ? [l newFunctionWithName:colour] : nil;
+    d.rasterSampleCount = samples;
+    if (deep) d.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+    MTLRenderPipelineColorAttachmentDescriptor *c = d.colorAttachments[0];
+    c.pixelFormat = to;
+    if (blend) {
+        c.blendingEnabled = YES;
+        c.sourceRGBBlendFactor = c.sourceAlphaBlendFactor = MTLBlendFactorOne;
+        c.destinationRGBBlendFactor = c.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+    }
+    return [g_card newRenderPipelineStateWithDescriptor:d error:e];
+}
+static id<MTLTexture> field(MTLPixelFormat f, NSUInteger w, NSUInteger h, NSUInteger samples, bool read) {
+    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:f width:w height:h mipmapped:NO];
+    d.usage = MTLTextureUsageRenderTarget | (read ? MTLTextureUsageShaderRead : 0);
+    d.storageMode = !read && [g_card supportsFamily:MTLGPUFamilyApple1] ? MTLStorageModeMemoryless : MTLStorageModePrivate;
+    if (samples > 1) { d.textureType = MTLTextureType2DMultisample; d.sampleCount = samples; }
+    return [g_card newTextureWithDescriptor:d];
+}
+
+int32_t kayato_stage_open(const uint8_t *program, size_t program_len) {
+    if (g_view) return 1;
+    NSWindow *w = kayato_main_window();
+    g_card = MTLCreateSystemDefaultDevice();
+    if (!w || !g_card) return 0;
+    @autoreleasepool {
+        NSError *e = nil;
+        id<MTLLibrary> l = [g_card newLibraryWithSource:[[NSString alloc] initWithBytes:program length:program_len encoding:NSUTF8StringEncoding] options:nil error:&e];
+        if (l) {
+            g_solid = way(l, @"corner_place", @"solid", false, MTLPixelFormatRGBA16Float, LOOKS_AT_ONCE, true, &e);
+            g_clear = way(l, @"corner_place", @"solid", true, MTLPixelFormatRGBA16Float, LOOKS_AT_ONCE, true, &e);
+            g_glass = way(l, @"corner_pane", @"glass", true, MTLPixelFormatRGBA16Float, LOOKS_AT_ONCE, true, &e);
+            g_shade = way(l, @"corner_shade", nil, false, MTLPixelFormatInvalid, 1, true, &e);
+            g_finish = way(l, @"corner_all", @"finish", false, MTLPixelFormatBGRA8Unorm, 1, false, &e);
+        }
+        if (!g_solid || !g_clear || !g_glass || !g_shade || !g_finish) { NSLog(@"turntable: %@", e.localizedDescription); return 0; }
+        MTLDepthStencilDescriptor *d = [MTLDepthStencilDescriptor new];
+        d.depthCompareFunction = MTLCompareFunctionLess;
+        d.depthWriteEnabled = YES;
+        g_deep = [g_card newDepthStencilStateWithDescriptor:d];
+        d.depthWriteEnabled = NO;
+        g_flat = [g_card newDepthStencilStateWithDescriptor:d];
+        g_queue = [g_card newCommandQueue];
+        g_map = field(MTLPixelFormatDepth32Float, MAP, MAP, 1, true);
+        g_lock = [NSLock new];
+        const uint8_t grey[4] = { 70, 12, 12, 255 };
+        for (uint32_t i = 0; i < SLOTS; i++) kayato_stage_picture(i, grey, 4, 1, 1);
+        g_view = [[KayatoStageView alloc] initWithFrame:NSZeroRect];
+        g_view.wantsLayer = YES;
+        g_layer = (CAMetalLayer *)g_view.layer;
+        g_layer.device = g_card;
+        g_layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+        g_layer.colorspace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        g_layer.opaque = NO;
+        g_layer.framebufferOnly = YES;
+        g_layer.maximumDrawableCount = 3;
+        g_layer.minificationFilter = kCAFilterTrilinear;
+        // stays on its place over the lower edge while the window grows upwards
+        g_view.autoresizingMask = NSViewMinXMargin | NSViewMaxXMargin | NSViewMaxYMargin;
+        [w.contentView addSubview:g_view positioned:NSWindowBelow relativeTo:nil];
+        return 1;
+    }
+}
+void kayato_stage_mesh(uint32_t part, const float *corners, size_t len) {
+    if (part >= PARTS || !g_card) return;
+    g_corners[part] = len / 8;
+    // a buffer of its own each time: the card may still read the last one
+    g_mesh[part] = len ? [g_card newBufferWithBytes:corners length:len * sizeof *corners options:MTLResourceStorageModeShared] : nil;
+}
+void kayato_stage_picture(uint32_t slot, const uint8_t *rgba, size_t len, uint32_t w, uint32_t h) {
+    if (slot >= SLOTS || !g_card || len < (size_t)w * h * 4) return;
+    @autoreleasepool {
+        MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm_sRGB width:w height:h mipmapped:w > 1];
+        id<MTLTexture> t = [g_card newTextureWithDescriptor:d];
+        [t replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:rgba bytesPerRow:w * 4];
+        if (w > 1) {
+            id<MTLCommandBuffer> c = [g_queue commandBuffer];
+            id<MTLBlitCommandEncoder> b = [c blitCommandEncoder];
+            [b generateMipmapsForTexture:t];
+            [b endEncoding];
+            [c commit];
+        }
+        [g_lock lock];
+        g_picture[slot] = t;
+        [g_lock unlock];
+        atomic_fetch_add(&g_changes, 1);
+    }
+}
+void kayato_stage_place(const double *box, size_t box_len) {
+    if (!g_view || box_len < 4) return;
+    NSRect all = g_view.superview.bounds, r = NSMakeRect(NSMidX(all) + box[0] - box[2] / 2, box[1], box[2], box[3]);
+    CGFloat dots = MAX(2, g_view.window.backingScaleFactor); // a plain screen gets twice as many as it has, and smoother edges for it
+    CGSize size = CGSizeMake(MAX(1, round(r.size.width * dots)), MAX(1, round(r.size.height * dots)));
+    // against what was asked for last: the view and the layer may keep it rounded, and setting the size anew throws
+    // all pictures of the layer away
+    static NSRect was;
+    static CGSize was_size;
+    if (NSEqualRects(r, was) && CGSizeEqualToSize(size, was_size)) return;
+    bool other = !CGSizeEqualToSize(size, was_size);
+    was = r; was_size = size;
+    [CATransaction begin];
+    CATransaction.disableActions = YES;
+    g_view.frame = r;
+    if (g_layer.contentsScale != dots) g_layer.contentsScale = dots;
+    if (other) g_layer.drawableSize = size;
+    [CATransaction commit];
+    atomic_fetch_add(&g_changes, 1);
+}
+uint64_t kayato_stage_changes(void) { return atomic_load(&g_changes); }
+int32_t kayato_stage_next(void) {
+    @autoreleasepool {
+        g_next = g_layer.drawableSize.width > 8 ? [g_layer nextDrawable] : nil;
+        return g_next != nil;
+    }
+}
+void kayato_stage_draw(const float *look, size_t len) {
+    if (!g_next || len < LOOKS * 4) return;
+    @autoreleasepool {
+        id<CAMetalDrawable> to = g_next;
+        g_next = nil;
+        NSUInteger w = to.texture.width, h = to.texture.height;
+        if (g_light.width != w || g_light.height != h) {
+            g_many = field(MTLPixelFormatRGBA16Float, w, h, LOOKS_AT_ONCE, false);
+            g_depth = field(MTLPixelFormatDepth32Float, w, h, LOOKS_AT_ONCE, false);
+            g_light = field(MTLPixelFormatRGBA16Float, w, h, 1, true);
+        }
+        float rows[LOOKS * 4];
+        memcpy(rows, look, sizeof rows);
+        // the app counts in pixels of its own; the layer may have others
+        float k = (float)w / rows[16];
+        rows[7] *= k; rows[11] *= k; rows[15] *= k; rows[16] = (float)w; rows[17] = (float)h;
+        id<MTLCommandBuffer> c = [g_queue commandBuffer];
+        [g_lock lock];
+        id<MTLTexture> art[SLOTS];
+        for (int i = 0; i < SLOTS; i++) art[i] = g_picture[i];
+        if (rows[59 * 4 + 2] > 0.5f) { id<MTLTexture> a = art[1]; art[1] = art[2]; art[2] = a; } // side B faces up
+        [g_lock unlock];
+
+        MTLRenderPassDescriptor *p = [MTLRenderPassDescriptor new];
+        p.depthAttachment.texture = g_map;
+        p.depthAttachment.loadAction = MTLLoadActionClear;
+        p.depthAttachment.storeAction = MTLStoreActionStore;
+        p.depthAttachment.clearDepth = 1;
+        id<MTLRenderCommandEncoder> r = [c renderCommandEncoderWithDescriptor:p];
+        [r setRenderPipelineState:g_shade];
+        [r setDepthStencilState:g_deep];
+        [r setVertexBytes:rows length:sizeof rows atIndex:1];
+        for (uint32_t i = 0; i < PARTS; i++) if (g_mesh[i] && !(i == DISC && rows[35] < 0.5f)) {
+            [r setVertexBuffer:g_mesh[i] offset:0 atIndex:0];
+            [r setVertexBytes:&i length:4 atIndex:2];
+            [r drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:g_corners[i]];
+        }
+        [r endEncoding];
+
+        p = [MTLRenderPassDescriptor new];
+        p.colorAttachments[0].texture = g_many;
+        p.colorAttachments[0].resolveTexture = g_light;
+        p.colorAttachments[0].loadAction = MTLLoadActionClear;
+        p.colorAttachments[0].storeAction = MTLStoreActionMultisampleResolve;
+        p.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
+        p.depthAttachment.texture = g_depth;
+        p.depthAttachment.loadAction = MTLLoadActionClear;
+        p.depthAttachment.storeAction = MTLStoreActionDontCare;
+        p.depthAttachment.clearDepth = 1;
+        r = [c renderCommandEncoderWithDescriptor:p];
+        [r setDepthStencilState:g_deep];
+        [r setVertexBytes:rows length:sizeof rows atIndex:1];
+        [r setFragmentBytes:rows length:sizeof rows atIndex:1];
+        [r setFragmentTexture:g_map atIndex:0];
+        for (uint32_t i = 0; i < 4; i++) [r setFragmentTexture:art[i + 1] atIndex:i + 1];
+        // the record comes last: it may be half clear
+        const uint32_t order[PARTS] = { 0, 1, 2, 4, DISC };
+        for (int n = 0; n < PARTS; n++) {
+            uint32_t i = order[n];
+            if (!g_mesh[i] || (i == DISC && rows[35] <= 0)) continue;
+            [r setRenderPipelineState:i == DISC && rows[35] < 1 ? g_clear : g_solid];
+            [r setVertexBuffer:g_mesh[i] offset:0 atIndex:0];
+            [r setVertexBytes:&i length:4 atIndex:2];
+            [r setFragmentBytes:&i length:4 atIndex:2];
+            [r drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:g_corners[i]];
+        }
+        // the cover's panes, the farthest from the eye first
+        [r setRenderPipelineState:g_glass];
+        [r setDepthStencilState:g_flat];
+        [r setFragmentTexture:art[0] atIndex:0];
+        [r setFragmentTexture:art[1] atIndex:1];
+        uint32_t pane[5] = { 0, 1, 2, 3, 4 };
+        float far[5];
+        for (int i = 0; i < 5; i++) {
+            const float *q = rows + (31 + i * 4) * 4;
+            far[i] = 0;
+            for (int j = 0; j < 3; j++) far[i] += (q[j] + q[4 + j] * q[3] / 2 + q[8 + j] * q[7] / 2 - rows[j]) * rows[12 + j];
+        }
+        for (int i = 1; i < 5; i++) for (int j = i; j > 0 && far[pane[j]] > far[pane[j - 1]]; j--) { uint32_t x = pane[j]; pane[j] = pane[j - 1]; pane[j - 1] = x; }
+        for (int i = 0; i < 5; i++) {
+            [r setVertexBytes:&pane[i] length:4 atIndex:2];
+            [r setFragmentBytes:&pane[i] length:4 atIndex:2];
+            [r drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+        }
+        [r endEncoding];
+
+        p = [MTLRenderPassDescriptor new];
+        p.colorAttachments[0].texture = to.texture;
+        p.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+        p.colorAttachments[0].storeAction = MTLStoreActionStore;
+        r = [c renderCommandEncoderWithDescriptor:p];
+        [r setRenderPipelineState:g_finish];
+        [r setFragmentTexture:g_light atIndex:0];
+        [r drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [r endEncoding];
+        [c presentDrawable:to];
+        [c commit];
+    }
+}

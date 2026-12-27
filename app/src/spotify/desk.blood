@@ -1,0 +1,319 @@
+namespace spotify
+
+/// What the window asks for.
+pub enum Ask {
+    /// The application's number from developer.spotify.com, then the sign-in in the browser.
+    SignIn { client: str }
+    /// Signs in with the number that the original KAYATO app was given; nothing else is read from its file.
+    Adopt
+    SignOut
+    Library { kind: Kind }
+    Search { kind: Kind, words: str }
+    /// Fetches an album or a playlist for a unit.
+    Fetch { entry: Entry, unit: front.Unit }
+    /// Names, cover and heart of a song.
+    About { uri: str }
+    /// Puts a song into the library, or takes it out.
+    Like { uri: str, on: bool }
+    Speakers
+    Choose { speaker: Speaker }
+}
+
+/// The table between the window and Spotify's helper.
+pub struct Desk {
+    asks: Vec<Ask> = [],
+    /// The list that was asked for; `listed` counts its changes.
+    entries: Vec<Entry> = [],
+    speakers: Vec<Speaker> = [],
+    listed: u64 = 0,
+    /// Music that was fetched, for its unit.
+    media: Vec<(front.Unit, Media)> = [],
+    facts: Vec<Facts> = [],
+    busy: bool = false,
+    has_client: bool = false,
+    signed_in: bool = false,
+    speaker: str = "",
+    note: str = "",
+    wish: Option<Wish> = .None,
+    /// Where Spotify was when it was asked last: the song (and the one it stands for), its second, and the host's time then.
+    /// `places` counts the answers.
+    place: Heard = Heard { uri: "", paused: true, ms: 0.0 }, place_at: f64 = 0.0, places: u64 = 0,
+    /// Spotify is known to play nothing for the units.
+    resting: bool = true,
+    quit: bool = false,
+    priv home: str = "",
+}
+/// `home` is the user's folder, where the sign-in is kept.
+pub fn Desk.new(home: str) -> Desk { Desk { home: home.clone() } }
+
+/// What is kept on the disk, readable for the user only.
+@derive(std.Json)
+priv struct Keep { client: str = "", access: str = "", refresh: str = "", until: i64 = 0, speaker_id: str = "", speaker: str = "" }
+
+priv struct Helper { keep: Keep, file: str, old: str = "", pilot: Pilot = Pilot {}, speaker_id: str = "", tried: f64 = -100.0 }
+
+struct Trouble { text: str }
+
+const REDIRECT: str = "http://127.0.0.1:8765/"
+const SCOPES: str = "user-modify-playback-state user-read-playback-state user-library-read user-library-modify user-read-recently-played playlist-read-private playlist-read-collaborative"
+
+priv fn seconds() -> f64 needs { std.sys.Clock } { std.sys.Clock.now().to_f64() / 1000000000.0 }
+priv fn wall() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000000 }
+/// The number at the end of an address such as spotify:track:4uLU6h.
+priv fn number(uri: str) -> str { "${uri[(std.text.rfind(uri, ":") ?? return "") + 1..uri.len()]}" }
+priv fn escape(s: str) -> str { let out = ""; std.enc.push_percent(mut out, s, .Component); out }
+
+priv fn Helper.save(h: Helper) needs { std.sys.Fs } {
+    if h.file.is_empty() { return }
+    try {
+        let dir = h.file[0..std.text.rfind(h.file, "/")?]
+        if !std.sys.Fs.exists(dir)? { std.sys.Fs.make_dir_all(dir)? }
+        // a new file from the start for the user's eyes only, then in place of the old one
+        let part = "${h.file}.new"
+        std.sys.Fs.remove(part) catch { _ => {} }
+        let f = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(part), .CreateNew, 384)?
+        let text = std.json.encode(h.keep)
+        std.sys.Fs.write_all(f, std.bytes.of_str(text).view_of()) catch { _ => {} }
+        std.sys.Fs.close(move f)?
+        std.sys.Fs.rename(part, h.file)?
+    } catch { _ => {} }
+}
+
+/// Signs the request with a token that is still good for a minute.
+priv fn Helper.token(mut h: Helper) -> str needs { host.Sys, std.sys.Clock, std.sys.Fs } fails { Trouble } {
+    if h.keep.refresh.is_empty() { fail Trouble { text: "Not signed in to Spotify" } }
+    if wall() + 60 >= h.keep.until { h.renew("grant_type=refresh_token&refresh_token=${escape(h.keep.refresh)}&client_id=${escape(h.keep.client)}")? }
+    h.keep.access.clone()
+}
+priv fn Helper.renew(mut h: Helper, form: str) needs { host.Sys, std.sys.Clock, std.sys.Fs } fails { Trouble } {
+    let r = host.fetch("POST", "https://accounts.spotify.com/api/token", "", "application/x-www-form-urlencoded", form)
+    if r.status != 200 {
+        if r.status == 400 { h.keep.refresh = ""; h.keep.access = ""; h.save() } // the sign-in has run out
+        let why = read_error(r.body)
+        fail Trouble { text: if r.status == 0 { "Spotify does not answer" } else { "Spotify sign-in: ${if why.is_empty() { "error ${r.status}" } else { why }}" } }
+    }
+    try {
+        let c = std.json.Cursor.new(r.body)
+        h.keep.access = c.str_or("access_token", "")?
+        if c.opt_str("refresh_token")? is .Some(t) { h.keep.refresh = t }
+        h.keep.until = wall() + c.i64_or("expires_in", 3600)?
+    } catch { _ => fail Trouble { text: "Spotify sign-in: unknown answer" } }
+    h.save()
+}
+/// Asks Spotify's Web API; `body` is JSON or empty.
+priv fn Helper.api(mut h: Helper, method: str, path: str, body: str = "") -> Vec<u8> needs { host.Sys, std.sys.Clock, std.sys.Fs } fails { Trouble } {
+    let r = host.fetch(method, "https://api.spotify.com/v1${path}", h.token()?, if body.is_empty() { "" } else { "application/json" }, body)
+    if r.status >= 200 && r.status < 300 { return r.body.clone() }
+    let why = read_error(r.body)
+    // a sign-in from before the N-737 was added
+    if why.contains("scope") { fail Trouble { text: "Spotify: sign out and in again, this needs a wider permission" } }
+    fail Trouble { text: if r.status == 0 { "Spotify does not answer" } else if why.is_empty() { "Spotify: error ${r.status}" } else { "Spotify: ${why}" } }
+}
+
+/// The value of `name` in the first line of a browser's request.
+priv fn query(line: str, name: str) -> str {
+    for mark in ["?${name}=", "&${name}="] {
+        let at = std.text.find(line, mark) ?? continue
+        let from = at + mark.len()
+        let end = from
+        let b = std.bytes.of_str(line).view_of()
+        while end < b.len && b[end] != '&' && b[end] != ' ' && b[end] != '\r' { end += 1 }
+        return "${line[from..end]}"
+    }
+    ""
+}
+
+/// Opens Spotify's sign-in page in the browser and waits for its answer on this Mac (PKCE: no secret is needed).
+priv fn Helper.sign_in(mut h: Helper, desk: std.sync.Shared<std.sync.Mutex<Desk>>) needs { host.Sys, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random } fails { Trouble } {
+    let secret = std.enc.base64_str(std.sys.Random.bytes(48) catch { _ => fail Trouble { text: "No random numbers" } }, .UrlNoPad)
+    let state = std.enc.base64_str(std.sys.Random.bytes(16) catch { _ => fail Trouble { text: "No random numbers" } }, .UrlNoPad)
+    let proof = std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(secret).view_of()), .UrlNoPad)
+    let door = std.sys.Net.listen(std.sys.SocketAddr.localhost(8765), std.sys.ListenOptions {}) catch { _ => fail Trouble { text: "Port 8765 is in use. Quit the original KAYATO app and sign in again" } }
+    defer std.sys.Net.close_quiet(move door)
+    std.sys.Net.set_nonblocking(door, true) catch { _ => {} }
+    host.open_url("https://accounts.spotify.com/authorize?response_type=code&code_challenge_method=S256&client_id=${escape(h.keep.client)}&redirect_uri=${escape(REDIRECT)}&code_challenge=${proof}&state=${state}&scope=${escape(SCOPES)}")
+    let until = seconds() + 180.0
+    while seconds() < until {
+        let quit = std.sync.Shared.with_mutex(desk) { mut d => d.quit }
+        if quit { return }
+        std.sys.Clock.sleep(std.time.millis(100))
+        let line = answer(door, state) ?? continue
+        if line.is_empty() { fail Trouble { text: "Spotify sign-in was refused" } }
+        h.renew("grant_type=authorization_code&code=${line}&redirect_uri=${escape(REDIRECT)}&client_id=${escape(h.keep.client)}&code_verifier=${secret}")?
+        return
+    }
+    fail Trouble { text: "Spotify sign-in took too long" }
+}
+/// Serves one browser request: the sign-in's code, "" when it was refused, none for anything else.
+priv fn answer(door: std.os.Fd, state: str) -> Option<str> needs { std.sys.Net } {
+    try {
+        let c = std.sys.Net.accept(door)?
+        defer std.sys.Net.close_quiet(move c)
+        std.sys.Net.set_nonblocking(c, false)?
+        let raw = std.bytes.Bytes.new()
+        let _ = std.sys.Net.recv(c, mut raw)?
+        let text = std.bytes.to_str(raw.view_of())?
+        let line = text[0..std.text.find(text, "\r\n")?]
+        let ours = line.starts_with("GET /?") && query(line, "state") == state
+        let code = query(line, "code")
+        let say = if !ours { "Nothing here." } else if code.is_empty() { "Spotify was not connected. You can close this page." } else { "KAYATO is connected to Spotify. You can close this page." }
+        let page = "<!doctype html><meta charset=utf-8><title>KAYATO</title><body style='font:18px sans-serif;background:#141415;color:#eee;padding:3em'>${say}"
+        std.sys.Net.send(c, std.bytes.of_str("HTTP/1.1 ${if ours { "200 OK" } else { "404 Not Found" }}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${page.len()}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n${page}").view_of())?
+        if ours { .Some("${code}") } else { .None }
+    } catch { _ => .None }
+}
+
+/// Finds the device that shall play: the chosen one, else one on a computer, else the active one.
+priv fn Helper.find_speaker(mut h: Helper) needs { host.Sys, std.sys.Clock, std.sys.Fs } fails { Trouble } {
+    let text = h.api("GET", "/me/player/devices")?; let list = read_speakers(text) catch { _ => [] }
+    let best: Option<Speaker> = .None
+    let mark: u64 = 0
+    for s in list {
+        let m: u64 = if s.id == h.keep.speaker_id { 5 } else if s.name == h.keep.speaker { 4 } else if s.kind == "Computer" { 3 } else if s.active { 2 } else { 1 }
+        if m > mark { mark = m; best = .Some(s.clone()) }
+    }
+    let .Some(s) = move best else { fail Trouble { text: "Open the Spotify app on this Mac and play something for a moment" } }
+    h.speaker_id = s.id.clone()
+    if h.keep.speaker != s.name { h.keep.speaker = s.name.clone(); h.keep.speaker_id = s.id.clone(); h.save() }
+}
+
+priv fn Helper.fetch(mut h: Helper, e: Entry) -> Media needs { host.Sys, std.sys.Clock, std.sys.Fs } fails { Trouble } {
+    if e.song is .Some(m) { return m.clone() }
+    let m = Media { name: e.name.clone() }
+    if e.kind == .Recent {
+        let text = h.api("GET", "/me/player/recently-played?limit=50")?
+        let all = Media { name: "" }
+        let _ = read_songs(text, mut all) catch { _ => fail Trouble { text: "Spotify: unknown answer" } }
+        let seen: Set<str> = Set.new()
+        for x in all.songs { if seen.insert(x.uri.clone()) { m.songs.push(x.clone()) } }
+        if m.songs.is_empty() { fail Trouble { text: "Nothing played yet" } }
+        return m
+    }
+    if e.kind == .Artist { // Spotify gives no list of best known titles any more; its search puts them first
+        for from in [0u64, 10, 20] {
+            let found: Vec<Entry> = []
+            let text = h.api("GET", "/search?type=track&limit=10&offset=${from}&market=from_token&q=${escape("artist:\"${e.name}\"")}")?
+            let _ = read_entries(text, .Track, mut found) catch { _ => break }
+            for x in found { if x.song is .Some(one) && one.artist.contains(e.name) { m.songs.push(one.songs[0].clone()) } }
+            if found.len() < 10 { break }
+        }
+        if m.songs.is_empty() { fail Trouble { text: "Nothing found" } }
+        return m
+    }
+    if e.kind == .Liked { let path = "/me/tracks?limit=50&market=from_token"; while !path.is_empty() && m.songs.len() < 2000 { let text = h.api("GET", path)?; path = read_songs(text, mut m) catch { _ => fail Trouble { text: "Spotify: unknown answer" } } }; if m.songs.is_empty() { fail Trouble { text: "Nothing found" } }; return m }
+    let path = if e.kind == .Album { "/albums/${e.id}?market=from_token" } else { "/playlists/${e.id}/items?limit=50&market=from_token" }
+    while !path.is_empty() && m.songs.len() < 500 { let text = h.api("GET", path)?; path = read_songs(text, mut m) catch { _ => fail Trouble { text: "Spotify: unknown answer" } } }
+    if m.songs.is_empty() { fail Trouble { text: "Spotify plays nothing from this list here" } }
+    m
+}
+priv fn Helper.list(mut h: Helper, path0: str, kind: Kind, most: u64) -> Vec<Entry> needs { host.Sys, std.sys.Clock, std.sys.Fs } fails { Trouble } {
+    let out: Vec<Entry> = []
+    let path = path0.clone()
+    while !path.is_empty() && out.len() < most { let text = h.api("GET", path)?; path = read_entries(text, kind, mut out) catch { _ => fail Trouble { text: "Spotify: unknown answer" } } }
+    out
+}
+
+priv fn Helper.serve(mut h: Helper, move ask: Ask, desk: std.sync.Shared<std.sync.Mutex<Desk>>) needs { host.Sys, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random } fails { Trouble } {
+    match move ask {
+        .SignIn { client } => { if !client.is_empty() { h.keep.client = move client; h.save() }; h.sign_in(desk)? },
+        .Adopt => {
+            let raw = std.sys.Fs.read(h.old) catch { _ => fail Trouble { text: "The original KAYATO app has no Spotify ID on this Mac" } }
+            let id = std.json.Cursor.new(raw).str_or("cid", "") catch { _ => "" }
+            if id.is_empty() { fail Trouble { text: "The original KAYATO app has no Spotify ID on this Mac" } }
+            h.keep.client = move id
+            h.save()
+            h.sign_in(desk)?
+        },
+        .SignOut => { h.keep.access = ""; h.keep.refresh = ""; h.keep.until = 0; h.save() },
+        .Library { kind } => {
+            let list = if kind == .Artist { [] } else { h.list(match kind { .Album => "/me/albums?limit=50", .Playlist => "/me/playlists?limit=50", _ => "/me/tracks?limit=50&market=from_token" }, kind, 300)? }
+            std.sync.Shared.with_mutex(desk) { mut d => d.entries = move list; d.listed += 1 }
+        },
+        .Search { kind, words } => {
+            let list = h.list("/search?type=${kind.word()}&limit=10&market=from_token&q=${escape(words)}", kind, 10)?
+            std.sync.Shared.with_mutex(desk) { mut d => d.entries = move list; d.listed += 1 }
+        },
+        .Fetch { entry, unit } => { let m = h.fetch(entry)?; m.kind = entry.kind.word().clone(); m.id = entry.id.clone(); std.sync.Shared.with_mutex(desk) { mut d => d.media.push((unit, move m)) } },
+        .About { uri } => {
+            let text = h.api("GET", "/tracks/${number(uri)}?market=from_token")?
+            let f = read_facts(text, uri) catch { _ => return }
+            if (try h.api("GET", "/me/library/contains?uris=${escape(uri)}")) is .Ok(raw) { f.liked = read_liked(raw) }
+            std.sync.Shared.with_mutex(desk) { mut d => d.facts.push(move f) }
+        },
+        .Like { uri, on } => {
+            let _ = h.api(if on { "PUT" } else { "DELETE" }, "/me/library?uris=${escape(uri)}")?
+            h.serve(.About { uri }, desk)?
+        },
+        .Speakers => { let text = h.api("GET", "/me/player/devices")?; let list = read_speakers(text) catch { _ => [] }; std.sync.Shared.with_mutex(desk) { mut d => d.speakers = move list; d.listed += 1 } },
+        .Choose { speaker } => { h.speaker_id = speaker.id.clone(); h.keep.speaker_id = speaker.id.clone(); h.keep.speaker = speaker.name.clone(); h.save(); h.pilot = Pilot {} },
+    }
+}
+priv fn Helper.steer(mut h: Helper, wish: Option<Wish>, desk: std.sync.Shared<std.sync.Mutex<Desk>>) needs { host.Sys, std.sys.Clock, std.sys.Fs } fails { Trouble } {
+    if h.keep.refresh.is_empty() {
+        if wish.is_some() { fail Trouble { text: "Not signed in to Spotify" } }
+        return
+    }
+    let t = seconds()
+    if h.speaker_id.is_empty() {
+        if wish.is_none() || t - h.tried < 5.0 { return }
+        h.tried = t
+        h.find_speaker()?
+    }
+    let on = "device_id=${escape(h.speaker_id)}"
+    let order = h.pilot.next(t, wish)
+    let go = try {
+        match order {
+            .Nothing => {},
+            .Play { uri, ms } => { let _ = h.api("PUT", "/me/player/play?${on}", "{\"uris\":[\"${uri}\"],\"position_ms\":${ms}}")? },
+            .Pause => { let _ = h.api("PUT", "/me/player/pause?${on}")? },
+            .Resume => { let _ = h.api("PUT", "/me/player/play?${on}")? },
+            .Seek { ms } => { let _ = h.api("PUT", "/me/player/seek?${on}&position_ms=${ms}")? },
+            .Volume { percent } => { let _ = try h.api("PUT", "/me/player/volume?${on}&volume_percent=${percent}") }, // not every device has one
+            .Look => {
+                let t0 = host.Sys.clock()
+                let text = h.api("GET", "/me/player")?
+                let mid = (t0 + host.Sys.clock()) / 2.0
+                if (read_player(text) catch { _ => .None }) is .Some((dev, x)) && dev == h.speaker_id {
+                    std.sync.Shared.with_mutex(desk) { mut d => d.place = x.clone(); d.place_at = mid; d.places += 1 }
+                    h.pilot.heard((t + seconds()) / 2.0, move x)
+                }
+            },
+        }
+    }
+    if go is .Err(e) {
+        // "Restriction violated": it already plays, or is already paused
+        if e.text.contains("Restriction") { h.pilot.refused(seconds()); return }
+        h.pilot.failed(seconds())
+        if e.text.contains("evice") { h.speaker_id = "" }
+        fail Trouble { text: e.text.clone() }
+    }
+}
+
+/// Serves the window and steers Spotify until the program ends.
+pub fn help(desk: std.sync.Shared<std.sync.Mutex<Desk>>) needs { host.Sys, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random } {
+    let home = std.sync.Shared.with_mutex(desk) { mut d => d.home.clone() }
+    let h = Helper { keep: Keep {}, file: if home.is_empty() { "" } else { "${home}/Library/Application Support/KAYATO Blood/spotify.json" }, old: "${home}/.kayato-stereo-system/spotify.json" }
+    if (try std.sys.Fs.read(h.file)) is .Ok(raw) { h.keep = std.json.decode_bytes<Keep>(raw) catch { _ => Keep {} } }
+    loop {
+        let quit = false
+        let wish: Option<Wish> = .None
+        let ask: Option<Ask> = .None
+        std.sync.Shared.with_mutex(desk) { mut d =>
+            quit = d.quit
+            wish = d.wish.clone()
+            if wish.is_some() { d.resting = false }
+            if !d.asks.is_empty() { ask = .Some(d.asks.remove(0) catch { _ => return }) }
+            d.busy = ask.is_some()
+            d.has_client = !h.keep.client.is_empty(); d.signed_in = !h.keep.refresh.is_empty(); d.speaker = h.keep.speaker.clone()
+        }
+        if quit { let _ = try h.steer(.None, desk); return }
+        let note: Option<str> = .None
+        if move ask is .Some(a) {
+            note = .Some("")
+            if (try h.serve(move a, desk)) is .Err(e) { note = .Some(e.text.clone()) }
+        }
+        if (try h.steer(wish, desk)) is .Err(e) { note = .Some(e.text.clone()) }
+        std.sync.Shared.with_mutex(desk) { mut d => d.busy = false; d.resting = h.pilot.rests(); if note is .Some(n) { d.note = n.clone() } }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+}

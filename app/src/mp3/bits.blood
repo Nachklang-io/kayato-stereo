@@ -1,0 +1,35 @@
+/// Most-significant-bit-first bit writer for MP3 frames.
+namespace mp3
+
+pub struct BitWriter {
+    pub out: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// Bits not yet written out, right-aligned.
+    priv acc: u64 = 0
+    priv held: u32 = 0
+}
+
+/// Appends the low `n` bits of `v` (`n` up to 32).
+pub fn BitWriter.put(mut w: BitWriter, v: u32, n: u32) requires n <= 32 {
+    if n == 0 { return }
+    let one: u64 = 1
+    w.acc = (w.acc << n.to_u64()) | (v.to_u64() & ((one << n.to_u64()) - 1))
+    w.held += n
+    while w.held >= 8 {
+        w.held -= 8
+        w.out.push_byte((w.acc >> w.held.to_u64()).to_u8())
+    }
+    w.acc = w.acc & ((one << w.held.to_u64()) - 1)
+}
+
+/// Bits written so far.
+pub fn BitWriter.bit_len(w: BitWriter) -> u64 { w.out.len() * 8 + w.held.to_u64() }
+
+test "bits come out most significant first" {
+    let w = BitWriter {}
+    w.put(0b101, 3)
+    w.put(0b00001, 5)
+    w.put(0xffff, 16)
+    assert w.out.len() == 3
+    assert w.out.view_of()[0] == 0b1010_0001
+    assert w.out.view_of()[2] == 0xff
+}

@@ -1,0 +1,99 @@
+/// The front Z-5500: every key of a speaker set's remote control, sent as learned infrared commands through Home
+/// Assistant. Infrared has no way back: the display shows what was sent, and the counters count the steps.
+namespace pod
+
+/// What outlasts a restart. `count` holds the steps of SUB, CENTER, SURROUND and VOLUME.
+@derive(std.Json, Eq)
+pub struct Memory { input: str = "", mute: bool = false, count: Vec<i64> = [0, 0, 0, 0] }
+/// A command, how often, and the seconds between.
+pub struct Send { command: str, n: u64 = 1, delay: f64 = 0.0 }
+const LABEL: [str; 4] = ["SUB", "CENTER", "SURR", "VOL"]
+const COMMAND: [str; 4] = ["sub", "center", "surround", "vol"]
+const VOL: u64 = 3
+/// Points of hand movement for one step of VOLUME.
+const STEP: f32 = 12.0
+
+pub struct Pod {
+    m: Memory = Memory {},
+    sends: Vec<Send> = [],
+    /// Home Assistant is set up; a command is on its way.
+    ready: bool = false, busy: bool = false,
+    /// Seconds for which the set shows a level after a key.
+    show_for: f64 = 4.0,
+    /// Steps that are not sent yet, and the seconds until they are.
+    priv pend: [i64; 4] = [0; 4], priv wait: [f32; 4] = [0.0; 4],
+    /// The level that the set shows, and since when.
+    priv shown: Option<u64> = .None, priv shown_at: f32 = 0.0,
+    priv turned: f32 = 0.0, priv given: i64 = 0,
+    priv note: str = "", priv note_left: f32 = 0.0, priv clock: f32 = 0.0,
+}
+pub fn Pod.new() -> Pod { Pod {} }
+pub fn Pod.recall(mut p: Pod, m: Memory) { p.m = m.clone(); while p.m.count.len() < 4 { p.m.count.push(0) } }
+
+priv fn Pod.flash(mut p: Pod, text: str, secs: f32 = 1.5) { p.note = text.clone(); p.note_left = secs }
+pub fn Pod.failed(mut p: Pod) { p.shown = .None; p.flash("IR ERROR", 2.5) }
+priv fn Pod.key(mut p: Pod, command: str, label: str) {
+    if !p.ready { p.flash("NO HA", 2.5); return }
+    p.shown = .None // the set shows something else now
+    p.sends.push(Send { command: command.clone() })
+    p.flash(label)
+}
+priv fn signed(n: i64) -> str { if n > 0 { "+${n}" } else { "${n}" } }
+/// Steps of a level. Those in quick succession go out together.
+priv fn Pod.step_level(mut p: Pod, i: u64, by: i64) {
+    p.m.count[i] += by; p.pend[i] += by; p.wait[i] = 0.3
+    if i == VOL { p.turned += by.to_f32() * 15.0 }
+    p.flash("${LABEL[i]} ${signed(p.m.count[i])}")
+}
+priv fn Pod.flush(mut p: Pod, i: u64) {
+    let by = p.pend[i]
+    p.pend[i] = 0
+    if by == 0 { return }
+    if !p.ready { p.flash("NO HA", 2.5); return }
+    // the first press only makes the set show the level; it changes from the next one on, while it is still shown
+    let awake = p.shown == .Some(i) && (p.clock - p.shown_at).to_f64() < p.show_for
+    let n = (if by < 0 { 0 - by } else { by }).to_u64() + (if awake { 0 } else { 1 })
+    p.shown = .Some(i); p.shown_at = p.clock
+    p.sends.push(Send { command: "${COMMAND[i]}${if by > 0 { "_up" } else { "_down" }}", n, delay: 0.5 })
+}
+
+pub fn Pod.press(mut p: Pod, id: str) {
+    match id {
+        "zsPower" => p.key("power", "POWER"),
+        "zsDirect" => { p.m.input = "direct"; p.key("direct", "DIRECT") },
+        "zsOptical" => { p.m.input = "optical"; p.key("optical", "OPTICAL") },
+        "zsCoax" => { p.m.input = "coax"; p.key("coax", "COAX") },
+        "zsEffect" => p.key("effect", "EFFECT"),
+        "zsSettings" => p.key("settings", "SETTINGS"),
+        "zsTest" => p.key("test", "TEST"),
+        "zsMute" => { p.m.mute = !p.m.mute; p.key("mute", if p.m.mute { "MUTE" } else { "MUTE OFF" }) },
+        "zsSubUp" => p.step_level(0, 1), "zsSubDn" => p.step_level(0, -1),
+        "zsCenUp" => p.step_level(1, 1), "zsCenDn" => p.step_level(1, -1),
+        "zsSurUp" => p.step_level(2, 1), "zsSurDn" => p.step_level(2, -1),
+        "zsVolUp" => p.step_level(VOL, 1), "zsVolDn" => p.step_level(VOL, -1),
+        "zsDisplay" => { p.m.count = [0, 0, 0, 0]; p.flash("RESET", 0.9) },
+        _ => {},
+    }
+}
+/// VOLUME is taken into the hand, and moved this far since.
+pub fn Pod.take(mut p: Pod) { p.given = 0 }
+pub fn Pod.drag(mut p: Pod, way: f32) {
+    let to = (way / STEP).to_i64()
+    if to != p.given { p.step_level(VOL, to - p.given); p.given = to }
+}
+pub fn Pod.busy_now(p: Pod) -> bool { p.note_left > 0.0 || p.busy || p.pend != [0; 4] }
+pub fn Pod.step(mut p: Pod, dt: f32) {
+    p.clock += dt
+    p.note_left = std.num.max(0.0, p.note_left - dt)
+    if p.busy && p.shown.is_some() { p.shown_at = p.clock } // a level is shown from when its command arrives
+    for i in 0..4u64 { if p.wait[i] > 0.0 { p.wait[i] -= dt; if p.wait[i] <= 0.0 { p.flush(i) } } }
+}
+pub fn Pod.show(p: Pod, mut f: front.Panel) {
+    f.led("zsLed", p.busy)
+    f.write("zsMain", if p.note_left > 0.0 { p.note.clone() } else if p.m.mute { "MUTE" } else if p.m.input.is_empty() { "Z-5500" } else { p.m.input.upper() })
+    f.led("zsViDirect", p.m.input == "direct"); f.led("zsViOptical", p.m.input == "optical"); f.led("zsViCoax", p.m.input == "coax"); f.led("zsViMute", p.m.mute)
+    for (id, i) in [("Sub", 0u64), ("Cen", 1), ("Sur", 2), ("Vol", 3)] { f.led("zs${id}", true); f.write("zs${id}", signed(p.m.count[i])) }
+    for id in ["zsSUB", "zsCENTER", "zsSURROUND", "zsVOLUME"] { f.led(id, true) }
+    f.write("zsNow", if p.ready { "Z-5500 · INFRARED" } else { "INFRARED · SET UP HOME ASSISTANT IN THE SETTINGS" })
+    f.turn("zsVolK", p.turned)
+}

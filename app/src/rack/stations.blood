@@ -1,0 +1,92 @@
+/// Finding radio stations in the TuneIn directory, and the keys that look something up in the browser.
+namespace rack
+
+pub struct Finder {
+    country: Option<radio.Entry> = .None, genre: Option<radio.Entry> = .None,
+    words: ui.TextField = ui.TextField { value: "" },
+    asks: Vec<radio.Ask> = [], list: Vec<radio.Entry> = [], note: str = "", busy: bool = false,
+    /// The list holds countries (otherwise genres).
+    lands: bool = false,
+    /// Something was looked for.
+    asked: bool = false,
+    priv answers: u64 = 0,
+}
+pub enum Seek { Open, Countries, Genres, Place { i: Option<u64> }, Words { change: ui.FieldChange }, Go, Choose { i: u64 } }
+
+pub fn Rack.seek(mut s: Rack, move k: Seek) {
+    match move k {
+        .Open => { s.menu = .Stations; s.finder.list = []; s.finder.note = ""; s.finder.asked = false; if s.finder.country.is_some() || s.finder.genre.is_some() { s.seek(.Go) } },
+        .Countries => { s.menu = .Places; s.finder.lands = true; s.finder.list = []; s.finder.asks.push(.Countries) },
+        .Genres => { s.menu = .Places; s.finder.lands = false; s.finder.list = []; s.finder.asks.push(.Genres { country: if s.finder.country is .Some(c) { c.id.clone() } else { "" } }) },
+        .Place { i } => {
+            let e: Option<radio.Entry> = if i is .Some(n) && n < s.finder.list.len() { .Some(s.finder.list[n].clone()) } else { .None }
+            if s.finder.lands { s.finder.country = move e; s.finder.genre = .None } else { s.finder.genre = move e }
+            s.seek(.Open)
+        },
+        .Words { change } => { let _ = s.finder.words.apply_change(change) },
+        .Go => {
+            s.finder.list = []; s.finder.asked = true
+            s.finder.asks.push(.Find { words: s.finder.words.value.clone(), genre: if s.finder.genre is .Some(g) { g.id.clone() } else { "" }, country: if s.finder.country is .Some(c) { c.id.clone() } else { "" } })
+        },
+        .Choose { i } => { if i < s.finder.list.len() { let e = s.finder.list[i].clone(); s.menu = .None; s.tuner.put(e) } },
+    }
+}
+/// Exchanges news with the helper that asks the directory.
+pub fn Rack.news(mut s: Rack, mut r: radio.Desk) {
+    // only the last question about a list counts
+    for a in s.finder.asks { r.asks.push(a.clone()) }
+    s.finder.asks = []
+    s.finder.busy = r.busy || !r.asks.is_empty()
+    if s.finder.busy { s.awake = AWAKE }
+    if r.answers != s.finder.answers && !s.finder.busy { s.finder.answers = r.answers; s.finder.list = r.list.clone(); s.finder.note = r.note.clone() }
+    if !r.home.is_empty() { if r.home == "-" { s.tuner.flash("NO SITE") } else { s.link = r.home.clone() }; r.home = "" }
+}
+/// Opens a search for the title that runs: its lyrics, or videos of it. The app shows no lyrics itself.
+pub fn Rack.look_up(mut s: Rack, id: str) {
+    let on = "${id[0..2]}"
+    let title = if on == "tt" { s.tt.now() } else if on == "cd" { if s.cd.power { s.cd.now() } else { "" } } else if on == "lt" { s.loops.now() } else if on == "np" { s.net.now() } else if on == "dk" { if s.deck.power && s.deck.cass.is_some() { s.deck.title_at(s.deck.pos) } else { "" } } else if s.tuner.power { s.tuner.title.clone() } else { "" }
+    if title.is_empty() { return }
+    let q = ""
+    let page = id.ends_with("Ly") || id.ends_with("Tab")
+    std.enc.push_percent(mut q, if id.ends_with("Ly") { "${title} lyrics" } else if page { "${title} guitar tabs" } else { title }, .Component)
+    s.link = if page { "https://www.google.com/search?q=${q}" } else { "https://www.youtube.com/results?search_query=${q}" }
+}
+
+priv fn stations_panel(mut v: ui.View<Msg>, s: Rack) {
+    let w = s.words
+    let f = s.finder
+    let tall = std.num.clamp(v.height() - 330.0, 100.0, 420.0)
+    sheet(mut v, s, w.t("Find TuneIn stations"), 460.0, 0.0) { mut v, k =>
+        v.button_box("country", "${w.t("Country")}:  ${if f.country is .Some(c) { c.name } else { w.t("all") }}", .Fill, .Fixed { pt: 32.0 }, k.key, .Find { seek: .Countries })
+        v.button_box("genre", "${w.t("Genre")}:  ${if f.genre is .Some(g) { g.name } else { w.t("all") }}", .Fill, .Fixed { pt: 32.0 }, k.key, .Find { seek: .Genres })
+        v.row("find", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            v.text_field("words", w.t("Station name (optional)"), f.words, ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: k.field }, |move c| .Find { seek: .Words { change: move c } })
+            v.on_key(.Enter, ui.Mods {}, .Find { seek: .Go })
+            v.button_box("go", w.t("Search"), .Fixed { pt: 80.0 }, .Fixed { pt: 32.0 }, k.key, .Find { seek: .Go })
+        }
+        let say = if f.busy { w.t("Searching TuneIn …") } else if !f.note.is_empty() { w.t(f.note) } else if !f.asked { w.t("Choose a country, genre or name") } else if f.list.is_empty() { w.t("No stations found") } else { w.fill("{n} stations · choose, then a station key", "n", "${f.list.len()}") }
+        v.text_box("say", say, .Fill, .Hug, k.quiet)
+        if !f.list.is_empty() {
+            v.scroll("list", ui.Box { w: .Fill, h: .Fixed { pt: std.num.min(tall, f.list.len().to_f32() * 36.0) } }) { mut v => v.col("lines", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                for i in 0..f.list.len() {
+                    let e = f.list[i]
+                    v.row_at("e", i, ui.Box { w: .Fill, h: .Hug }) { mut v => v.button_box("b", if e.sub.is_empty() { e.name } else { "${e.name}  ·  ${e.sub}" }, .Fill, .Fixed { pt: 32.0 }, k.key, .Find { seek: .Choose { i } }) }
+                }
+            } }
+        }
+    }
+}
+priv fn places_panel(mut v: ui.View<Msg>, s: Rack) {
+    let w = s.words
+    let f = s.finder
+    let tall = std.num.clamp(v.height() - 200.0, 100.0, 520.0)
+    sheet(mut v, s, if f.lands { w.t("Choose a country") } else { w.t("Choose a genre") }, 380.0, 0.0) { mut v, k =>
+        v.button_box("all", if f.lands { w.t("All countries") } else { w.t("All genres") }, .Fill, .Fixed { pt: 32.0 }, k.key, .Find { seek: .Place { i: .None } })
+        if f.busy || !f.note.is_empty() { v.text_box("say", if f.busy { w.t("Searching TuneIn …") } else { w.t(f.note) }, .Fill, .Hug, k.quiet) }
+        if !f.busy {
+            v.scroll("list", ui.Box { w: .Fill, h: .Fixed { pt: tall } }) { mut v => v.col("lines", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                for i in 0..f.list.len() { v.row_at("e", i, ui.Box { w: .Fill, h: .Hug }) { mut v => v.button_box("b", f.list[i].name, .Fill, .Fixed { pt: 30.0 }, k.key, .Find { seek: .Place { i: .Some(i) } }) } }
+            } }
+        }
+    }
+}

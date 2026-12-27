@@ -1,0 +1,74 @@
+/// Infrared commands from the units to the real ones in the room, and keys that do something else when they are held.
+namespace rack
+
+const HELD: f32 = 0.8
+
+/// Keys with a second use when they are held.
+priv fn is_double(id: str) -> bool { id == "eqIr" || id == "cdTimeKey" }
+pub fn Rack.key_down(mut s: Rack, id: str) { if is_double(id) { s.key_held = id.clone(); s.key_for = 0.0 } }
+pub fn Rack.key_up(mut s: Rack, id: str) { if s.key_held == id && is_double(id) { s.key_held = ""; press(mut s, id) } }
+priv fn Rack.key_time(mut s: Rack) {
+    if s.key_held.is_empty() { return }
+    s.key_for += s.dt
+    if s.key_for < HELD { return }
+    if s.key_held == "eqIr" { s.menu = .Infrared } else if s.cd.power { s.cd.dimmed = !s.cd.dimmed }
+    s.key_held = ""
+}
+
+/// Hands the units' commands over to Home Assistant's helper.
+pub fn Rack.beam(mut s: Rack) {
+    s.key_time()
+    let ready = s.options.has_token && !s.set.home.remote.is_empty()
+    s.pod.ready = ready; s.pod.busy = s.home_busy; s.pod.show_for = s.set.home.zs_show
+    s.cd.beam_ready = ready; s.eq.beam_ready = ready; s.eq.sending = s.home_busy; s.eq.floor = s.set.home.floor
+    let n = s.home_asks.len()
+    for x in s.pod.sends { s.home_asks.push(.Send { device: "z5500", command: x.command.clone(), n: x.n, delay: x.delay }) }
+    s.pod.sends = []
+    for x in s.cd.sends { if ready { s.home_asks.push(.Send { device: "pd7700", command: x.clone(), n: 1, delay: 0.0 }) } }
+    s.cd.sends = []
+    for x in s.eq.sends { if ready { s.home_asks.push(.Send { device: "gr777", command: x.0.clone(), n: x.1, delay: 0.0 }) } }
+    s.eq.sends = []
+    if s.home_asks.len() > n { s.home_busy = true }
+}
+
+/// What the panel of the GR-777's IR key does.
+@derive(Copy)
+pub enum Beam { Toggle, OtherMode, OtherOn, Sync, Floor { on: bool }, SendOn }
+pub fn Rack.infrared(mut s: Rack, b: Beam) {
+    match b {
+        .Toggle => { s.menu = .None; s.eq.infrared(!s.eq.ir) },
+        .OtherMode => { s.eq.program = !s.eq.program; s.eq.sel = .None },
+        .OtherOn => { s.eq.on = !s.eq.on },
+        .Sync => { s.menu = .None; s.eq.sync() },
+        .Floor { on } => { s.set.home.floor = on },
+        .SendOn => { s.menu = .None; s.eq.sends.push(("eq_onoff", 1)) },
+    }
+}
+priv fn infrared_panel(mut v: ui.View<Msg>, s: Rack) {
+    let w = s.words
+    let q = s.eq
+    let floor = s.set.home.floor
+    let lines = [
+        Line { text: if q.ir { w.t("Turn IR off") } else { w.t("Turn IR on") }, msg: .Beam { act: .Toggle } },
+        Line { text: w.fill("Unit is set to {m}", "m", if q.program { "PRESET" } else { "PROGRAM" }), msg: .Beam { act: .OtherMode } },
+        Line { text: w.fill("Unit: EQUALIZER is {v}", "v", if q.on { w.t("off") } else { w.t("on") }), msg: .Beam { act: .OtherOn } },
+        Line { text: w.t("SYNC now"), msg: .Beam { act: .Sync } },
+        Line { text: "${if floor { "" } else { "✓  " }}${w.t("Basis: memory E flat")}", msg: .Beam { act: .Floor { on: false } } },
+        Line { text: "${if floor { "✓  " } else { "" }}${w.t("Basis: all bands fully down")}", msg: .Beam { act: .Floor { on: true } } },
+        Line { text: w.t("Send EQUALIZER OFF/ON"), msg: .Beam { act: .SendOn } },
+    ]
+    sheet(mut v, s, w.t("GR-777 · infrared"), 440.0, lines_high(8)) { mut v, k =>
+        show_lines(mut v, k, "ir", lines.to_vec())
+        v.text_box("why", w.t("The app’s curve to a Pioneer GR-777 by remote control codes"), .Fill, .Hug, k.quiet)
+    }
+}
+/// The titles of the disc.
+priv fn disc_panel(mut v: ui.View<Msg>, s: Rack) {
+    let .Some(d) = s.cd.disc else { return }
+    let lines: Vec<Line> = []
+    for i in 0..d.tracks.len() {
+        let n = i + 1
+        lines.push(Line { text: "${if s.cd.mode != .Stop && s.cd.track == n { "▶ " } else { "" }}${n}. ${d.tracks[i].title}  ·  ${loops.time(d.tracks[i].secs)}${if !s.cd.pgm.is_empty() && !s.cd.pgm.contains(n) { s.words.t(" · not in the programme") } else { "" }}", msg: .Pick { act: .DiscTitle { n } } })
+    }
+    sheet(mut v, s, d.title, 520.0, lines_high(lines.len())) { mut v, k => show_lines(mut v, k, "t", lines) }
+}

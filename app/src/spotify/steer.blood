@@ -1,0 +1,128 @@
+namespace spotify
+
+/// What the stack wants to hear from Spotify: the song under a unit's head or laser. Times in milliseconds.
+pub struct Wish {
+    uri: str, name: str, secs: f64, ms: f64,
+    /// How loud the amplifier and the unit let it through, 0 to 1.
+    volume: f32,
+    /// The unit runs off speed; Spotify cannot follow, so its place is not corrected.
+    bent: bool = false,
+    /// Counts jumps that must happen at once, however short they are.
+    jump: u64 = 0,
+}
+/// What Spotify plays, as it said last.
+pub struct Heard { uri: str, other: str = "", name: str = "", secs: f64 = 0.0, paused: bool, ms: f64, level: Option<f32> = .None }
+
+@derive(Eq, Show)
+pub enum Order { Nothing, Play { uri: str, ms: u64 }, Pause, Resume, Seek { ms: u64 }, Volume { percent: u64 }, Look }
+
+/// Makes the Spotify app follow the stack with as few orders as possible.
+pub struct Pilot {
+    priv now: Option<Heard> = .None,
+    /// When `now` was true, in seconds.
+    priv at: f64 = 0.0,
+    /// The song that was sent last.
+    priv sent: Option<Wish> = .None,
+    priv volume: f32 = -1.0,
+    priv last: f64 = -100.0,
+    priv volume_at: f64 = -100.0,
+    priv look_at: f64 = -100.0,
+    priv jump: u64 = 0,
+    /// When the place in a song that was just begun in its middle is sent once more; 0: not. A device that takes up a
+    /// new song may begin it at its start all the same.
+    priv settle: f64 = 0.0,
+    /// Spotify went on by itself after our song: what it plays now is ours to stop.
+    priv strayed: bool = false,
+    /// The song that was just paused, until it is known that the order arrived.
+    priv paused: Option<Wish> = .None,
+}
+/// Spotify plays nothing for a unit any more.
+pub fn Pilot.rests(p: Pilot) -> bool { p.sent.is_none() }
+
+/// The name without additions such as "- 2011 Remaster" or "(Radio Edit)".
+priv fn plain(name: str) -> str {
+    let s = name.lower()
+    let end = s.len()
+    for cut in [" - ", " – ", " ("] { let i = std.text.find(s, cut) ?? end; if i < end && i > 0 { end = i } }
+    "${s[0..end]}"
+}
+
+/// Spotify may play another release of the song that was sent: then it is the same song all the same, or it
+/// would be sent again and again.
+priv fn Pilot.plays(p: Pilot, w: Wish) -> bool {
+    let .Some(n) = p.now else { return false }
+    if n.uri == w.uri || n.other == w.uri { return true }
+    let .Some(s) = p.sent else { return false }
+    s.uri == w.uri && (std.f64.abs(n.secs - w.secs) < 1.5 || (!w.name.is_empty() && plain(n.name) == plain(w.name)))
+}
+priv fn Pilot.ms(p: Pilot, t: f64) -> f64 { if p.now is .Some(n) { if n.paused { n.ms } else { n.ms + (t - p.at) * 1000.0 } } else { 0.0 } }
+
+/// The next order at `t` seconds.
+pub fn Pilot.next(mut p: Pilot, t: f64, wish: Option<Wish>) -> Order {
+    let .Some(w) = wish else {
+        // the unit has stopped: so does its song, but nothing that somebody else plays
+        if p.sent is .Some(s) {
+            if t - p.last < 0.25 { return .Nothing }
+            let ours = p.plays(s) || p.strayed
+            p.settle = 0.0; p.strayed = false
+            p.paused = p.sent.clone(); p.sent = .None; p.volume = -1.0
+            if ours && p.now is .Some(n) && !n.paused { p.last = t; p.now = .Some(Heard { paused: true, ms: p.ms(t), ..n.clone() }); p.at = t; return .Pause }
+        }
+        return .Nothing
+    }
+    p.paused = .None
+    if p.settle > 0.0 && t >= p.settle && p.plays(w) {
+        p.settle = 0.0; p.last = t; p.look_at = t - 4.0
+        let ms = std.num.max(0.0, w.ms)
+        if p.now is .Some(n) { p.now = .Some(Heard { ms, paused: false, ..n.clone() }); p.at = t }
+        return .Seek { ms: ms.to_u64() }
+    }
+    if w.jump != p.jump && p.sent.is_some() && p.plays(w) && p.now is .Some(n) && !n.paused {
+        p.jump = w.jump; p.last = t; p.look_at = t - 4.0
+        let ms = std.num.max(0.0, w.ms)
+        p.now = .Some(Heard { ms, ..n.clone() }); p.at = t
+        return .Seek { ms: ms.to_u64() }
+    }
+    if p.sent.is_some() && t - p.volume_at > 0.8 && (std.f32.abs(w.volume - p.volume) > 0.04 || (w.volume == 0.0 && p.volume > 0.0)) {
+        p.volume = w.volume; p.volume_at = t
+        return .Volume { percent: std.f32.round(w.volume * 100.0).to_u64() }
+    }
+    if p.sent.is_some() && t - p.look_at > 5.0 { p.look_at = t; return .Look }
+    if t - p.last < 1.2 { return .Nothing }
+    let ms = std.num.max(0.0, w.ms)
+    // a song that rests elsewhere is begun at the right place, so that nothing of the old one is heard
+    let far = if p.now is .Some(n) { n.paused && !w.bent && std.f64.abs(p.ms(t) - ms) > 1500.0 } else { false }
+    if !p.plays(w) || far {
+        p.settle = if ms > 1500.0 { t + 0.5 } else { 0.0 }
+        p.strayed = false
+        p.last = t; p.look_at = t - 3.0; p.jump = w.jump
+        p.now = .Some(Heard { uri: w.uri.clone(), name: w.name.clone(), secs: w.secs, paused: false, ms }); p.at = t
+        p.sent = .Some(w.clone())
+        p.volume = -1.0; p.volume_at = -100.0 // a device that just started may have dropped the volume
+        return .Play { uri: w.uri.clone(), ms: ms.to_u64() }
+    }
+    let .Some(n) = p.now else { return .Nothing }
+    if !w.bent && std.f64.abs(p.ms(t) - ms) > 3500.0 {
+        p.last = t; p.now = .Some(Heard { ms, ..n.clone() }); p.at = t
+        return .Seek { ms: ms.to_u64() }
+    }
+    if n.paused { p.last = t; p.now = .Some(Heard { paused: false, ..n.clone() }); p.at = t; p.volume = -1.0; return .Resume }
+    .Nothing
+}
+/// Spotify has said what it plays, at `t`.
+pub fn Pilot.heard(mut p: Pilot, t: f64, move h: Heard) {
+    // the device ignored a change of volume: it is sent again
+    if h.level is .Some(v) && !h.paused && p.volume >= 0.0 && std.f32.abs(v - p.volume) > 0.03 { p.volume = -1.0 }
+    if p.sent is .Some(s) && p.now is .Some(n) && !n.paused && p.plays(s) && n.secs > 0.0 && p.ms(t) > n.secs * 1000.0 - 5000.0 && n.uri != h.uri { p.strayed = true }
+    p.now = .Some(move h); p.at = t
+}
+/// An order failed: the same is not tried again at once. Only a pause is, soon: a song whose needle is up must not go on.
+pub fn Pilot.failed(mut p: Pilot, t: f64) {
+    p.look_at = -100.0
+    if p.paused is .Some(_) && p.sent.is_none() {
+        p.sent = p.paused.clone(); p.paused = .None; p.strayed = true; p.last = t + 0.25
+        if p.now is .Some(n) { p.now = .Some(Heard { paused: false, ..n.clone() }) }
+    } else { p.last = t + 2.0 }
+}
+/// Spotify refused because it already does what was asked.
+pub fn Pilot.refused(mut p: Pilot, t: f64) { p.paused = .None; p.failed(t) }

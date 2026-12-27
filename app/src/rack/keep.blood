@@ -1,0 +1,166 @@
+/// What outlasts a restart, and profiles: how the units stand, how their knobs are set, and the way back from there.
+namespace rack
+
+priv fn f(x: f32) -> f64 { std.f64.round(x.to_f64() * 10000.0) / 10000.0 }
+priv fn part(x: f64, lo: f32, hi: f32) -> f32 { std.num.clamp(x.to_f32(), lo, hi) }
+
+/// How the units stand and are set. The media in them are kept elsewhere, and only profiles hold the power switches.
+pub fn Rack.stand(s: Rack) -> setup.Units {
+    let u = setup.Units {
+        tuner: s.tuner.m.clone(), zoom: f(s.zoom), x: s.foot_x, y: s.foot_y, compact: s.amp.compact, phones: s.amp.phones,
+        fast: s.tt.m.fast, big: s.tt.m.big, print: s.tt.print, noise: f(s.tt.m.noise),
+        input: s.amp.input, rec: s.amp.rec, vol: f(s.amp.vol), spk: s.amp.spk, bass: f(s.amp.bass), treble: f(s.amp.treble), bal: f(s.amp.bal),
+        loud: s.amp.loud, adpt: s.amp.adpt, direct: s.amp.direct, phono: s.amp.phono,
+        cd_level: f(s.cd.level), cd_time: s.cd.time_mode, cd_space: s.cd.space, cd_random: s.cd.random, cd_reserve: s.cd.reserve, cd_ir: s.cd.ir, cd_dimmed: s.cd.dimmed, eq_ir: s.eq.ir, cd_repeat: match s.cd.repeat { .Off => 0, .All => 1, .One => 2 },
+        rec_level: f(s.deck.rec_level), rec_bal: f(s.deck.rec_bal), bias: f(s.deck.bias), cal: f(s.deck.cal), ph_level: f(s.deck.ph_level), dolby: s.deck.dolby, mpx: s.deck.mpx, fine: s.deck.fine,
+        eq_on: s.eq.on, eq_link: s.eq.link,
+    }
+    for x in s.order { u.order.push(x.ix()) }
+    for h in s.hidden { u.hidden.push(h) }
+    for v in s.eq.curve() { u.eq_curve.push(f(v)) }
+    for o in s.eq.own { let row: Vec<f64> = []; if o is .Some(c) { for v in c { row.push(f(v)) } }; u.eq_own.push(move row) }
+    u
+}
+/// Known units only, each once; what is missing takes its usual place.
+pub fn tidy(list: Vec<u64>) -> Vec<front.Unit> {
+    let out: Vec<front.Unit> = []
+    for i in list { if i < 9 && !out.contains(front.UNITS[i]) { out.push(front.UNITS[i]) } }
+    for i in 0..9u64 { if !out.contains(front.UNITS[i]) { out.insert(std.num.min(i, out.len()), front.UNITS[i]) catch { _ => {} } } }
+    out
+}
+/// Sets everything as it was kept.
+pub fn Rack.arrange(mut s: Rack, u: setup.Units) {
+    s.order = tidy(u.order)
+    if u.hidden.len() == 9 {
+        let shown = false
+        for i in 0..9u64 { if !u.hidden[i] { shown = true } }
+        if shown { for i in 0..9u64 { s.hidden[i] = u.hidden[i] } }
+    }
+    if u.zoom > 0.0 { s.zoom_to(u.zoom.to_f32()) }
+    if u.x != 0.0 || u.y != 0.0 { s.go_to = .Some((u.x, u.y)) }
+    s.tuner.recall(u.tuner)
+    s.amp.compact = u.compact; s.amp.phones = u.phones
+    if s.tt.disc.is_none() { s.tt.m.fast = u.fast; s.tt.m.big = u.big }
+    s.tt.print = u.print; s.tt.m.noise = part(u.noise, 0.0, 1.0)
+    s.amp.input = std.num.min(6, u.input); s.amp.rec = std.num.min(5, u.rec); s.amp.vol = part(u.vol, 0.0, 1.0); s.amp.spk = std.num.min(3, u.spk)
+    s.amp.bass = part(u.bass, -1.0, 1.0); s.amp.treble = part(u.treble, -1.0, 1.0); s.amp.bal = part(u.bal, -1.0, 1.0)
+    s.amp.loud = u.loud; s.amp.adpt = u.adpt; s.amp.direct = u.direct; s.amp.phono = std.num.min(3, u.phono)
+    s.cd.level = part(u.cd_level, 0.0, 1.0); s.cd.time_mode = std.num.min(2, u.cd_time); s.cd.space = u.cd_space; s.cd.random = u.cd_random
+    s.cd.reserve = u.cd_reserve % 6; s.cd.infrared(u.cd_ir); s.cd.dimmed = u.cd_dimmed
+    s.cd.repeat = match u.cd_repeat { 1 => .All, 2 => .One, _ => .Off }
+    s.deck.rec_level = part(u.rec_level, 0.0, 1.0); s.deck.rec_bal = part(u.rec_bal, -1.0, 1.0); s.deck.bias = part(u.bias, -1.0, 1.0); s.deck.cal = part(u.cal, -1.0, 1.0)
+    s.deck.ph_level = part(u.ph_level, 0.0, 1.0); s.deck.dolby = std.num.min(2, u.dolby); s.deck.mpx = u.mpx; s.deck.fine = u.fine
+    s.eq.infrared(u.eq_ir)
+    s.eq.on = u.eq_on; s.eq.link = u.eq_link
+    if u.eq_curve.len() == 20 { let c: [f32; 20] = [0.0; 20]; for i in 0..20u64 { c[i] = part(u.eq_curve[i], -12.0, 12.0) }; s.eq.bend(c) }
+    for i in 0..std.num.min(5, u.eq_own.len()) {
+        if u.eq_own[i].len() == 20 { let c: [f32; 20] = [0.0; 20]; for j in 0..20u64 { c[j] = part(u.eq_own[i][j], -12.0, 12.0) }; s.eq.own[i] = .Some(c) } else { s.eq.own[i] = .None }
+    }
+}
+
+/// Everything that is kept in the settings' file.
+pub fn Rack.keep(s: Rack) -> setup.Settings {
+    let k = s.set.clone()
+    k.units = s.stand(); k.on_top = s.on_top; k.show_wall = s.show_wall
+    k.recent = s.wall.clone(); k.loops = s.loops.keep(); k.net = s.net.keep(); k.pod = s.pod.m.clone(); k.list_open = s.list.open; k.eq_unit = s.eq.unit.clone()
+    k.levels = s.amp.learned(); k.media = s.lying()
+    k
+}
+/// Takes over what was kept, at the start.
+pub fn Rack.take_over(mut s: Rack, move k: setup.Settings) {
+    s.loops.recall(k.loops); s.net.recall(k.net); s.pod.recall(k.pod); s.eq.unit = k.eq_unit.clone(); s.amp.recall(k.levels)
+    s.set = move k
+    if !s.set.units.order.is_empty() { let u = s.set.units.clone(); s.arrange(u) }
+    s.list.open = s.set.list_open; s.on_top = s.set.on_top; s.show_wall = s.set.show_wall
+    s.wall = s.set.recent.clone()
+    s.lay_back(s.set.media)
+    s.want_sleeves()
+    s.dress()
+    s.speak()
+}
+/// Puts on the finish that is set.
+pub fn Rack.dress(mut s: Rack) {
+    s.panel.look = front.Look { finish: front.Finish.of(s.set.finish), bright: s.set.brightness.to_f32() / 100.0, contrast: s.set.contrast.to_f32() / 100.0 }
+}
+/// Takes up the language that is set.
+pub fn Rack.speak(mut s: Rack) {
+    let german = match words.Choice.of(s.set.language) { .English => false, .German => true, .Auto => s.mac_german }
+    if s.words.german != german { s.words = words.Words.new(german) }
+}
+
+// ---- profiles
+
+/// Does the stack stand as in this profile? Knobs may have been turned since; the order, the units and the amplifier's
+/// selectors and view count.
+pub fn Rack.is_like(s: Rack, p: setup.Profile) -> bool {
+    let order = tidy(p.units.order)
+    for i in 0..9u64 { if order[i] != s.order[i] || (p.units.hidden.len() == 9 && p.units.hidden[i] != s.hidden[i]) { return false } }
+    p.units.input == s.amp.input && p.units.rec == s.amp.rec && p.units.compact == s.amp.compact
+}
+priv fn Rack.portrait(s: Rack, name: str) -> setup.Profile {
+    setup.Profile { name: name.clone(), units: s.stand(), finish: s.set.finish.clone(), brightness: s.set.brightness, contrast: s.set.contrast, mac_sound: s.set.mac_sound, speakers: s.set.speakers.clone(), both: s.set.both, phones: s.set.phones.clone(), sleeves: if s.show_wall { 1 } else { 2 }, power: s.switches() }
+}
+/// The units with a power switch of their own, and its key. The turntable has none, and the Z-5500's belongs to the real one.
+const SWITCHES: [str; 7] = ["ampPower", "eqPower", "tuPower", "cdPower", "dkPower", "ltPower", "npPower"]
+/// Which of them are on.
+pub fn Rack.switches(s: Rack) -> Vec<bool> { [s.amp.power, s.eq.power, s.tuner.power, s.cd.power, s.deck.power, s.loops.power, s.net.power] }
+/// Switches on and off what stands otherwise, each by its own key; a list from before that was kept changes nothing.
+priv fn Rack.switch_to(mut s: Rack, want: Vec<bool>) {
+    if want.len() != SWITCHES.len { return }
+    let now = s.switches()
+    for i in 0..SWITCHES.len { if now[i] != want[i] { press(mut s, SWITCHES[i]) } }
+}
+/// What is done with profiles; `i` is the place in the list.
+@derive(Copy, Eq)
+pub enum Prof { Recall { i: u64 }, Renew { i: u64 }, Drop { i: u64 }, Ask, Store }
+
+pub fn Rack.profile(mut s: Rack, p: Prof) {
+    let n = s.set.profiles.len()
+    match p {
+        .Recall { i } => {
+            if i >= n { return }
+            let q = s.set.profiles[i].clone()
+            s.arrange(q.units)
+            s.switch_to(q.power)
+            s.set.finish = q.finish.clone(); s.set.brightness = q.brightness; s.set.contrast = q.contrast
+            s.set.mac_sound = q.mac_sound; s.set.speakers = q.speakers.clone(); s.set.both = q.both; s.set.phones = q.phones.clone()
+            if q.sleeves > 0 { s.show_wall = q.sleeves == 1 }
+            s.dress()
+        },
+        .Renew { i } => { if i < n { let name = s.set.profiles[i].name.clone(); s.set.profiles[i] = s.portrait(name); s.tell(s.words.fill("Profile “{p}” saved", "p", name)) } },
+        .Drop { i } => { if i < n { let _ = s.set.profiles.remove(i) catch { _ => return } } },
+        .Ask => { s.for_station = false; s.for_tape = false; s.menu = .Name; s.name.set(s.words.fill("Profile {n}", "n", "${n + 1}")) },
+        .Store => {
+            let name = "${std.text.trim(s.name.value)}"
+            if s.for_tape { s.for_tape = false; s.menu = .None; if s.deck.cass is .Some(_) && !name.is_empty() { s.deck.label(cut(name, 40)) }; return }
+            if s.for_station { s.for_station = false; s.menu = .None; s.tuner.rename(cut(name, 8)); return }
+            if name.is_empty() { return }
+            name = cut(name, 20)
+            let q = s.portrait(name)
+            let at: Option<u64> = .None
+            for i in 0..n { if s.set.profiles[i].name == name { at = .Some(i) } }
+            if at is .Some(i) { s.set.profiles[i] = move q } else { s.set.profiles.push(move q) }
+            s.menu = .None
+            s.tell(s.words.fill("Profile “{p}” saved", "p", name))
+        },
+    }
+}
+/// Shows a message in the bar for a few seconds.
+pub fn Rack.tell(mut s: Rack, move text: str) { s.notice = move text; s.notice_left = 4.0 }
+
+/// Moves a unit up or down in the stack.
+pub fn Rack.shift(mut s: Rack, u: front.Unit, down: bool) {
+    let i: u64 = 0
+    while i < s.order.len() && s.order[i] != u { i += 1 }
+    let j = if down { i + 1 } else if i > 0 { i - 1 } else { return }
+    if j >= s.order.len() { return }
+    let other = s.order[j]
+    s.order[j] = u; s.order[i] = other
+}
+/// Shows or hides a unit; the last one stays.
+pub fn Rack.show_unit(mut s: Rack, u: front.Unit) {
+    let left: u64 = 0
+    for h in s.hidden { if !h { left += 1 } }
+    if !s.hidden[u.ix()] && left <= 1 { return }
+    s.hidden[u.ix()] = !s.hidden[u.ix()]
+}

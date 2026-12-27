@@ -1,0 +1,63 @@
+namespace eq
+
+priv fn feed(mut e: engine.Equalizer, hz: f32) {
+    for i in 0..4096u64 { let x = std.f32.sin(i.to_f32() * hz * 6.2831853 / 48000.0) * 0.5; e.spy[i * 2] = x; e.spy[i * 2 + 1] = 0.0 }
+    e.spy_at = 0
+}
+
+test "the analyzer shows a tone in its band and on its side only" {
+    let e = engine.Engine.new()
+    let q = Eq { power: true }
+    feed(mut e.eq, 1000.0)
+    for _ in 0..20u64 { q.listen(e.eq) }
+    for b in 0..10u64 { if b != 5 { assert q.level[b] < q.level[5] - 0.3 } }
+    // -23 dB as a browser measures this tone, on a scale of 60 dB
+    assert std.f32.abs(q.level[5] - 0.78) < 0.02
+    assert q.level[16] < 0.05
+}
+
+test "switches move one bank, with SET L&R both, and stop at 10 dB" {
+    let q = Eq { power: true }
+    q.hold("eqL3u")
+    q.let_go()
+    assert std.f32.abs(q.value[3] - 0.1) < 0.001 && q.value[13] == 0.0
+    q.press("eqLink")
+    q.hold("eqR0d")
+    for _ in 0..90u64 { q.step(0.033) }
+    assert q.value[0] == -1.0 && q.value[10] == -1.0
+}
+
+test "a stored curve comes back" {
+    let q = Eq { power: true }
+    q.press("eqM0")
+    for _ in 0..20u64 { q.step(0.033) }
+    assert std.f32.abs(q.value[1] - 0.7) < 0.001
+    q.press("eqRev")
+    for _ in 0..20u64 { q.step(0.033) }
+    q.press("eqMem"); q.press("eqM2")
+    q.press("eqFlat")
+    for _ in 0..20u64 { q.step(0.033) }
+    assert std.f32.abs(q.value[1]) < 0.001
+    q.press("eqM2")
+    for _ in 0..20u64 { q.step(0.033) }
+    assert q.program && std.f32.abs(q.value[1] + 0.7) < 0.001
+}
+
+priv fn Eq.run(mut q: Eq, secs: f32) { let left = secs; while left > 0.0 { q.step(0.05); left -= 0.05 } }
+test "a real GR-777 follows the curve in steps" {
+    let q = Eq.new()
+    q.press("eqPower"); q.beam_ready = true
+    q.hold("eqL0u"); q.let_go()
+    q.infrared(true) // to the flat memory first, then up by the one step
+    assert q.sends == [("preset_program", 1), ("mem_e", 1), ("b32_up", 1)]
+    q.sends = []
+    q.hold("eqL9d"); q.let_go(); q.hold("eqL9d"); q.let_go()
+    assert q.sends.is_empty()
+    q.run(0.6); assert q.sends == [("b16k_down", 2)]
+    q.sends = []
+    q.press("eqM0"); q.run(1.0)
+    assert q.sends == [("mem_a", 1)] && q.unit.own
+    q.sends = []
+    q.infrared(false); q.press("eqFlat"); q.run(1.0); assert q.sends.is_empty()
+    q.infrared(true); assert q.sends.is_empty() && q.unit.own
+}

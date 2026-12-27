@@ -1,0 +1,290 @@
+/// The FM/AM synthesizer tuner F-550RDS: RDS, 36 presets in three classes, seek and programme type search. Its
+/// stations have made-up strengths on two antennas; their sound comes from the net.
+namespace tuner
+
+@derive(Eq)
+pub struct Station { am: bool = false, f: f64, ps: str, name: str = "", pty: str = "POP M", a: f64 = 0.95, b: f64 = 0.95, id: str = "", own: bool = false }
+/// A station that was found in the directory and put on a frequency; it is kept.
+@derive(std.Json, Eq)
+pub struct Found { am: bool = false, f: f64 = 0.0, ps: str = "", id: str = "" }
+/// What outlasts a restart.
+@derive(std.Json, Eq)
+pub struct Memory {
+    am: bool = false, fm: f64 = 94.7, mw: f64 = 549.0, mono: bool = false, ant: bool = false, att: bool = false, narrow: bool = false, disp: u64 = 1,
+    /// Class A to C, and the key pressed last (1 to 12; 0: none).
+    cls: u64 = 0, preset: u64 = 3,
+    /// 36 frequencies: kHz below zero is AM, 0 is empty.
+    keys: Vec<f64> = [], names: Vec<str> = [], found: Vec<Found> = [],
+}
+const FIRST: [f64; 12] = [89.5, 93.1, 94.7, 87.8, 91.3, 96.6, 98.1, 100.4, 104.1, 106.8, 101.3, -549.0]
+pub const PTYS: [str; 10] = ["NEWS", "INFORM", "SPORT", "CULTURE", "POP M", "ROCK M", "EASY M", "LIGHT M", "CLASSICS", "JAZZ"]
+
+pub struct Tuner {
+    power: bool = false, m: Memory = Memory {},
+    stations: Vec<Station> = [],
+    /// Radio text: the title on air.
+    title: str = "",
+    /// Counts the tunings; the helper that receives goes by it.
+    turn: u64 = 0,
+    /// The name of the station is there a moment after tuning.
+    priv rds_at: f32 = 0.0,
+    priv on_air: Option<u64> = .None,
+    priv memo: f32 = 0.0, priv msg: str = "", priv msg_left: f32 = 0.0,
+    priv pty: Option<u64> = .None, priv pty_left: f32 = 0.0,
+    priv seek: i64 = 0, priv seek_pty: str = "", priv seen: u64 = 0,
+    priv key: i64 = 0, priv held: f32 = 0.0,
+    priv failed: f32 = 0.0, priv retried: u64 = 0,
+    priv clock: f32 = 0.0,
+}
+
+priv fn on(mut t: Tuner, f: f64, ps: str, name: str, pty: str, a: f64, b: f64) { t.stations.push(Station { f, ps: ps.clone(), name: name.clone(), pty: pty.clone(), a, b }) }
+pub fn Tuner.new() -> Tuner {
+    let t = Tuner {}
+    on(mut t, 87.8, "SWR4 BW", "SWR4 Baden-Württemberg", "LIGHT M", 0.8, 0.6)
+    on(mut t, 89.5, "SWR1 BW", "SWR1 Baden-Württemberg", "POP M", 0.9, 0.7)
+    on(mut t, 91.3, "DLF", "Deutschlandfunk", "CULTURE", 0.7, 0.85)
+    on(mut t, 93.1, "SWR2", "SWR2", "CLASSICS", 0.85, 0.6)
+    on(mut t, 94.7, "SWR3", "SWR3", "POP M", 0.95, 0.8)
+    on(mut t, 96.6, "DASDING", "DASDING", "POP M", 0.6, 0.75)
+    on(mut t, 98.1, "BIGFM", "bigFM", "POP M", 0.75, 0.55)
+    on(mut t, 100.4, "ANTENNE1", "Antenne 1", "POP M", 0.8, 0.7)
+    on(mut t, 101.3, "JAZZ FM", "Jazz Radio Berlin", "JAZZ", 0.45, 0.7)
+    on(mut t, 104.1, "ROCKANT", "ROCK ANTENNE", "ROCK M", 0.65, 0.5)
+    on(mut t, 106.8, "RADIO 7", "Radio 7", "POP M", 0.7, 0.6)
+    on(mut t, 107.7, "AMBIENT", "SomaFM Drone Zone", "EASY M", 0.3, 0.5)
+    t.recall(Memory {})
+    t
+}
+/// Takes over what was kept.
+pub fn Tuner.recall(mut t: Tuner, m: Memory) {
+    t.m = m.clone()
+    if t.m.keys.len() != 36 { t.m.keys = []; for i in 0..36u64 { t.m.keys.push(if i < 12 { FIRST[i] } else { 0.0 }) } }
+    while t.m.names.len() < 36 { t.m.names.push("") }
+    t.m.fm = std.num.clamp(t.m.fm, 87.5, 108.0); t.m.mw = std.num.clamp(t.m.mw, 531.0, 1602.0)
+    t.m.cls = std.num.min(2, t.m.cls); t.m.preset = std.num.min(12, t.m.preset); t.m.disp = std.num.min(2, t.m.disp)
+    for x in m.found { t.occupy(x) }
+    t.arrive()
+}
+priv fn Tuner.occupy(mut t: Tuner, x: Found) {
+    let new = Station { am: x.am, f: x.f, ps: x.ps.clone(), id: x.id.clone(), own: true }
+    for i in 0..t.stations.len() { if t.stations[i].am == x.am && std.f64.abs(t.stations[i].f - x.f) < 0.01 { new.a = t.stations[i].a; new.b = t.stations[i].b; t.stations[i] = move new; return } }
+    t.stations.push(move new)
+}
+pub fn Tuner.freq(t: Tuner) -> f64 { if t.m.am { t.m.mw } else { t.m.fm } }
+
+/// The strongest station in reach, and its strength from 0 to 1.
+pub fn Tuner.reach(t: Tuner) -> (Option<u64>, f64) {
+    let (best, sig): (Option<u64>, f64) = (.None, 0.0)
+    let (f, wide) = (t.freq(), if t.m.am { 6.0f64 } else { 0.13f64 })
+    for i in 0..t.stations.len() {
+        let s = t.stations[i]
+        let d = std.f64.abs(s.f - f)
+        if s.am != t.m.am || d >= wide { continue }
+        let v = (if t.m.ant { s.b } else { s.a }) * (1.0 - std.f64.pow(d / wide, 1.6)) * (if t.m.att { 0.55 } else { 1.0 })
+        if v > sig { sig = v; best = .Some(i) }
+    }
+    (best, sig)
+}
+/// The frequency has settled: what is there is received from now on.
+priv fn Tuner.arrive(mut t: Tuner) {
+    t.rds_at = t.clock + 0.9
+    let now: Option<u64> = if t.power { t.reach().0 } else { .None }
+    if now == t.on_air { return }
+    t.on_air = now
+    t.begin()
+}
+priv fn Tuner.begin(mut t: Tuner) { t.turn += 1; t.title = ""; t.failed = 0.0 }
+/// What shall be received; none while the tuner is off, seeks or hears nothing.
+pub fn Tuner.wish(t: Tuner) -> Option<radio.Wish> {
+    let i = t.on_air ?? return .None
+    .Some(radio.Wish { id: t.stations[i].id.clone(), name: t.stations[i].name.clone(), turn: t.turn })
+}
+/// The station that is received well enough to be asked for its homepage.
+pub fn Tuner.station(t: Tuner) -> Option<view Station> { let (i, sig) = t.reach(); if i is .Some(k) && t.power && sig > 0.2 { .Some(t.stations[k]) } else { .None } }
+
+priv fn fit(am: bool, f: f64) -> f64 { if am { std.f64.round((std.num.clamp(f, 531.0, 1602.0) - 531.0) / 9.0) * 9.0 + 531.0 } else { std.f64.round(std.num.clamp(f, 87.5, 108.0) * 20.0) / 20.0 } }
+priv fn Tuner.set(mut t: Tuner, am: bool, f: f64) { t.m.am = am; if am { t.m.mw = fit(true, f) } else { t.m.fm = fit(false, f) }; t.m.preset = 0 }
+pub fn Tuner.tune(mut t: Tuner, am: bool, f: f64) { t.set(am, f); t.arrive() }
+/// One step up or down, round the end of the band.
+priv fn Tuner.next(mut t: Tuner, dir: f64) {
+    let (lo, hi, by) = if t.m.am { (531.0f64, 1602.0f64, 9.0f64) } else { (87.5f64, 108.0f64, 0.05f64) }
+    let f = t.freq() + dir * by
+    t.set(t.m.am, if f > hi + 0.001 { lo } else if f < lo - 0.001 { hi } else { f })
+}
+priv fn Tuner.start_seek(mut t: Tuner, dir: i64, pty: str) { t.seek = dir; t.seek_pty = pty.clone(); t.seen = 0; t.on_air = .None; t.begin() }
+priv fn Tuner.end_seek(mut t: Tuner) { t.seek = 0; t.arrive() }
+pub fn Tuner.flash(mut t: Tuner, text: str, secs: f32 = 1.6) { t.msg = text.clone(); t.msg_left = secs }
+
+pub fn Tuner.press(mut t: Tuner, id: str) {
+    if id == "tuPower" { t.power = !t.power; t.seek = 0; t.memo = 0.0; t.pty = .None; t.arrive(); return }
+    if !t.power { return }
+    if id.starts_with("tuP") && id.len() < 6 { t.key_pressed((std.num.parse_f64("${id[3..id.len()]}") catch { _ => return }).to_u64()); return }
+    match id {
+        "tuMpx" => { t.m.mono = !t.m.mono },
+        "tuAnt" => { t.m.ant = !t.m.ant; t.arrive() },
+        "tuAtt" => { t.m.att = !t.m.att; t.arrive() },
+        "tuDisp" => { t.m.disp = (t.m.disp + 1) % 3 },
+        "tuFM" => t.tune(false, t.m.fm),
+        "tuAM" => t.tune(true, t.m.mw),
+        "tuIf" => { t.m.narrow = !t.m.narrow },
+        "tuMem" => { t.memo = if t.memo > 0.0 { 0.0 } else { 6.0 } },
+        "tuName" => t.search_pty(),
+        _ => {},
+    }
+}
+/// STATION NAME searches by programme type while the display shows it; else the name of a memory is asked for.
+pub fn Tuner.wants_name(t: Tuner) -> bool { t.power && t.m.disp != 2 && t.pty.is_none() && t.m.preset > 0 }
+priv fn Tuner.search_pty(mut t: Tuner) {
+    if t.m.disp != 2 && t.pty.is_none() { if t.m.preset == 0 { t.flash("NO PRESET") }; return }
+    if t.pty is .Some(i) {
+        t.pty = .None
+        t.m.am = false
+        t.flash("SEARCH", 0.6)
+        t.start_seek(1, PTYS[i])
+        return
+    }
+    let now = if t.reach().0 is .Some(i) { t.stations[i].pty.clone() } else { "POP M" }
+    let at: u64 = 4
+    for i in 0..10u64 { if PTYS[i] == now { at = i } }
+    t.pty = .Some(at); t.pty_left = 8.0
+}
+priv fn Tuner.key_pressed(mut t: Tuner, i: u64) {
+    if i > 11 { return }
+    let abc: [str; 3] = ["A", "B", "C"]
+    if t.memo > 0.0 {
+        t.memo = 0.0
+        t.m.keys[t.m.cls * 12 + i] = if t.m.am { 0.0 - t.m.mw } else { t.m.fm }
+        t.m.names[t.m.cls * 12 + i] = ""
+        t.m.preset = i + 1
+        t.flash("MEMO ${abc[t.m.cls]}${i + 1}", 1.0)
+        return
+    }
+    if t.m.preset == i + 1 { t.m.cls = (t.m.cls + 1) % 3 } // the same key again steps through the classes
+    let f = t.m.keys[t.m.cls * 12 + i]
+    if f == 0.0 { t.flash("${abc[t.m.cls]}${i + 1} ---", 1.5) } else { t.msg_left = 0.0; t.tune(f < 0.0, std.f64.abs(f)) }
+    t.m.preset = i + 1
+}
+/// A tuning key goes down (-1, 1) or up (0): a step at once, seeking when it is held.
+pub fn Tuner.hold(mut t: Tuner, dir: i64) {
+    if !t.power { return }
+    t.key = 0
+    if dir == 0 { return }
+    if t.pty is .Some(i) { t.pty = .Some((i.to_i64() + dir + 10).to_u64() % 10); t.pty_left = 8.0; return }
+    if t.seek != 0 { t.end_seek(); return }
+    t.next(dir.to_f64()); t.arrive()
+    t.key = dir; t.held = 0.0
+}
+/// Name for the memory in use; empty: the station's own again.
+pub fn Tuner.rename(mut t: Tuner, name: str) { if t.m.preset > 0 { t.m.names[t.m.cls * 12 + t.m.preset - 1] = name.clone(); t.m.disp = 1 } }
+pub fn Tuner.own_name(t: Tuner) -> str { if t.m.preset > 0 { t.m.names[t.m.cls * 12 + t.m.preset - 1].clone() } else { "" } }
+
+/// Puts a station of the directory on this frequency, or on the next free one so that no stored station is lost. The
+/// next station key stores it.
+pub fn Tuner.put(mut t: Tuner, e: radio.Entry) {
+    let am = t.m.am
+    let f = t.freq()
+    for _ in 0..410u64 { if !t.taken(am, f, e.id) { break }; f = fit(am, f + (if am { 9.0 } else { 0.05 })); if f >= (if am { 1602.0 } else { 108.0 }) { f = if am { 531.0 } else { 87.5 } } }
+    let x = Found { am, f, ps: short(e.name), id: e.id.clone() }
+    t.occupy(x)
+    let rest: Vec<Found> = []
+    for o in t.m.found { if o.am != am || std.f64.abs(o.f - f) > 0.01 { rest.push(o.clone()) } }
+    rest.push(move x)
+    t.m.found = move rest
+    t.set(am, f)
+    t.on_air = .None
+    t.arrive()
+    t.memo = 12.0
+    t.flash("MEMO ?", 2.5)
+}
+priv fn Tuner.taken(t: Tuner, am: bool, f: f64, id: str) -> bool {
+    for s in t.stations { if s.am == am && std.f64.abs(s.f - f) < 0.01 && s.id != id { return true } }
+    for k in t.m.keys { if k != 0.0 && (k < 0.0) == am && std.f64.abs(std.f64.abs(k) - f) < 0.01 { return true } }
+    false
+}
+/// Eight letters for the display.
+pub fn short(name: str) -> str {
+    let out = ""
+    let up = name.upper()
+    for i in 0..up.len() { let b = up.byte(i); if out.len() < 8 && ((b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == ' ' || b == '.') { out = "${out}${up[i..i + 1]}" } }
+    "${std.text.trim(out)}"
+}
+
+pub fn Tuner.step(mut t: Tuner, dt: f32) {
+    t.clock += dt
+    t.msg_left = std.num.max(0.0, t.msg_left - dt)
+    t.memo = std.num.max(0.0, t.memo - dt)
+    if t.pty.is_some() { t.pty_left -= dt; if t.pty_left <= 0.0 { t.pty = .None } }
+    if t.key != 0 { t.held += dt; if t.held > 0.5 { let d = t.key; t.key = 0; t.start_seek(d, "") } }
+    if t.failed > 0.0 { t.failed -= dt; if t.failed <= 0.0 && t.on_air.is_some() { t.begin() } }
+    if t.seek == 0 { return }
+    // 107 steps a second
+    let n = std.num.max(1.0, std.f32.round(dt * 107.0)).to_u64()
+    for _ in 0..n {
+        t.next(t.seek.to_f64()); t.seen += 1
+        let (i, sig) = t.reach()
+        if i is .Some(k) && sig > 0.5 && std.f64.abs(t.stations[k].f - t.freq()) < 0.01 && (t.seek_pty.is_empty() || t.stations[k].pty == t.seek_pty) { t.end_seek(); return }
+        if t.seen > (if t.m.am { 125u64 } else { 420u64 }) { let none = !t.seek_pty.is_empty(); t.end_seek(); if none { t.flash("NO PTY") }; return }
+    }
+}
+/// Something moves in the display.
+pub fn Tuner.busy(t: Tuner) -> bool { t.power && (t.seek != 0 || t.key != 0 || t.memo > 0.0 || t.msg_left > 0.0 || t.clock < t.rds_at) }
+
+/// Hears from the helper and sets the receiver.
+pub fn Tuner.apply(mut t: Tuner, mut r: radio.Desk, mut e: engine.Receiver) {
+    let w = t.wish()
+    if r.wish != w { r.wish = move w }
+    let ours = r.turn == t.turn && t.on_air.is_some()
+    t.title = if !ours { "" } else if r.title.is_empty() { r.sub.clone() } else { r.title.clone() }
+    if ours && r.state == .Failed && t.retried != t.turn { t.retried = t.turn; t.failed = 20.0 } // tried again later
+    let sig = t.reach().1.to_f32()
+    let (am, has) = (t.m.am, ours && r.state == .Playing)
+    let stereo = !am && !t.m.mono && sig > 0.42
+    e.mute.go(if !t.power || t.seek != 0 || (!t.m.mono && sig < 0.2) { 0.0 } else { 1.0 }, 0.03)
+    e.signal.go(if has { std.num.min(1.0, sig * 1.6) } else { 0.0 })
+    e.treble.tune(.Low, if am { 4200.0 } else if t.m.narrow { 12500.0 } else { 18000.0 }, 0.7)
+    e.stereo.go(if stereo { 1.0 } else { 0.0 }); e.mono.go(if stereo { 0.0 } else { 1.0 })
+    let n = (1.0 - sig) * (1.0 - sig) * (if am { 0.05 } else { 0.16 }) * (if stereo || am { 1.0 } else { 0.35 })
+    e.hiss.go(n)
+    e.hiss_hp.tune(.High, if am { 300.0 } else { 900.0 }, 0.7)
+    // a very strong local station overloads the front end without RF ATT
+    let over: f32 = if sig > 0.9 && !t.m.att { 0.5 } else { 0.0 }
+    e.over.go(over); e.clean.go(1.0 - over)
+}
+
+priv fn mhz(f: f64) -> str { let n = std.f64.round(f * 100.0).to_u64(); "${n / 100}.${if n % 100 < 10 { "0" } else { "" }}${n % 100}" }
+/// What a station key stands for: its own name, the station's, or the frequency.
+pub fn Tuner.key_name(t: Tuner, i: u64) -> str {
+    let k = t.m.cls * 12 + i
+    let f = t.m.keys[k]
+    if f == 0.0 { return "" }
+    if !t.m.names[k].is_empty() { return t.m.names[k].clone() }
+    for s in t.stations { if s.am == (f < 0.0) && std.f64.abs(s.f - std.f64.abs(f)) < 0.01 && !s.ps.is_empty() { return s.ps.clone() } }
+    if f < 0.0 { "${std.f64.abs(f).to_u64()} AM" } else { mhz(f) }
+}
+pub fn Tuner.show(t: Tuner, mut p: front.Panel) {
+    p.led("tuPowerLed", t.power)
+    for i in 0..12u64 { p.write("tuP${i}", t.key_name(i)) }
+    let on = t.power
+    let (i, sig) = t.reach()
+    let rds = on && i.is_some() && sig > 0.35 && t.clock > t.rds_at && t.seek == 0
+    let ps = if i is .Some(k) { t.stations[k].ps.clone() } else { "" }
+    let f = if t.m.am { "${t.m.mw.to_u64()}" } else { mhz(t.m.fm) }
+    while f.len() < 6 { f = " ${f}" }
+    let own = t.own_name()
+    let main = if !on { "" } else if t.msg_left > 0.0 { t.msg.clone() } else if t.pty is .Some(k) { PTYS[k].clone() } else if t.m.disp == 1 && rds && !ps.is_empty() { ps } else if t.m.disp == 1 && !own.is_empty() { own }
+        else if t.m.disp == 2 && rds && i is .Some(k) { t.stations[k].pty.clone() } else { f }
+    p.write("tuMain", main)
+    p.write("tuNum", if on && t.m.preset > 0 { "${t.m.preset}" } else { "" })
+    let abc: [str; 3] = ["A", "B", "C"]
+    p.write("tuViClass", abc[t.m.cls]); p.led("tuViClass", on); p.led("tuViStation", on && t.m.preset > 0)
+    p.write("tuViAnt", if t.m.ant { "ANT-B" } else { "ANT-A" }); p.led("tuViAnt", on)
+    p.write("tuViNormal", if t.m.narrow { "SUPER NARROW" } else { "NORMAL" }); p.led("tuViNormal", on)
+    p.write("tuViAuto", if t.m.mono { "MONO" } else { "AUTO" }); p.led("tuViAuto", on)
+    p.led("tuViTuned", on && sig > 0.3 && t.seek == 0)
+    p.led("tuViStereo", on && !t.m.am && !t.m.mono && sig > 0.42 && t.seek == 0)
+    p.led("tuViRds", rds); p.led("tuViMemo", on && t.memo > 0.0 && std.f32.fract(t.clock * 2.0) < 0.6)
+    p.led("tuViAtt", on && t.m.att); p.led("tuViPty", on && (t.pty.is_some() || t.m.disp == 2))
+    p.write("tuViBand", if t.m.am { "AM kHz" } else { "FM MHz" }); p.led("tuViBand", on); p.led("tuViSig", on)
+    p.write("tuNow", if rds && t.msg_left <= 0.0 { front.passing(t.title, 60, t.clock) } else { "" })
+    p.turn("tuSig", if on && t.seek == 0 { std.f64.round(sig * 10.0).to_f32() } else { 0.0 })
+}

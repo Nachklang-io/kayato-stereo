@@ -1,0 +1,833 @@
+/// The rack: all units in one state, the window around them, and the way an event takes to its unit.
+namespace rack
+
+pub enum Msg {
+    Tick
+    Touch { unit: front.Unit, part: u64, touch: front.Touch }
+    Zoom { by: f32 }
+    Fit
+    UnitsMenu
+    Show { unit: front.Unit }
+    Pick { act: Act }
+    CloseMenu
+    /// Nothing happens.
+    Stay
+    PlatterMenu
+    /// A hand on the turntable: from the arm it takes the arm; `x`, `y` are points of the turntable's frame.
+    Reach { kind: ui.DragKind, x: f32, y: f32 }
+    Title { i: u64 }
+    /// The stack is taken by a free spot, or moved on.
+    Carry { start: bool }
+    /// The same at the turntable. On its cover a hand that does not move opens or shuts it.
+    Lift { kind: ui.DragKind, x: f32, y: f32, cover: bool }
+    OnTop
+    Shift { unit: front.Unit, down: bool }
+    Profile { act: Prof }
+    Name { change: ui.FieldChange }
+    Setup { opt: Opt }
+    Find { seek: Seek }
+    List { act: ListAct }
+    Loop { act: Loop }
+    Net { act: NetAct }
+    Beam { act: Beam }
+    Field { i: u64, change: ui.FieldChange }
+    /// A switch of the stack in the room.
+    Room { which: u64 }
+    Music { ear: Ear }
+    Quit
+}
+
+/// What a line of a menu does.
+@derive(Copy, Eq)
+pub enum Act { RecordFiles, LabelTape, DiscTitle { n: u64 }, Flip, TakeOff, DiscFiles, DiscOut, TrayShut, BlankMetal, BlankChrome, BlankNormal, TurnTape, TapeFile, TapeOut, DoorShut, TapeTo { ms: u64 } }
+
+/// The menu that is open.
+@derive(Copy, Eq)
+pub enum Menu { None, Units, Platter, Tray, Well, Titles, Music, Name, Settings, Devices, Stations, Places, Videos, Titles737, Queue, Artist, Big, Infrared, Disc }
+
+/// A knob in the hand: which one, and where it stood when it was taken.
+struct Grab { id: str, from: f32 }
+
+/// Long enough for the speaker relay, the tray and the falling marks of the analyzer.
+const AWAKE: f32 = 6.0
+
+pub struct Rack {
+    fronts: front.Fronts,
+    panel: front.Panel = front.Panel.new(),
+    paints: Paints = Paints {},
+    art: front.Parts = front.Parts {},
+    deck: deck.Deck = deck.Deck.new(),
+    cd: cd.Cd = cd.Cd.new(),
+    eq: eq.Eq = eq.Eq.new(),
+    tt: tt.Turntable = tt.Turntable.new(),
+    /// The turntable's picture, drawn in 3D.
+    model: tt.Picture = tt.Picture.new(),
+    /// It is drawn by the graphics card, under everything else in the window.
+    staged: bool = false,
+    /// Where a hand took the turntable, how far the arm's angle was from it, and whether it has moved.
+    priv reach_x: f32 = 0.0,
+    priv reach_y: f32 = 0.0,
+    priv lean: f32 = 0.0,
+    priv strayed: bool = false,
+    /// Seconds since the last tick, so that everything moves at its real speed however long a frame takes.
+    dt: f32 = 0.033,
+    /// Host time of the last tick.
+    stepped: f64 = 0.0,
+    /// The sleeves lean at the wall behind the stack.
+    show_wall: bool = true,
+    zoom: f32 = 1.0,
+    /// Space on the screen, in points.
+    /// The window is only as large as it must be now. Off once it is on the screen: there it always has the room that the
+    /// open turntable needs, for a window that changes its size flickers.
+    snug: bool = true,
+    room: ui.Size = ui.Size { w: 1400.0, h: 960.0 },
+    /// The hand moves the window: just taken, or on its way.
+    carry: Option<bool> = .None,
+    on_top: bool = false,
+    /// The pointer is over the window.
+    near: bool = true,
+    quit: bool = false,
+    hidden: [bool; 9] = [false, false, false, false, false, true, true, true, false],
+    menu: Menu = .None,
+    /// CD-deck synchro: the recording ends with the disc.
+    sync: bool = false,
+    priv disc_ran: bool = false,
+    amp: amp.Amp = amp.Amp.new(),
+    priv grab: Option<Grab> = .None,
+    /// The knob pressed last, and when.
+    priv tapped: str = "",
+    priv tapped_at: f32 = -9.0,
+    /// A unit wants files: the program shows the system's dialog.
+    ask: Option<front.Unit> = .None,
+    priv clock: f32 = 0.0,
+    /// Seconds for which the rack still runs at full speed after the last event or movement.
+    priv awake: f32 = AWAKE,
+    /// Top to bottom.
+    order: Vec<front.Unit> = [],
+    /// The music chosen last, the newest first.
+    wall: Vec<wall.Sleeve> = [],
+    /// Files to be read for a unit, and the unit that closes when its music is in.
+    wants: Vec<sound.Want> = [],
+    priv shut: Option<front.Unit> = .None,
+    set: setup.Settings = setup.Settings {},
+    words: words.Words = words.Words.new(false),
+    /// The Mac speaks German.
+    mac_german: bool = false,
+    /// The middle of the stack's foot on the screen, and where it shall go.
+    foot_x: f64 = 0.0,
+    foot_y: f64 = 0.0,
+    go_to: Option<(f64, f64)> = .None,
+    /// Name of a new profile.
+    name: ui.TextField = ui.TextField { value: "" },
+    options: Options = Options {},
+    tuner: tuner.Tuner = tuner.Tuner.new(),
+    finder: Finder = Finder {},
+    tube: Tube = Tube {},
+    list: ListWin = ListWin {},
+    loops: loops.Loops = loops.Loops.new(),
+    net: netplay.Net = netplay.Net.new(),
+    link_text: ui.TextField = ui.TextField { value: "" },
+    pod: pod.Pod = pod.Pod.new(),
+    /// Keys that a finger is on or has just left: how far down, still held, and for how long at least.
+    priv fingers: Vec<Finger> = [],
+    /// A key with two uses under the finger, and for how long.
+    key_held: str = "", key_for: f32 = 0.0,
+    /// The name that is asked for belongs on the cassette.
+    for_tape: bool = false,
+    /// Infrared commands that did not go out, as counted by the helper.
+    priv beams_lost: u64 = 0,
+    /// The name that is asked for is a station's, not a profile's.
+    for_station: bool = false,
+    /// The stack shall stand on the lower edge of the screen's free part.
+    to_floor: bool = false,
+    /// How much of the window lies beyond the screen's free part: left, top, right, bottom.
+    beyond: [f32; 4] = [0.0; 4],
+    /// A page to be opened in the browser.
+    link: str = "",
+    errand: Errand = .None,
+    logo_changed: bool = false,
+    token_off: bool = false,
+    home_asks: Vec<home.Ask> = [],
+    home_now: [str; 2] = ["", ""],
+    home_checks: u64 = 0,
+    priv home_trouble: str = "",
+    home_busy: bool = false,
+    /// Spotify's sound comes through the stack.
+    carries: bool = false,
+    /// So long a song from Spotify that no unit plays any more is still kept silent, until it has really stopped.
+    hush: f32 = 0.0,
+    /// How the Mac's sound and AUX are doing.
+    mac_note: str = "",
+    priv mac_trouble: str = "",
+    aux_note: str = "",
+    notice: str = "",
+    priv notice_left: f32 = 0.0,
+    status: str = "",
+    music: Music = Music {},
+}
+
+/// A key on its way down or up.
+priv struct Finger { id: str, down: f32 = 0.0, held: bool = true, least: f32 = 0.05 }
+priv fn turntable_key(id: str) -> Option<u64> { match id { "ttLy" => .Some(0), "ttYt" => .Some(1), "ttPrint" => .Some(2), _ => .None } }
+priv fn Rack.finger(mut s: Rack, id: str, held: bool) {
+    if turntable_key(id) is .Some(i) { s.tt.m.finger[i] = held }
+    for i in 0..s.fingers.len() { if s.fingers[i].id == id { s.fingers[i].held = held; if held { s.fingers[i].least = 0.05 }; return } }
+    if held { s.fingers.push(Finger { id: id.clone() }) }
+}
+/// Down within a twentieth of a second, up again a little slower.
+priv fn Rack.finger_step(mut s: Rack, dt: f32) {
+    let i: u64 = 0
+    while i < s.fingers.len() {
+        let on = s.fingers[i].held || s.fingers[i].least > 0.0
+        s.fingers[i].least -= dt
+        s.fingers[i].down = std.num.clamp(s.fingers[i].down + (if on { dt / 0.05 } else { 0.0 - dt / 0.11 }), 0.0, 1.0)
+        if !on && s.fingers[i].down <= 0.0 { let _ = s.fingers.remove(i) catch { _ => return } } else { i += 1 }
+    }
+    let down: Vec<(str, f32)> = []
+    for f in s.fingers { down.push((f.id.clone(), f.down)) }
+    s.panel.down = move down
+}
+
+pub fn Rack.new() -> Rack {
+    let s = Rack { fronts: front.Fronts.load(), order: front.UNITS.to_vec() }
+    s.panel.turn("ttSize", 1.0)
+    s.panel.turn("ttNoise", 0.5)
+    for _ in 0..3u64 { s.set.speakers.push(setup.Device {}) }
+    s
+}
+
+/// Nothing plays or moves: a few ticks a second will do, which saves the processor.
+pub fn Rack.calm(s: Rack) -> bool { s.awake <= 0.0 }
+pub fn Rack.wake(mut s: Rack) { s.awake = AWAKE }
+
+pub fn update(mut s: Rack, move m: Msg) {
+    if !(m is .Tick) || !s.tt.m.still() || s.tuner.busy() || s.loops.busy() || s.net.busy() || s.pod.busy_now() || !s.key_held.is_empty() || !s.fingers.is_empty() || s.cd.mode != .Stop || s.deck.mode != .Stop { s.awake = AWAKE }
+    match move m {
+        .Tick => {
+            s.deck.step(s.dt)
+            s.cd.step(s.dt)
+            s.tt.step(s.dt)
+            s.amp.step(s.dt)
+            s.eq.step(s.dt)
+            s.tuner.step(s.dt)
+            s.loops.step(s.dt)
+            s.net.step(s.dt)
+            s.pod.step(s.dt)
+            s.finger_step(s.dt)
+            s.beam()
+            if s.net.big { s.net.big = false; s.menu = .Big }
+            s.synchro()
+            s.clock += s.dt
+            s.notice_left = std.num.max(0.0, s.notice_left - s.dt)
+            if s.notice_left == 0.0 { s.notice = "" }
+            s.options.sure = std.num.max(0.0, s.options.sure - s.dt)
+            s.tube.sure = std.num.max(0.0, s.tube.sure - s.dt)
+            s.list_step()
+            s.awake = std.num.max(0.0, s.awake - s.dt)
+        },
+        .Touch { unit, part, touch } => {
+            let id = s.fronts.sheet[unit.ix()].parts[part].id.clone()
+            match touch {
+                .Tap => { s.finger(id, true); s.finger(id, false); press(mut s, id) },
+                .Down => s.finger(id, true),
+                .Up { inside } => { s.finger(id, false); if inside { press(mut s, id) } },
+                .Press { x, .. } => {
+                    s.finger(id, true)
+                    if s.dial(id) is .Some(d) {
+                        // twice in a row: a knob with a middle goes there
+                        if d.detent && s.tapped == id && s.clock - s.tapped_at < 0.45 { s.turn(id, d, 0.5); s.tapped = ""; s.grab = .None; return }
+                        s.tapped = id.clone(); s.tapped_at = s.clock
+                        s.grab = .Some(Grab { id: id.clone(), from: d.at })
+                        if s.fronts.sheet[unit.ix()].parts[part].kind == .Slide { s.turn(id, d, slide_at(s.fronts.sheet[unit.ix()].parts[part], x)) }
+                    }
+                    if id == "ttNoise" { s.tt.m.noise = std.num.clamp(x, 0.0, 1.0) }
+                    if id.starts_with("eqL") || id.starts_with("eqR") { s.eq.hold(id) }
+                    if id == "cdRew" { s.cd.search(-1) }
+                    if id == "cdFwd" { s.cd.search(1) }
+                    s.key_down(id)
+                    if id == "zsVolK" { s.pod.take() }
+                    s.loops.hold(id, true); s.net.hold(id, true)
+                    if id == "npBar" && s.net.power && s.net.song() is .Some(q) { s.net.seek(x.to_f64() * q.secs) }
+                    if id == "ltBar" && s.loops.power && s.loops.song() is .Some(q) { s.loops.seek(x.to_f64() * q.secs) }
+                    if id == "tuUp" { s.tuner.hold(1) }
+                    if id == "tuDown" { s.tuner.hold(-1) }
+                },
+                .Drag { x, dx, dy, .. } => {
+                    if id == "zsVolK" { s.pod.drag(dx - dy) }
+                    if id == "ttNoise" { s.tt.m.noise = std.num.clamp(x, 0.0, 1.0) }
+                    if s.grab is .Some(g) && g.id == id && s.dial(id) is .Some(d) {
+                        let q = s.fronts.sheet[unit.ix()].parts[part].clone()
+                        s.turn(id, d, if q.kind == .Slide { slide_at(q, x) } else { g.from + (dx * 0.6 - dy) / d.sens })
+                    }
+                },
+                .Release => { s.finger(id, false); s.grab = .None; s.key_up(id); s.loops.hold(id, false); s.net.hold(id, false); s.eq.let_go(); if id == "cdRew" || id == "cdFwd" { s.cd.search(0) }; if id.starts_with("tu") { s.tuner.hold(0) } },
+                .Wheel { dy, fine } => {
+                    if id == "zsVolK" { s.pod.press(if dy < 0.0 { "zsVolUp" } else { "zsVolDn" }) }
+                    if s.dial(id) is .Some(d) {
+                        let notch = if d.steps > 1 { 1.0 / (d.steps - 1).to_f32() } else if fine { d.notch * 0.2 } else { d.notch }
+                        s.turn(id, d, d.at + (if dy < 0.0 { notch } else { 0.0 - notch }))
+                    }
+                },
+            }
+        },
+        .Zoom { by } => s.zoom_to(s.zoom * by),
+        .Reach { kind, x, y } => s.hand(kind, x, y),
+        .Title { i } => { s.menu = .None; s.tt.play_title(i) },
+        .Fit => s.fit(),
+        .Carry { start } => s.carry_on(start),
+        .Lift { kind, x, y, cover } => match kind {
+            .Start => { s.reach_x = x; s.reach_y = y; s.strayed = false; s.carry_on(true) },
+            .Move => {
+                if std.f32.abs(x - s.reach_x) + std.f32.abs(y - s.reach_y) > 5.0 { s.strayed = true }
+                if s.strayed { s.carry_on(false) }
+            },
+            .End => { if cover && !s.strayed { s.tt.m.open = !s.tt.m.open } },
+            .Cancel => {},
+        },
+        .OnTop => { s.on_top = !s.on_top },
+        .Shift { unit, down } => s.shift(unit, down),
+        .Profile { act } => s.profile(act),
+        .Name { change } => { let _ = s.name.apply_change(change) },
+        .Setup { opt } => s.option(opt),
+        .Find { seek } => s.seek(move seek),
+        .List { act } => s.list_act(act),
+        .Loop { act } => s.practice(move act),
+        .Net { act } => s.network(move act),
+        .Beam { act } => s.infrared(act),
+        .Field { i, change } => { let _ = s.options.fields[i].apply_change(change) },
+        .Room { which } => { if !s.options.has_token { s.option(.Open) } else if !s.home_busy { s.home_busy = true; s.home_asks.push(.Switch { which, on: s.home_now[which] != "on" }) } },
+        .Music { ear } => s.listen(move ear),
+        .Quit => { s.quit = true },
+        .UnitsMenu => { s.menu = if s.menu == .Units { .None } else { .Units } },
+        .PlatterMenu => { s.menu = .Platter },
+        .CloseMenu => { s.menu = .None },
+        .Stay => {},
+        .Show { unit } => s.show_unit(unit),
+        .Pick { act } => {
+            s.menu = .None
+            match act {
+                .LabelTape => { if s.deck.cass is .Some(c) { s.name.set(c.title); s.for_tape = true; s.for_station = false; s.menu = .Name } },
+                .DiscTitle { n } => s.cd.choose(n),
+                .RecordFiles => { s.ask = .Some(.Tt) },
+                .Flip => s.tt.flip(),
+                .TakeOff => s.tt.take_off(),
+                .DiscFiles => { s.ask = .Some(.Cd) },
+                .DiscOut => s.cd.take_out(),
+                .TrayShut => s.cd.close(),
+                .BlankMetal => s.deck.put(deck.Cassette.blank(.Metal)),
+                .BlankChrome => s.deck.put(deck.Cassette.blank(.CrO2)),
+                .BlankNormal => s.deck.put(deck.Cassette.blank(.Normal)),
+                .TurnTape => s.deck.flip(),
+                .TapeFile => { s.ask = .Some(.Deck) },
+                .TapeOut => s.deck.take_out(),
+                .DoorShut => s.deck.eject(),
+                .TapeTo { ms } => s.deck.wind_to(ms.to_f32() / 1000.0),
+            }
+        },
+    }
+}
+
+/// The hand moves the window. When it is taken and moved between two rounds of the program, the taking counts.
+priv fn Rack.carry_on(mut s: Rack, start: bool) { s.carry = .Some(start || s.carry == .Some(true)) }
+
+/// Height of the bar above the stack.
+const BAR: f32 = 48.0
+/// Height of the units on top of each other, in points of the screen; `tt` is the turntable's on its own.
+pub fn Rack.units_high(s: Rack, tt: f32) -> f32 {
+    let sum: f32 = 0.0
+    for u in s.order { if !s.hidden[u.ix()] { sum += front.snap(if u == .Tt { tt } else { s.shown(u).height() + front.FEET }, s.zoom) } }
+    sum
+}
+/// Height of what stands under the turntable, in points of the screen.
+pub fn Rack.under_tt(s: Rack) -> f32 {
+    let sum: f32 = 0.0
+    let below = false
+    for u in s.order { if below && !s.hidden[u.ix()] { sum += front.snap(s.shown(u).height() + front.FEET, s.zoom) }; if u == .Tt { below = true } }
+    sum
+}
+/// Sets the size so that a front is a whole, even number of points wide: then nothing on it falls between two pixels.
+pub fn Rack.zoom_to(mut s: Rack, z: f32) { s.zoom = std.f32.round(std.num.clamp(z, 0.3, 3.0) * 570.0) / 570.0}
+/// The stack fills the screen from top to bottom: the bar then lies over its top instead of standing on it.
+pub fn Rack.tight(s: Rack) -> bool { BAR + 8.0 + s.units_high(tt.Motion {}.frame().h) > s.room.h }
+/// Height of the stack with the turntable's cover shut, above the window's lower edge.
+pub fn Rack.shut_high(s: Rack) -> f64 { (s.ground() + s.units_high(tt.Motion {}.frame().h)).to_f64() }
+/// Up to where the stack must be on the screen while the turntable is open, above the window's lower edge: to the back of
+/// its deck, not of its cover. And how far it has opened: so the stack comes down with the cover and goes back with it.
+pub fn Rack.sinks(s: Rack) -> (f64, f64) {
+    if s.hidden[front.Unit.Tt.ix()] || s.tt.m.lid <= 0.0 { return (0.0, 0.0) }
+    let m = tt.Motion { open: true, lid: 1.0 }
+    let f = m.frame()
+    let (_, back) = scene.spot(m.eye(), f, scene.v3(0.0, 0.0, 0.0))
+    let k = std.num.clamp(s.tt.m.lid, 0.0, 1.0)
+    ((s.ground() + s.under_tt() + (f.h - back + 8.0) * s.zoom).to_f64(), (k * k * (3.0 - 2.0 * k)).to_f64())
+}
+/// What is free under the feet, in points of the screen.
+pub fn Rack.ground(s: Rack) -> f32 { if s.tight() { 0.0 } else { 8.0 } }
+/// Exactly as high as the screen's free part (without menu bar and Dock), with the turntable's cover shut.
+pub fn Rack.fit(mut s: Rack) {
+    let shut = tt.Motion {}.frame().h
+    s.zoom = 1.0
+    s.zoom_to(std.num.min(s.room.h / std.num.max(100.0, s.units_high(shut)), s.room.w / tt.WIDE) + 2.0 / 570.0)
+    // the largest step that still goes in: rounding must not push it over the edge
+    while s.zoom > 0.3 && s.units_high(shut) > s.room.h { s.zoom_to(s.zoom - 1.0 / 570.0) }
+    s.to_floor = true
+}
+/// What the stack and its bar take of the window now, from its lower edge and in the middle: width and height. The rest
+/// is clear, and clicks there go to what lies behind.
+pub fn Rack.solid(s: Rack) -> (f32, f32) {
+    let up = !s.hidden[front.Unit.Tt.ix()] && (s.tt.m.open || !s.tt.m.still())
+    ((if up { tt.WIDE } else { 1160.0 }) * s.zoom, s.ground() + s.units_high(s.tt.m.frame().h) + (if s.tight() { 0.0 } else { BAR + 8.0 }))
+}
+/// Height of what is clear above them in a window of this height.
+pub fn Rack.hole(s: Rack, high: f32) -> f32 { std.f32.round(std.num.max(0.0, high - s.solid().1)) }
+/// The window is as large as the stack; higher and wider for the open turntable.
+pub fn Rack.window(s: Rack) -> (f32, f32) {
+    let up = !s.hidden[front.Unit.Tt.ix()] && (!s.snug || s.tt.m.open || !s.tt.m.still())
+    let high = s.units_high(if up { tt.swing_height() } else { s.tt.m.frame().h })
+    // an even width, as the fronts have; a stack that is higher than the screen can be moved
+    (std.f32.ceil((if up { tt.WIDE } else { 1160.0 }) * s.zoom * 0.5) * 2.0, high + (if s.tight() { 0.0 } else { BAR + 8.0 }))
+}
+
+/// Where a slider stands when the pointer is at `x` (0 to 1) of it: the pointer holds the middle of the grip.
+priv fn slide_at(q: front.Part, x: f32) -> f32 { let g: f32 = if q.h > 20.0 { 22.0 } else { 14.0 }; std.num.clamp((x * q.w - g * 0.5) / (q.w - g), 0.0, 1.0) }
+
+/// The arm's angle at which it would point to this place of the picture.
+priv fn hand_angle(e: scene.Eye, f: scene.Frame, x: f32, y: f32) -> f32 {
+    let p = scene.ground(e, f, x, y, scene.ARM_Y)
+    std.f32.atan2(scene.z_of(p) - scene.ARM_Z, scene.x_of(p) - scene.ARM_X) * 57.29578
+}
+/// A hand on the open turntable. Near the arm it takes the arm, which then follows it round its pivot; a click on the
+/// record opens the menu. A click anywhere else on the deck shuts the cover.
+priv fn Rack.hand(mut s: Rack, kind: ui.DragKind, x: f32, y: f32) {
+    let (e, f) = (s.tt.m.eye(), s.tt.m.frame())
+    let angle = hand_angle(e, f, x, y)
+    match kind {
+        .Start => {
+            s.reach_x = x; s.reach_y = y; s.strayed = false
+            let (px, py) = scene.spot(e, f, scene.v3(scene.ARM_X, scene.ARM_Y, scene.ARM_Z))
+            let (nx, ny) = scene.spot(e, f, scene.needle(s.tt.m.yaw) + scene.v3(0.0, scene.ARM_Y - scene.REC_Y, 0.0))
+            // from a third of the arm on, to a little beyond the head
+            let (dx, dy) = (nx - px, ny - py)
+            let t = std.num.clamp(((x - px) * dx + (y - py) * dy) / std.num.max(1.0, dx * dx + dy * dy), 0.3, 1.12)
+            let (ox, oy) = (x - px - dx * t, y - py - dy * t)
+            let near: f32 = if t > 0.85 { 34.0 } else { 20.0 }
+            if ox * ox + oy * oy < near * near { s.tt.m.take(); s.lean = angle - s.tt.m.yaw }
+        },
+        .Move => {
+            if std.f32.abs(x - s.reach_x) + std.f32.abs(y - s.reach_y) > 5.0 { s.strayed = true }
+            if s.tt.m.hand { s.tt.m.pull(angle - s.lean) }
+        },
+        .End | .Cancel => {
+            if s.tt.m.hand { s.tt.m.let_go(); return }
+            let p = scene.ground(e, f, x, y, scene.REC_Y)
+            let (dx, dz) = (scene.x_of(p) - scene.HUB_X, scene.z_of(p) - scene.HUB_Z)
+            if kind == .Cancel || s.strayed { return }
+            if dx * dx + dz * dz < scene.LP_R * scene.LP_R { s.menu = .Platter } else { s.tt.m.open = false }
+        },
+    }
+}
+
+priv fn Rack.dial(s: Rack, id: str) -> Option<front.Dial> {
+    if id == "cdLevel" { return .Some(front.Dial { at: s.cd.level }) }
+    if id.starts_with("lt") { return s.loops.dial(id) }
+    if id.starts_with("dk") { return s.deck.dial(id) }
+    s.amp.dial(id)
+}
+priv fn Rack.turn(mut s: Rack, id: str, d: front.Dial, to: f32) {
+    let x = d.fit(to)
+    if std.f32.abs(x - d.at) < 0.00001 { return }
+    if id == "cdLevel" { s.cd.level = x } else if id.starts_with("lt") { s.loops.turn(id, x) } else if id.starts_with("dk") { s.deck.turn(id, x) } else { s.amp.turn(id, x) }
+}
+
+/// A key was pressed.
+priv fn press(mut s: Rack, id: str) {
+    match id {
+        "dkWell" | "dkDoor" => { if s.deck.power { if s.deck.door { s.menu = .Well } else { s.deck.eject() } } },
+        "dkList" => { if s.deck.power && s.deck.cass.is_some() { s.menu = .Titles } },
+        "ttPlate" => { s.tt.m.open = !s.tt.m.open },
+        "ttStart" => s.tt.start(),
+        "ttCue" => s.tt.cue(),
+        "ttSpeed" => { s.tt.m.fast = !s.tt.m.fast },
+        "ttSize" => { s.tt.m.big = !s.tt.m.big },
+        "ttPrint" => { s.tt.print = !s.tt.print},
+        "cdTray" => { if s.cd.power { if s.cd.open { s.menu = .Tray } else { s.cd.eject() } } },
+        "cdList" => { if s.cd.power { if s.cd.toc && !s.cd.open { s.menu = .Disc } } },
+        "tuSearch" | "tuDisplay" => { if s.tuner.power { s.seek(.Open) } },
+        "tuHome" => { if s.tuner.station() is .Some(x) { s.finder.asks.push(.Home { id: x.id.clone(), name: x.name.clone() }) } else if s.tuner.power { s.tuner.flash("NO SITE") } },
+        "tuName" => { if s.tuner.wants_name() { s.for_station = true; s.for_tape = false; s.name.set(s.tuner.own_name()); s.menu = .Name } else { s.tuner.press(id) } },
+        "ttLy" | "cdLy" | "dkLy" | "tuLy" | "ttYt" | "cdYt" | "dkYt" | "tuYt" | "ltLy" | "ltYs" | "ltTab" | "npLy" | "npYt" => s.look_up(id),
+        "npPlaylist" | "npAlbum" | "npSong" | "npArtistKey" | "npRecent" | "npList" | "npQueue" | "npDisplay" => s.net_source(id),
+        "ltPlaylist" | "ltAlbum" | "ltSong" | "ltFiles" | "ltYt" | "ltShow" | "ltDisplay" => s.source(id),
+        _ => { if id.starts_with("zs") { s.pod.press(id) } else if id.starts_with("np") { if id == "npPlay" && s.net.song().is_none() { s.net_source("npPlaylist") } else { s.net.press(id) } } else if id.starts_with("lt") { if id == "ltPlay" && s.loops.song().is_none() { s.source("ltPlaylist") } else { s.loops.press(id) } } else if id.starts_with("tu") { s.tuner.press(id) } else if id.starts_with("dk") { s.deck.press(id) } else if id.starts_with("cd") { s.cd.press(id) } else if id.starts_with("am") { s.amp.press(id) } else if id.starts_with("eq") { s.eq.press(id) } },
+    }
+}
+
+/// CD-deck synchro: the disc starts a deck that stands ready to record from it, and stops it at its end.
+priv fn Rack.synchro(mut s: Rack) {
+    let runs = s.cd.mode == .Play || s.cd.mode == .Gap
+    if runs && !s.disc_ran && s.deck.mode == .RecPause && s.amp.records(1) { s.sync = true; s.deck.start_rec() }
+    s.disc_ran = runs
+    if !s.sync { return }
+    if s.deck.mode == .Stop { // the tape is full, or STOP was pressed
+        s.sync = false
+        if s.deck.ended { s.cd.stop() }
+    } else if s.cd.mode == .Stop { s.sync = false; s.deck.stop() }
+}
+/// Title that the record selector sends to the deck.
+priv fn Rack.coming(s: Rack) -> str {
+    if s.amp.records(1) { return if s.cd.power { s.cd.now() } else { "" } }
+    if s.amp.records(2) { return s.tt.now() }
+    if s.amp.records(3) { return s.net.now() }
+    if s.amp.records(4) { return s.loops.now() }
+    if s.amp.records(5) { return if s.tuner.power { s.tuner.title.clone() } else { "" } }
+    ""
+}
+
+/// Exchanges everything with the sound engine, and hands out files that have been loaded.
+pub fn Rack.sync(mut s: Rack, mut st: sound.Studio) {
+    while !st.got.is_empty() {
+        let g = st.got.remove(0) catch { _ => break }
+        let sound.Got { unit, tracks, files, back } = move g
+        if back { s.refill(tracks) }
+        if !back && !tracks.is_empty() && !files.is_empty() && unit != .Lt {
+            s.chose(wall.Sleeve { name: tracks[0].title.clone(), cover: files[0].clone(), kind: "files", files: files.clone(), ..wall.Sleeve.new(if unit == .Tt { .Album } else { form_of(unit, 9) }) })
+        }
+        if back {} else if unit == .Lt { s.loops.loaded(tracks) } else { match unit { .Tt => s.tt.put(move tracks), .Cd => s.cd.put(move tracks), .Deck => { if !tracks.is_empty() { s.deck.put_file(tracks[0]) } }, _ => {} } }
+        if !back { s.shut_after(unit) }
+        // drop what no unit holds any more
+        let used: Set<u64> = Set.new()
+        s.tt.holds(mut used)
+        if s.cd.disc is .Some(d) { for t in d.tracks { used.insert(t.clip) } }
+        s.deck.holds(mut used)
+        s.loops.holds(mut used)
+        if st.want.is_empty() && !st.busy && st.taken.is_empty() { st.engine.keep_only(used) }
+    }
+    s.tt.apply(mut st.engine)
+    s.cd.apply(mut st.engine)
+    s.tuner.apply(mut st.radio, mut st.engine.tuner)
+    s.news(mut st.radio)
+    s.loops.apply(mut st.engine)
+    for x in s.net.clicks { st.engine.click(x) }
+    s.net.clicks = []
+    s.amp.apply(mut st.engine)
+    s.eq.apply(mut st.engine.eq)
+    s.deck.apply(mut st, s.coming())
+    s.lines(mut st)
+    s.status = if st.fault != 0 { "Sound output error ${st.fault}" } else if !st.unsaved.is_empty() { "Recording not saved: ${st.unsaved}" } else if s.menu == .None { s.music.note.clone() } else { "" }
+}
+
+/// Writes lamps, displays and knobs.
+pub fn Rack.show(mut s: Rack) {
+    s.cd.show(mut s.panel)
+    s.tuner.show(mut s.panel)
+    s.loops.show(mut s.panel)
+    s.pod.show(mut s.panel)
+    s.net.show(mut s.panel, s.amp.input == 3, s.music.signed_in, s.music.speaker)
+    s.panel.led("ltViLine", s.loops.power && s.amp.input == 4)
+    s.eq.show(mut s.panel, std.f32.fract(s.clock * 2.0) < 0.5)
+    s.deck.show(mut s.panel, s.coming(), s.sync)
+    s.panel.led("cdViSync", s.cd.power && s.sync)
+    s.amp.show(mut s.panel, std.f32.fract(s.clock) < 0.5)
+    for id in ["ampRec", "ampIn", "ampVol", "ampSpk", "ampBass", "ampTreble", "ampBal", "ampPhono", "amcVol", "amcBass", "amcTreble", "amcBal", "cdLevel", "dkRecLevel", "dkRecBal", "dkBias", "dkCal", "dkPhLevel"] {
+        if s.dial(id) is .Some(d) { s.panel.turn(id, d.angle()) }
+    }
+}
+
+priv fn touch(unit: front.Unit, part: u64, touch: front.Touch) -> Msg { .Touch { unit, part, touch } }
+
+priv fn bar_key(mut v: ui.View<Msg>, key: str, label: str, w: f32, move m: Msg) {
+    let st = v.style(ui.Style { radius: 5.0, border_w: 1.0, border: .Some(ui.Color.srgb(90, 90, 94, 1.0)), color: .Some(ui.Color.srgb(236, 234, 228, 1.0)),
+        gradient: .Some(ui.Gradient { from: ui.Color.srgb(58, 58, 61, 1.0), to: ui.Color.srgb(32, 32, 35, 1.0), vertical: true }), font: ui.Font { face: front.NARROW, size_pt: 13.0, align: .Center } })
+    v.button_box(key, label, .Fixed { pt: w }, .Fixed { pt: 26.0 }, st, move m)
+}
+
+/// The turntable: its picture, and a touch area over each part of the control strip where it lies in the picture.
+priv fn turntable(mut v: ui.View<Msg>, s: Rack) {
+    let z = s.zoom
+    let f = s.tt.m.frame()
+    let e = s.tt.m.eye()
+    let (w, h) = (std.f32.ceil(tt.WIDE * z * 0.5) * 2.0, front.snap(f.h, z))
+    v.stack_at("place", front.Unit.Tt.ix(), ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+        // the graphics card draws it under this window's other parts; without one there is a picture
+        if !s.staged && !s.model.id.is_none() { v.image("model", ui.Size { w, h }, s.model.id) }
+        // the cover: a touch on it opens it; opened, a touch on what stands behind the platter shuts it
+        let (_, back) = scene.spot(e, f, scene.v3(0.0, 0.0, 0.0))
+        let tall = if s.tt.m.open { back } else { f.h }
+        area(mut v, z, "lid", 0, (f.w - 1140.0) / 2.0, 0.0, 1140.0, tall) { mut v =>
+            v.on_drag() { g => .Some(.Lift { kind: g.kind, x: g.x, y: g.y, cover: true }) }
+            v.describe_click_label(if s.tt.m.open { "Close the lid" } else { "Open the lid" })
+        }
+        if !s.tt.m.open { return }
+        // the deck: the arm can be led by hand, and a click on the platter opens its menu
+        let (x0, _) = scene.spot(e, f, scene.v3(0.0, 0.0, scene.DEEP))
+        let (x1, _) = scene.spot(e, f, scene.v3(scene.WIDE, 0.0, scene.DEEP))
+        let (_, y1) = scene.spot(e, f, scene.on_strip(0.0, 0.0))
+        let (dw, dh) = (x1 - x0, std.num.max(10.0, y1 - back))
+        area(mut v, z, "deck", 0, x0, back, dw, dh) { mut v =>
+            v.on_drag() { g => .Some(.Reach { kind: g.kind, x: x0 + (g.x - g.rect.x) / z, y: back + (g.y - g.rect.y) / z }) }
+            v.describe_click_label("Platter and tonearm")
+        }
+        // the strip itself: where nothing is set, a hand can take the whole stack
+        area(mut v, z, "strip", 0, x0, y1, dw, std.num.max(4.0, f.h - y1)) { mut v => v.on_drag() { g => .Some(.Lift { kind: g.kind, x: g.x, y: g.y, cover: false }) } }
+        // the control strip lies under the cover: it can be reached only with the cover open
+        let parts = s.fronts.sheet[front.Unit.Tt.ix()].parts
+        for i in 1..parts.len() {
+            let q = parts[i]
+            if q.kind == .Led { continue }
+            let (x0, y0) = scene.spot(e, f, scene.on_strip(q.x, q.y - 200.0))
+            let (x1, y1) = scene.spot(e, f, scene.on_strip(q.x + q.w, q.y - 200.0 + q.h))
+            area(mut v, z, "hand", i, x0, y0, x1 - x0, y1 - y0) { mut v =>
+                v.on_click(.Touch { unit: .Tt, part: i, touch: .Tap })
+                if turntable_key(q.id).is_some() { v.on_drag() { g => match g.kind {
+                    .Start => .Some(.Touch { unit: .Tt, part: i, touch: .Down }),
+                    .End => .Some(.Touch { unit: .Tt, part: i, touch: .Up { inside: g.ratio_x() >= 0.0 && g.ratio_x() <= 1.0 && g.ratio_y() >= 0.0 && g.ratio_y() <= 1.0 } }),
+                    .Cancel => .Some(.Touch { unit: .Tt, part: i, touch: .Up { inside: false } }),
+                    _ => .None,
+                } } }
+                if q.id == "ttNoise" {
+                    v.on_drag() { g => if g.kind == .Start || g.kind == .Move { .Some(.Touch { unit: .Tt, part: i, touch: .Press { x: g.ratio_x(), y: g.ratio_y() } }) } else { .None } }
+                }
+                v.describe_click_label(q.hint)
+            }
+        }
+    }
+}
+/// A clear area that a hand can use; `use` says for what.
+priv fn area(mut v: ui.View<Msg>, z: f32, name: str, ix: u64, x: f32, y: f32, w: f32, h: f32, use: |mut ui.View<Msg>| -> ()) {
+    front.at(mut v, z, name, ix, x, y, w, h) { mut v =>
+        v.rect("h", ui.Box { w: .Fixed { pt: std.f32.ceil(w * z) }, h: .Fixed { pt: std.f32.ceil(h * z) } })
+        use(mut v)
+    }
+}
+
+/// The lights of the double spectrum analyzer.
+priv fn spectrum(mut v: ui.View<Msg>, z: f32, q: eq.Eq) {
+    for side in 0..2u64 {
+        front.at(mut v, z, "spa", side, if side == 0 { 220.2 } else { 809.8 }, 34.0, 240.0, 44.0) { mut v =>
+            v.canvas("c", ui.Size { w: 240.0 * z, h: 44.0 * z }) { mut c, _ =>
+                let faint = ui.Color.srgb(210, 240, 255, 0.02)
+                let light = ui.Color.srgb(223, 247, 255, 1.0)
+                let hot = ui.Color.srgb(255, 255, 255, 1.0)
+                for i in 0..eq.COLUMNS {
+                    let x: f32 = if i < 10 { 13.8 + i.to_f32() * 19.86 - 6.0 } else { 209.0 }
+                    let w: f32 = if i < 10 { 12.0 } else { 16.0 }
+                    for row in 0..eq.ROWS {
+                        let y = 43.0 - (row + 1).to_f32() * 4.0 + 1.4
+                        let ink = if !q.lit(side * 11 + i, row) { faint } else if row >= 9 { hot } else { light }
+                        // each bar on whole points, with at least one dark point to the next
+                        let (top, low) = (front.snap(y - 1.4, z), std.num.max(front.snap(y - 1.4, z) + 1.0, front.snap(y + 2.6, z) - std.num.max(1.0, std.f32.round(1.2 * z))))
+                        c.line(ui.canvas.Pt.new(front.snap(x, z), (top + low) * 0.5), ui.canvas.Pt.new(front.snap(x + w, z), (top + low) * 0.5), ui.canvas.StrokeStyle { width: low - top, ink })
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The deck's level meters.
+priv fn meters(mut v: ui.View<Msg>, z: f32, d: deck.Deck) {
+    if !d.power { return }
+    front.at(mut v, z, "meter", 0, 626.0, 48.0, 300.0, 34.0) { mut v =>
+        v.canvas("c", ui.Size { w: 300.0 * z, h: 34.0 * z }) { mut c, _ =>
+            for ch in 0..2u64 {
+                for i in 0..deck.SEGMENTS {
+                    let (lit, over) = d.meter(ch, i)
+                    let ink = if !lit { ui.Color.srgb(80, 240, 210, 0.025) } else if over { ui.Color.srgb(214, 255, 246, 1.0) } else { ui.Color.srgb(82, 240, 212, 1.0) }
+                    let (x, y) = (i.to_f32() * 12.4, ch.to_f32() * 18.0 + 7.5)
+                    c.line(ui.canvas.Pt.new(front.snap(x, z), front.snap(y, z)), ui.canvas.Pt.new(front.snap(x + 9.5, z), front.snap(y, z)), ui.canvas.StrokeStyle { width: 11.0 * z, ink })
+                }
+            }
+        }
+    }
+}
+
+/// The open menu, over everything: a panel with one line per choice; a touch beside it closes it.
+priv fn menu(mut v: ui.View<Msg>, s: Rack) {
+    let lines: Vec<Line> = []
+    let w = s.words
+    let title: str = ""
+    match s.menu {
+        .None => return,
+        .Music => { music_panel(mut v, s); return },
+        .Stations => { stations_panel(mut v, s); return },
+        .Places => { places_panel(mut v, s); return },
+        .Videos => { videos_panel(mut v, s); return },
+        .Titles737 => { net_songs(mut v, s); return },
+        .Queue => { queue_panel(mut v, s); return },
+        .Artist => { artist_panel(mut v, s); return },
+        .Infrared => { infrared_panel(mut v, s); return },
+        .Disc => { disc_panel(mut v, s); return },
+        .Big => { big_view(mut v, s); return },
+        .Settings => { settings_panel(mut v, s); return },
+        .Devices => { device_panel(mut v, s); return },
+        .Units => { units_panel(mut v, s); return },
+        .Name => { name_panel(mut v, s); return },
+        .Platter => {
+            title = if s.tt.m.record != 0 { s.tt.name() } else { w.t("Platter") }
+            if s.tt.side() is .Some(side) && s.tt.m.act == .None {
+                for i in 0..std.num.min(side.cuts.len(), s.tt.m.titles) {
+                    let c = side.cuts[i]
+                    lines.push(Line { text: "${if s.tt.m.down && s.tt.title_ix() == i { "▶  " } else { "" }}${i + 1}. ${c.1.title}  ·  ${deck.clock(c.0.to_f32())}", msg: .Title { i } })
+                }
+            }
+            if s.tt.m.at_rest() {
+                if s.tt.can_flip() { lines.push(Line { text: w.t("Turn the record over"), msg: .Pick { act: .Flip } }) }
+                lines.push(Line { text: w.t("Record from Spotify…"), msg: .Music { ear: .Open { unit: .Tt } } })
+                lines.push(Line { text: w.t("Own audio file as an LP… (one file per side)"), msg: .Pick { act: .RecordFiles } })
+                if s.tt.m.record != 0 { lines.push(Line { text: w.t("Take off the record"), msg: .Pick { act: .TakeOff } }) }
+            }
+        },
+        .Tray => {
+            title = w.t("CD tray")
+            lines.push(Line { text: w.t("CD from Spotify…"), msg: .Music { ear: .Open { unit: .Cd } } })
+            lines.push(Line { text: w.t("Own audio files as a CD…"), msg: .Pick { act: .DiscFiles } })
+            if s.cd.disc.is_some() { lines.push(Line { text: w.t("Take out the CD"), msg: .Pick { act: .DiscOut } }) }
+            lines.push(Line { text: w.t("Close the tray"), msg: .Pick { act: .TrayShut } })
+        },
+        .Well => {
+            title = w.t("Cassette well")
+            if s.deck.cass is .Some(c) {
+                title = "${c.title} · Side ${if c.side_b { "B" } else { "A" }}"
+                lines.push(Line { text: w.t("Label the cassette…"), msg: .Pick { act: .LabelTape } })
+                lines.push(Line { text: w.t("Turn the cassette over"), msg: .Pick { act: .TurnTape } })
+            }
+            lines.push(Line { text: w.t("Cassette from Spotify…"), msg: .Music { ear: .Open { unit: .Deck } } })
+            lines.push(Line { text: w.t("Blank cassette Metal C60"), msg: .Pick { act: .BlankMetal } })
+            lines.push(Line { text: w.t("Blank cassette Chrome C60"), msg: .Pick { act: .BlankChrome } })
+            lines.push(Line { text: w.t("Blank cassette Normal C60"), msg: .Pick { act: .BlankNormal } })
+            lines.push(Line { text: w.t("Insert a saved recording…"), msg: .Pick { act: .TapeFile } })
+            if s.deck.cass.is_some() { lines.push(Line { text: w.t("Take out the cassette"), msg: .Pick { act: .TapeOut } }) }
+            lines.push(Line { text: w.t("Close the door"), msg: .Pick { act: .DoorShut } })
+        },
+        .Titles => {
+            let at = s.deck.starts()
+            title = if at.is_empty() { w.t("This side is empty: REC and PLAY record") } else { w.t("Titles on this side") }
+            for i in 0..at.len() {
+                let name = s.deck.title_at(at[i] + 0.6)
+                lines.push(Line { text: "${i + 1}. ${if name.is_empty() { "Recording" } else { name }}  ·  ${deck.clock(at[i])}", msg: .Pick { act: .TapeTo { ms: (std.num.max(0.0, at[i] - 0.3) * 1000.0).to_u64() } } })
+            }
+        },
+    }
+    sheet(mut v, s, title, 400.0, lines_high(lines.len())) { mut v, k => show_lines(mut v, k, "line", lines) }
+}
+/// Show, hide and order the units; below them the profiles.
+priv fn units_panel(mut v: ui.View<Msg>, s: Rack) {
+    let w = s.words
+    let (units, profs): (Vec<Line>, Vec<Line>) = ([], [])
+    for u in s.order { units.push(Line { text: mark(!s.hidden[u.ix()], w.t(long_name(u))), msg: .Show { unit: u }, more: [("▲", .Shift { unit: u, down: false }), ("▼", .Shift { unit: u, down: true })] }) }
+    for i in 0..s.set.profiles.len() {
+        let p = s.set.profiles[i]
+        profs.push(Line { text: "${p.name}${if s.is_like(p) { "  ✓" } else { "" }}", msg: .Profile { act: .Recall { i } }, more: [("↓", .Profile { act: .Renew { i } }), ("✕", .Profile { act: .Drop { i } })] })
+    }
+    profs.push(Line { text: w.t("Save the current arrangement as a profile…"), msg: .Profile { act: .Ask } })
+    sheet(mut v, s, w.t("Show and arrange units"), 430.0, lines_high(units.len() + profs.len()) + 30.0) { mut v, k =>
+        show_lines(mut v, k, "unit", units)
+        head(mut v, k, "profiles", w.t("Profiles"))
+        show_lines(mut v, k, "prof", profs)
+    }
+}
+priv fn long_name(u: front.Unit) -> str {
+    match u { .Tt => "Turntable PL-333", .Eq => "Equalizer GR-777", .Tuner => "Tuner F-550RDS", .Cd => "CD player PD-7700", .Deck => "Cassette deck CT-737 Mk II", .Lt => "Loop player PDL-50", .Np => "Network player N-737", .Zs => "Speakers Z-5500 (IR)", .Amp | .Slim => "Amplifier A-676" }
+}
+priv fn name_panel(mut v: ui.View<Msg>, s: Rack) {
+    let w = s.words
+    let title = if s.for_tape { w.t("Label the cassette") } else if s.for_station { w.t("Name of the station (max. 8 letters)") } else { w.t("Name of the profile") }
+    sheet(mut v, s, title, 340.0, 90.0) { mut v, k =>
+        v.row("n", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            v.text_field("name", title, s.name, ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: k.field }, |move x| .Name { change: move x })
+            v.on_key(.Enter, ui.Mods {}, .Profile { act: .Store })
+            v.button_box("ok", w.t("Save"), .Fixed { pt: 90.0 }, .Fixed { pt: 32.0 }, k.key, .Profile { act: .Store })
+        }
+    }
+}
+
+/// A free spot: the hand moves the whole stack with it.
+priv fn grab(mut v: ui.View<Msg>, w: f32, h: f32) {
+    v.rect("grab", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } })
+    v.on_drag() { e => match e.kind { .Start => .Some(.Carry { start: true }), .Move => .Some(.Carry { start: false }), _ => .None } }
+}
+
+/// The bar above the stack; it shows while the pointer is on the stack. Its place is as near to the top of the stack as
+/// the screen allows: [[place_bar]].
+priv fn bar(mut v: ui.View<Msg>, s: Rack) {
+    let w = s.words
+    if !s.near && s.menu == .None && s.status.is_empty() && s.notice.is_empty() { return }
+    let wide = std.num.max(200.0, v.width() - s.beyond[0] - s.beyond[2])
+    let st = v.style(ui.Style { radius: 10.0, border_w: 1.0, border: .Some(ui.Color.srgb(70, 70, 73, 1.0)), bg: .Some(ui.Color.srgb(18, 18, 19, 0.9)),
+        pad: ui.Insets { left: 6.0, right: 6.0, top: 4.0, bottom: 4.0, specified: true } })
+    v.row("top", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: BAR }, align: .Center, justify: if wide < 720.0 { .Start } else { .Center } }) { mut v =>
+        v.row("bar", ui.Box { style: st, w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+            let quiet = v.style(ui.Style { color: .Some(ui.Color.srgb(170, 168, 162, 1.0)), font: ui.Font { face: front.NARROW, size_pt: 13.0 } })
+            v.stack("handle", ui.Box { w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center }) { mut v =>
+                v.text_box("dots", "≡", .Hug, .Hug, quiet)
+                grab(mut v, 22.0, 26.0)
+            }
+            if !s.status.is_empty() { v.text_box("status", s.status, .Hug, .Hug, quiet) }
+            if !s.notice.is_empty() { v.text_box("notice", s.notice, .Hug, .Hug, quiet) }
+            for i in 0..2u64 {
+                let (on, name) = if i == 0 { (s.set.home.show_power, s.set.home.power_name.clone()) } else { (s.set.home.show_monitor, s.set.home.monitor_name.clone()) }
+                let set = if i == 0 { !s.set.home.power.is_empty() } else { !s.set.home.monitor.is_empty() }
+                if on && set { v.row_at("room", i, ui.Box { w: .Hug, h: .Hug }) { mut v => bar_key(mut v, "k", "${if s.home_now[i] == "on" { "● " } else { "○ " }}${if name.is_empty() { ["STEREO", "MONITOR"][i] } else { name }}", 92.0, .Room { which: i }) } }
+            }
+            // a key for each profile, lit while the stack stands like it
+            for i in 0..std.num.min(9, s.set.profiles.len()) {
+                let p = s.set.profiles[i]
+                let gold = v.style(ui.Style { radius: 5.0, border_w: 1.0, border: .Some(ui.Color.srgb(120, 98, 48, 1.0)), color: .Some(ui.Color.srgb(24, 24, 26, 1.0)), bg: .Some(ui.Color.srgb(221, 184, 102, 1.0)), font: ui.Font { face: front.NARROW, size_pt: 13.0, align: .Center } })
+                let long = std.num.max(34.0, p.name.len().to_f32() * 7.0 + 14.0)
+                v.row_at("prof", i, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                    if s.is_like(p) { v.button_box("k", p.name, .Fixed { pt: long }, .Fixed { pt: 26.0 }, gold, .Profile { act: .Recall { i } }) } else { bar_key(mut v, "k", p.name, long, .Profile { act: .Recall { i } }) }
+                }
+            }
+            bar_key(mut v, "units", w.t("Units"), 56.0, .UnitsMenu)
+            bar_key(mut v, "less", "−", 28.0, .Zoom { by: 0.9 })
+            bar_key(mut v, "fit", w.t("Fit"), 78.0, .Fit)
+            bar_key(mut v, "more", "+", 28.0, .Zoom { by: 1.1 })
+            bar_key(mut v, "ontop", if s.on_top { w.t("On top ✓") } else { w.t("Keep on top") }, 120.0, .OnTop)
+            bar_key(mut v, "set", "⚙", 28.0, .Setup { opt: .Open })
+            bar_key(mut v, "quit", "✕", 28.0, .Quit)
+        }
+    }
+}
+
+/// Top of the bar in a window of this height: on the stack's top edge, or over the stack when there is no room above,
+/// and moved down or up until it is on the screen.
+pub fn Rack.place_bar(s: Rack, high: f32) -> f32 {
+    let top = high - s.ground() - s.units_high(s.tt.m.frame().h)
+    let want = if s.tight() { std.num.max(0.0, top) } else { std.num.max(0.0, top - BAR) }
+    std.f32.round(std.num.max(s.beyond[1], std.num.min(want, high - s.beyond[3] - BAR)))
+}
+
+pub fn draw(s: Rack, mut v: ui.View<Msg>) {
+    let z = s.zoom
+    v.stack("all", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("rack", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            // the stack stands on the window's lower edge
+            let tight = s.tight()
+            let spare = std.f32.round(v.height() - s.ground() - s.units_high(s.tt.m.frame().h))
+            if spare > 0.0 { v.spacer("spare", .Fixed { pt: 1.0 }, .Fixed { pt: spare }) }
+            for x in s.order {
+                if s.hidden[x.ix()] { continue }
+                if x == .Tt { turntable(mut v, s); continue }
+                let u = s.shown(x)
+                let h = u.height()
+                v.stack_at("place", u.ix(), ui.Box { w: .Fixed { pt: 1140.0 * z }, h: .Fixed { pt: front.snap(h + front.FEET, z) } }) { mut v =>
+                    front.face(mut v, z, u, s.fronts, s.panel, (u != .Cd || s.cd.power) && (u != .Deck || s.deck.power), s.paints.faces[u.ix()], s.paints.count)
+                    if u == .Np { screen(mut v, z, s) }
+                    if u == .Eq { spectrum(mut v, z, s.eq) }
+                    if u == .Deck { meters(mut v, z, s.deck); front.well(mut v, z, s.art, s.deck.lean, s.deck.load()) }
+                    if u == .Cd { front.tray(mut v, z, s.art, s.cd.out, s.cd.disc.is_some()) }
+                    grab(mut v, 1140.0 * z, front.snap(h, z))
+                    front.reach(mut v, z, u, s.fronts, touch)
+                }
+            }
+            if !tight { v.spacer("ground", .Fixed { pt: 1.0 }, .Fixed { pt: 8.0 }) }
+        }
+        front.at(mut v, 1.0, "over", 0, s.beyond[0], s.place_bar(v.height()), std.num.max(200.0, v.width() - s.beyond[0] - s.beyond[2]), BAR) { mut v => bar(mut v, s) }
+        menu(mut v, s)
+        // 1 to 9 call the profiles, 0 fits the stack, + and − change its size
+        if s.menu == .None {
+            for i in 0..std.num.min(9, s.set.profiles.len()) { v.key(.Char { ch: (49 + i).to_u32() }, ui.Mods {}, .Profile { act: .Recall { i } }) }
+            v.key(.Char { ch: 48 }, ui.Mods {}, .Fit); v.key(.Char { ch: 43 }, ui.Mods {}, .Zoom { by: 1.15 }); v.key(.Char { ch: 45 }, ui.Mods {}, .Zoom { by: 0.87 })
+        } else { v.key(.Escape, ui.Mods {}, .CloseMenu) }
+    }
+}

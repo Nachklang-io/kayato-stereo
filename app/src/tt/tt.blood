@@ -1,0 +1,359 @@
+/// The turntable PL-333: its motor, arm and dust cover, and the picture of them.
+namespace tt
+
+/// One side of a record: its titles, each with the second it begins at.
+pub struct Side { cuts: Vec<(f64, sound.Track)> = [], secs: f64 = 0.0 }
+/// The title at a second of the side; before the first title and in the gaps the one that comes or came.
+priv fn Side.cut(s: Side, at: f64) -> Option<(f64, sound.Track)> {
+    let i: u64 = 0
+    while i + 1 < s.cuts.len() && s.cuts[i + 1].0 <= at { i += 1 }
+    if s.cuts.is_empty() { .None } else { .Some(s.cuts[i].clone()) }
+}
+/// A record with one or two sides.
+/// `cover` is the address of its picture, `wear` which of the worn sleeves it has.
+pub struct Record { size: u64 = 30, rpm: f32 = 33.333, name: str = "", artist: str = "", cover: str = "", sides: Vec<Side> = [] }
+
+/// Longest side of an album, in seconds.
+const FULL: f64 = 1680.0
+
+/// Cuts a side: two seconds of lead-in, three between the titles.
+priv fn cut_side(tracks: Vec<sound.Track>) -> Side {
+    let s = Side {}
+    let at = 2.0f64
+    for t in tracks { s.cuts.push((at, t.clone())); at += t.secs + 3.0 }
+    s.secs = std.num.max(0.0, at - 3.0)
+    s
+}
+/// Presses an album. One or two titles make a single with one on each side. Otherwise both sides are about
+/// equally long, and what does not fit on vinyl is left off.
+pub fn Record.press(name: str, tracks: Vec<sound.Track>) -> Record {
+    let (a, b): (Vec<sound.Track>, Vec<sound.Track>) = ([], [])
+    let single = tracks.len() <= 2
+    if single { for t in tracks { if a.is_empty() { a.push(t.clone()) } else { b.push(t.clone()) } } } else {
+        let total = 0.0f64
+        for t in tracks { total += t.secs }
+        let (on_a, on_b): (f64, f64) = (0.0, 0.0)
+        for t in tracks {
+            if on_a + t.secs / 2.0 <= total / 2.0 && on_a + t.secs <= FULL && b.is_empty() { a.push(t.clone()); on_a += t.secs } else if on_b + t.secs <= FULL { b.push(t.clone()); on_b += t.secs }
+        }
+        if a.is_empty() { a.push(tracks[0].clone()) }
+    }
+    let sides: Vec<Side> = [cut_side(a)]
+    if !b.is_empty() { sides.push(cut_side(b)) }
+    Record { size: if single { 17 } else { 30 }, rpm: if single { 45.0 } else { 33.333 }, name: name.clone(), sides: move sides }
+}
+
+pub struct Turntable {
+    m: Motion = Motion {},
+    disc: Option<Record> = .None,
+    /// The record that the hand brings once the platter is free.
+    priv next: Option<Record> = .None,
+    /// Counts records put on, turned and taken off, for the pictures that go with them.
+    changes: u64 = 0,
+    /// TITLE: artist and title are printed on sleeve and label.
+    print: bool = true,
+    /// Sounds of the mechanism still to be heard: a thud when true, else a click, and how loud.
+    priv noises: Vec<(bool, f32)> = [],
+    /// The needle takes music off the record.
+    priv sounds: bool = false,
+}
+
+pub fn Turntable.new() -> Turntable { Turntable {} }
+
+/// Lays a record of own files on the platter: one file per side.
+pub fn Turntable.put(mut t: Turntable, move tracks: Vec<sound.Track>) {
+    if tracks.is_empty() { return }
+    let sides: Vec<Side> = []
+    let name = "${tracks[0].title}"
+    for x in tracks { sides.push(Side { cuts: [(0.0, x.clone())], secs: x.secs }) }
+    t.lay(Record { name, sides: move sides })
+}
+/// Has a record laid on the platter: the arm goes home, the cover opens, the old record is taken off, and SIZE and
+/// SPEED are set for the new one.
+pub fn Turntable.lay(mut t: Turntable, move r: Record) {
+    if r.sides.is_empty() { return }
+    t.next = .Some(move r)
+    if t.m.motor || !t.m.at_rest() { t.m.hand = false; t.m.go_home() }
+    t.m.open = true
+}
+/// The side that faces up tells the needle how long it is and where its titles begin.
+priv fn Turntable.read_side(mut t: Turntable) {
+    t.m.titles = 0
+    if t.side() is .Some(s) {
+        t.m.long = s.secs.to_f32()
+        for c in s.cuts { if t.m.titles < CUTS { t.m.starts[t.m.titles] = c.0.to_f32(); t.m.titles += 1 } }
+    }
+    t.m.at = 0.0
+    t.changes += 1
+}
+/// Sets about what the hand has to do next.
+priv fn Turntable.serve(mut t: Turntable) {
+    if t.next.is_none() || !t.m.at_rest() || t.m.lid < 1.0 { return }
+    if t.disc.is_some() { t.m.act = .Off; return }
+    let come: Option<Record> = t.next.clone()
+    let .Some(r) = move come else { return }
+    t.next = .None
+    t.m.back = false
+    t.m.record = r.size; t.m.big = r.size == 30; t.m.cut_for = r.rpm; t.m.fast = r.rpm > 40.0
+    t.disc = .Some(r.clone())
+    t.m.act = .Put
+    t.read_side()
+}
+/// The record that lay there when the program ended lies there again, under the shut cover.
+pub fn Turntable.restore(mut t: Turntable, move r: Record, back: bool) {
+    if r.sides.is_empty() { return }
+    t.set(move r)
+    t.m.open = false; t.m.lid = 0.0; t.m.wait = 0.0
+    if back && t.can_flip() { t.m.back = true; t.read_side() }
+}
+/// Puts a record on at once, without the hand.
+pub fn Turntable.set(mut t: Turntable, move r: Record) {
+    t.lay(move r)
+    t.disc = .None; t.m = Motion { open: true, lid: 1.0, noise: t.m.noise }
+    t.serve()
+    t.m.act = .None
+}
+pub fn Turntable.can_flip(t: Turntable) -> bool { if t.disc is .Some(d) { d.sides.len() > 1 } else { false } }
+pub fn Turntable.flip(mut t: Turntable) { if t.m.at_rest() && t.can_flip() { t.m.open = true; t.m.act = .Turn } }
+pub fn Turntable.take_off(mut t: Turntable) { if t.m.at_rest() && t.disc.is_some() { t.m.open = true; t.m.act = .Off } }
+/// Leads the needle to the start of a title.
+pub fn Turntable.play_title(mut t: Turntable, i: u64) {
+    if t.m.act == .None && i < t.m.titles { t.m.open = true; t.m.lead(std.num.max(t.m.starts[i], 0.01)) }
+}
+/// Number of the title under the needle.
+pub fn Turntable.title_ix(t: Turntable) -> u64 {
+    let i: u64 = 0
+    while i + 1 < t.m.titles && t.m.starts[i + 1] <= t.m.at { i += 1 }
+    i
+}
+
+/// PLAY/STOP: starts the motor and leads the arm in, or sends it home.
+pub fn Turntable.start(mut t: Turntable) {
+    t.m.start_down = 1.0
+    if t.m.act != .None { return }
+    if t.m.motor { t.m.go_home(); return }
+    t.m.motor = true
+    if t.m.yaw < REST + 1.0 && t.m.record != 0 { t.m.lead(0.0) }
+}
+/// ARM-ELEVATION: up or down.
+pub fn Turntable.cue(mut t: Turntable) {
+    t.m.cue_up = !t.m.cue_up
+    if t.m.way == .None && !t.m.hand { if t.m.cue_up { t.m.raise() } else { t.m.lift_to = 0.0 } }
+}
+pub fn Turntable.step(mut t: Turntable, dt: f32) {
+    let news = t.m.step(dt)
+    if news.thud > 0.0 { t.noises.push((true, news.thud)) }
+    if news.click > 0.0 { t.noises.push((false, news.click)) }
+    match news.done {
+        .Off => { t.disc = .None; t.changes += 1 },
+        .Turn => t.read_side(),
+        _ => {},
+    }
+    t.serve()
+}
+
+/// The side facing up.
+pub fn Turntable.side(t: Turntable) -> Option<Side> {
+    if t.disc is .Some(d) { let i: u64 = if t.m.back && d.sides.len() > 1 { 1 } else { 0 }; .Some(d.sides[i].clone()) } else { .None }
+}
+/// Title under the needle.
+pub fn Turntable.now(t: Turntable) -> str {
+    let .Some(s) = t.side() else { return "" }
+    if s.cut(t.m.at.to_f64()) is .Some(c) { c.1.title.clone() } else { "" }
+}
+/// What the label says.
+pub fn Turntable.name(t: Turntable) -> str {
+    let .Some(d) = t.disc else { return "" }
+    if d.name.is_empty() { t.now() } else { "${d.name} · Side ${if t.m.back { "B" } else { "A" }}" }
+}
+/// All clips that are on the record, and on the one that waits to be put on.
+pub fn Turntable.holds(t: Turntable, mut used: Set<u64>) {
+    if t.disc is .Some(d) { for s in d.sides { for c in s.cuts { used.insert(c.1.clip) } } }
+    if t.next is .Some(d) { for s in d.sides { for c in s.cuts { used.insert(c.1.clip) } } }
+}
+/// The Spotify song under the needle, its second, and whether the platter runs off speed.
+pub fn Turntable.song(t: Turntable) -> Option<(sound.Track, f64, bool)> {
+    if !t.sounds { return .None }
+    let .Some(s) = t.side() else { return .None }
+    let .Some(c) = s.cut(t.m.at.to_f64()) else { return .None }
+    let at = t.m.at.to_f64() - c.0
+    if c.1.uri.is_empty() || at < 0.0 || at >= c.1.secs { return .None }
+    .Some((c.1.clone(), at, std.f32.abs(t.m.pace() - 1.0) > 0.03))
+}
+
+/// Speed against the right one for this record.
+pub fn Turntable.bend(t: Turntable) -> f64 { t.m.pace().to_f64() }
+
+/// Lets the engine play what the needle is on.
+pub fn Turntable.apply(mut t: Turntable, mut e: engine.Engine) {
+    for n in t.noises { e.tt.knocks.push(if n.0 { engine.Knock.thud(0.0, 70.0, n.1, 0.18) } else { engine.Knock.click(0.0, 2500.0, n.1, 0.03) }) }
+    t.noises = []
+    let target = t.m.target()
+    let on = t.m.down && target > 0.0 && t.m.at < t.m.long && (if e.tt.play.playing { t.m.rpm > 1.0 } else { t.m.rpm >= target * 0.97 })
+    let sounds = false
+    if on && t.side() is .Some(s) {
+        sounds = true
+        let rate = t.m.pace().to_f64()
+        if !e.tt.play.playing || std.f64.abs(e.tt.play.pos - t.m.at.to_f64()) > 0.35 {
+            let pieces: Vec<engine.Piece> = []
+            for c in s.cuts { pieces.push(engine.Piece { start: c.0, dur: c.1.secs, off: 0.0, clip: c.1.clip }) }
+            e.tt.play.pieces = move pieces
+            e.tt.play.play(t.m.at.to_f64(), rate)
+        } else { e.tt.play.rate = rate }
+    } else if e.tt.play.playing {
+        if t.m.down && target == 0.0 { if e.tt.play.down == 0.0 { e.tt.play.wind_down(1.6) } } else { e.tt.play.stop() }
+    }
+    t.sounds = sounds
+    // surface noise only while music sounds: nothing at the left stop, plain to hear in the middle, an old record at the right
+    e.tt.crackle.go(if sounds { 1.8 * std.f32.pow(t.m.noise, 2.3) * std.num.min(1.0, t.m.rpm / 33.0) } else { 0.0 }, 0.05)
+}
+
+/// The most room the picture needs while the cover swings, in points.
+pub fn swing_height() -> f32 {
+    let high: f32 = 0.0
+    for i in 0..21u64 { high = std.num.max(high, Motion { lid: i.to_f32() / 20.0 }.frame().h) }
+    high
+}
+/// Width of the picture in points: the cover swings towards the eye and then stands out on both sides.
+pub const WIDE: f32 = 1300.0
+/// Puts everything that moves into a model.
+pub fn Motion.build(t: Motion, mut m: scene.Mesh) {
+    scene.controls(mut m, t.knobs)
+    scene.yoke(mut m, scene.yoke_at(t.yaw))
+    scene.wand(mut m, scene.wand_at(t.yaw, t.lift * TIP))
+    let (at, shows) = t.disc()
+    if t.record == 17 { scene.adapter(mut m) } else { scene.puck(mut m) }
+    // on the platter only its print turns, which the colour takes from the pose
+    if t.record != 0 && shows > 0.3 { scene.disc(mut m, if t.act == .None { scene.Place.flat(at.at) } else { at }, t.record) }
+}
+pub fn Motion.pose(t: Motion) -> scene.Pose { scene.Pose { spin: t.spin, lid: scene.LID_OPEN * ease(t.lid) } }
+
+/// All that shows in the picture; it is drawn again where this changed.
+@derive(Copy, Eq)
+struct Sight { lid: f32, yaw: f32, lift: f32, record: u64, act: f32, knobs: scene.Knobs, dressed: u64 }
+
+/// The picture as the processor draws it where there is no graphics card, which is on Linux, and how much of it is up to date.
+pub struct Picture {
+    prints: scene.Prints = scene.Prints {},
+    /// Counts changes of the prints and the paint.
+    dressed: u64 = 0,
+    id: ui.ImageId = ui.ImageId.none(),
+    priv still: scene.Mesh = scene.Mesh.new(),
+    priv stage: Option<scene.Stage> = .None,
+    priv px: Vec<u8> = [],
+    priv fine: Vec<u8> = [],
+    priv seen: Option<Sight> = .None,
+    priv spin: f32 = 0.0,
+    /// Rows of the fine picture that are done; it is drawn a strip at a time while nothing moves.
+    priv rows: u64 = 0,
+    priv sharp: bool = false,
+}
+pub fn Picture.new() -> Picture { Picture {} }
+
+const STEP_ROWS: u64 = 144
+
+/// Copies a drawn part into a whole picture `w` pixels wide.
+priv fn patch(mut whole: Vec<u8>, w: u64, part: Vec<u8>, c: scene.Cut) {
+    for y in 0..c.h {
+        let from = y * c.w * 4
+        let to = ((c.y + y) * w + c.x) * 4
+        for i in 0..c.w * 4 { whole[to + i] = part[from + i] }
+    }
+}
+
+/// The part of the picture round some points, `pad` points wider on each side.
+priv fn round_up(e: scene.Eye, f: scene.Frame, spots: [simd<f32, 4>], pad: f32) -> scene.Cut {
+    let (x0, y0, x1, y1): (f32, f32, f32, f32) = (99999.0, 99999.0, 0.0, 0.0)
+    for s in spots {
+        let (x, y) = scene.spot(e, f, s)
+        x0 = std.num.min(x0, x); y0 = std.num.min(y0, y); x1 = std.num.max(x1, x); y1 = std.num.max(y1, y)
+    }
+    let (w, h) = ((f.w * f.res).to_u64(), (f.h * f.res).to_u64())
+    let left = (std.num.max(0.0, x0 - pad) * f.res).to_u64()
+    let top = (std.num.max(0.0, y0 - pad) * f.res).to_u64()
+    let right = std.num.min(w, ((x1 + pad) * f.res).to_u64())
+    let low = std.num.min(h, ((y1 + pad) * f.res).to_u64())
+    scene.Cut { x: left, y: top, w: right - left, h: low - top }
+}
+
+/// Everything the arm and its shadow can touch between two of its places.
+priv fn arm_part(e: scene.Eye, f: scene.Frame, a: f32, b: f32) -> scene.Cut {
+    let spots: Vec<simd<f32, 4>> = []
+    for yaw in [a, b] {
+        let p = scene.Place.turned(scene.v3(scene.ARM_X, 0.0, scene.ARM_Z), yaw, 0.0)
+        for x in [-56.0f32, 60.0, 180.0, 246.0] {
+            for z in [-36.0f32, 30.0] {
+                spots.push(p.put(scene.v3(x, 60.0, z)))
+                spots.push(p.put(scene.v3(x, 0.0, z)))
+                spots.push(p.put(scene.v3(x, 0.0, z)) + scene.v3(26.0, 0.0, -24.0))
+            }
+        }
+    }
+    round_up(e, f, spots, 6.0)
+}
+
+/// Brings the picture up to date. While the view moves it is drawn coarsely; afterwards strip by strip in full.
+pub fn Picture.refresh(mut o: Picture, t: Motion, mut w: ui.Window) -> bool needs { ui.WindowHost, std.tasks.Tasks } {
+    let now = Sight { lid: t.lid, yaw: t.yaw, lift: t.lift, record: t.record, act: t.act_at, knobs: t.knobs, dressed: o.dressed }
+    let e = t.eye()
+    let f = t.frame()
+    let pose = t.pose()
+    let fresh = o.seen is .None
+    let last = o.seen ?? now
+    let turned = o.spin != t.spin
+    if !fresh && last == now && !turned && o.sharp { return false }
+    let shape = fresh || last.yaw != now.yaw || last.lift != now.lift || last.record != now.record || last.act != now.act || last.knobs != now.knobs
+    if o.still.tris.is_empty() {
+        let m = scene.Mesh.new()
+        scene.body(mut m)
+        scene.platter(mut m)
+        o.still = move m
+    }
+    if shape {
+        let m = scene.Mesh.new()
+        m.tris = o.still.tris.clone()
+        t.build(mut m)
+        o.stage = .Some(scene.Stage.new(move m))
+    }
+    let .Some(stage) = o.stage else { return false }
+    let full = scene.Cut { x: 0, y: 0, w: (f.w * f.res).to_u64(), h: (f.h * f.res).to_u64() }
+    let whole = fresh || last.lid != now.lid || last.record != now.record || last.act != now.act || last.dressed != now.dressed
+    o.seen = .Some(now)
+    if whole {
+        let g = scene.Frame { res: 1.0, ..f }
+        let all = scene.Cut { x: 0, y: 0, w: g.w.to_u64(), h: g.h.to_u64() }
+        let quick = scene.draw(stage, o.prints, e, g, all, pose, 1)
+        o.id = w.replace_image(o.id, quick, all.w, all.h)
+        o.sharp = false
+        o.rows = 0
+        o.spin = t.spin
+        return true
+    }
+    if !o.sharp { // the next strip of the full picture
+        if o.rows == 0 || o.fine.len() != full.w * full.h * 4 { o.fine = Vec.filled(full.w * full.h * 4, 0u8); o.rows = 0 }
+        let c = scene.Cut { x: 0, y: o.rows, w: full.w, h: std.num.min(STEP_ROWS, full.h - o.rows) }
+        let part = scene.draw(stage, o.prints, e, f, c, pose, 4)
+        patch(mut o.fine, full.w, part, c)
+        o.rows += c.h
+        if o.rows < full.h { return false }
+        o.sharp = true
+        o.rows = 0
+    }
+    if shape {
+        let c = arm_part(e, f, last.yaw, now.yaw)
+        patch(mut o.fine, full.w, scene.draw(stage, o.prints, e, f, c, pose, 2), c)
+        if last.knobs != now.knobs {
+            let k = round_up(e, f, [scene.on_strip(120.0, 0.0), scene.on_strip(1110.0, 72.0)], 4.0)
+            patch(mut o.fine, full.w, scene.draw(stage, o.prints, e, f, k, pose, 2), k)
+        }
+    }
+    if turned && t.record != 0 { // only the label shows that the platter turns
+        let r: f32 = 51.0
+        let (x, y, z) = (scene.HUB_X, scene.REC_Y, scene.HUB_Z)
+        let c = round_up(e, f, [scene.v3(x - r, y, z), scene.v3(x + r, y, z), scene.v3(x, y, z - r), scene.v3(x, y, z + r)], 3.0)
+        patch(mut o.fine, full.w, scene.draw(stage, o.prints, e, f, c, pose, 2), c)
+    }
+    o.spin = t.spin
+    o.id = w.replace_image(o.id, o.fine, full.w, full.h)
+    true
+}

@@ -1,0 +1,153 @@
+/// Pictures of sleeves and labels: the cover, what is printed on it, and its wear.
+namespace wall
+
+/// Lettering: how much of each pixel it covers.
+priv struct Ink { a: Vec<u8>, w: u64, h: u64 }
+/// Sets one line as large as it fits, at the left or in the middle; empty where the system cannot.
+priv fn ink(text: str, font: str, w: u64, h: u64, middle: bool) -> Ink needs { host.Sys } {
+    let a: Vec<u8> = Vec.filled(w * h, 0u8)
+    if !text.is_empty() { let _ = host.Sys.text(std.bytes.of_str(text).view_of(), std.bytes.of_str(font).view_of(), w.to_u32(), h.to_u32(), if middle { 1 } else { 0 }, mut a.view_of_mut()) }
+    Ink { a: move a, w, h }
+}
+priv fn mix(mut p: scene.Photo, at: u64, c: [f32; 3], k: f32) { for j in 0..3u64 { p.px[at + j] = (p.px[at + j].to_f32() * (1.0 - k) + c[j] * k + 0.5).to_u8() } }
+/// White letters with a dark hem, readable on any cover.
+priv fn write(mut p: scene.Photo, k: Ink, x: u64, y: u64, hem: u64) {
+    for pass in 0..2u64 {
+        for j in 0..k.h { for i in 0..k.w {
+            if x + i >= p.w || y + j >= p.h { continue }
+            let v = k.a[j * k.w + i]
+            if pass == 0 {
+                for (dx, dy) in [(0u64, hem), (hem, 0u64), (hem * 2, hem), (hem, hem * 2)] {
+                    let (qx, qy) = (i + dx, j + dy)
+                    if qx >= hem && qy >= hem && qx - hem < k.w && qy - hem < k.h { v = std.num.max(v, k.a[(qy - hem) * k.w + qx - hem]) }
+                }
+            }
+            if v > 0 { mix(mut p, ((y + j) * p.w + x + i) * 4, if pass == 0 { [0.0, 0.0, 0.0] } else { [255.0, 255.0, 255.0] }, v.to_f32() / 255.0 * (if pass == 0 { 0.5 } else { 1.0 })) }
+        } }
+    }
+}
+
+/// Lays `src` over the field, cut so that it fills it, each pixel the mean of what it covers.
+priv fn fill(mut p: scene.Photo, src: scene.Photo, x: u64, y: u64, w: u64, h: u64) {
+    if src.w == 0 || src.h == 0 { return }
+    let k = std.num.min(src.w.to_f32() / w.to_f32(), src.h.to_f32() / h.to_f32())
+    let (ox, oy) = ((src.w.to_f32() - w.to_f32() * k) * 0.5, (src.h.to_f32() - h.to_f32() * k) * 0.5)
+    let n = std.num.clamp((k + 0.99).to_u64(), 2, 4)
+    for j in 0..h { for i in 0..w {
+        let sum = [0.0f32, 0.0f32, 0.0f32]
+        for b in 0..n { for a in 0..n {
+            let sx = std.num.min((ox + (i.to_f32() + (a.to_f32() + 0.5) / n.to_f32()) * k).to_u64(), src.w - 1)
+            let sy = std.num.min((oy + (j.to_f32() + (b.to_f32() + 0.5) / n.to_f32()) * k).to_u64(), src.h - 1)
+            for c in 0..3u64 { sum[c] += src.px[(sy * src.w + sx) * 4 + c].to_f32() }
+        } }
+        let at = ((y + j) * p.w + x + i) * 4
+        for c in 0..3u64 { p.px[at + c] = (sum[c] / (n * n).to_f32() + 0.5).to_u8() }
+    } }
+}
+priv fn plain(w: u64, h: u64, c: [f32; 3]) -> scene.Photo {
+    let p = scene.Photo { px: Vec.filled(w * h * 4, 255u8), w, h }
+    for i in 0..w * h { for j in 0..3u64 { p.px[i * 4 + j] = c[j].to_u8() } }
+    p
+}
+/// The colour of a sleeve that has no cover, always the same for the same music.
+priv fn own_colour(s: Sleeve) -> [f32; 3] {
+    let key = std.hash.fnv1a("${s.name}|${s.artist}")
+    let row: [[f32; 3]; 8] = [[122.0, 38.0, 34.0], [36.0, 74.0, 110.0], [48.0, 92.0, 66.0], [150.0, 96.0, 30.0], [84.0, 52.0, 106.0], [30.0, 92.0, 98.0], [138.0, 60.0, 78.0], [66.0, 68.0, 74.0]]
+    row[key % 8]
+}
+
+pub const LABEL_PX: u64 = 512
+/// The label of a side: the cover, or a colour with the title; below the hole the side and the speed.
+priv fn label_photo(s: Sleeve, cover: scene.Photo, title: str, side: str, print: bool, assets: str) -> scene.Photo needs { host.Sys } {
+    let n = LABEL_PX
+    let p = plain(n, n, own_colour(s))
+    fill(mut p, cover, 0, 0, n, n)
+    if print {
+        if cover.w == 0 { write(mut p, ink(title.upper(), "${assets}/ArchivoBlack.ttf", 330, 52, true), 91, 112, 1) }
+        write(mut p, ink(side, "${assets}/ArchivoNarrow.ttf", 300, 40, true), 106, 384, 2)
+    }
+    // the light line round the edge
+    for y in 0..n { for x in 0..n {
+        let (dx, dy) = (x.to_f32() + 0.5 - 256.0, y.to_f32() + 0.5 - 256.0)
+        let d = std.f32.abs(std.f32.sqrt(dx * dx + dy * dy) - 248.0)
+        if d < 1.8 { mix(mut p, (y * n + x) * 4, [255.0, 255.0, 255.0], 0.35 * (1.0 - d / 1.8)) }
+    } }
+    p
+}
+
+/// A whole sleeve, seen straight on.
+priv fn sleeve_photo(s: Sleeve, cover: scene.Photo, print: bool, assets: str) -> scene.Photo needs { host.Sys } {
+    let own = own_colour(s)
+    match s.shape() {
+        .Album | .Single => {
+            let n: u64 = if s.shape() == .Album { 800 } else { 520 }
+            let p = plain(n, n, own)
+            fill(mut p, cover, 0, 0, n, n)
+            if print || cover.w == 0 { titles(mut p, s, n / 11, n / 14, n * 4 / 5, n / 12, assets) }
+            // the wear is a thin layer whose outline also frays the edges
+            let kind = s.key() / 8 % 5
+            let worn = "${assets}/sleeve-${if s.shape() == .Album { "lp" } else { "single" }}${if kind > 0 { "-${kind}" } else { "" }}.webp"
+            let a: Vec<u8> = Vec.filled(n * n * 4, 0u8)
+            let size: [i32; 2] = [0, 0]
+            if host.Sys.picture(std.bytes.of_str(worn).view_of(), n.to_u32(), n.to_u32(), mut a.view_of_mut(), mut size) != 0 && size[0].to_u64() == n && size[1].to_u64() == n {
+                for i in 0..n * n {
+                    let k = a[i * 4 + 3].to_f32() / 255.0
+                    mix(mut p, i * 4, [a[i * 4].to_f32(), a[i * 4 + 1].to_f32(), a[i * 4 + 2].to_f32()], k)
+                    p.px[i * 4 + 3] = (std.num.clamp(k * 80.0 - 0.75, 0.0, 1.0) * 255.0).to_u8()
+                }
+            }
+            p
+        },
+        .Disc => { // a jewel case: the dark hinge at the left, the booklet behind clear plastic
+            let p = plain(568, 500, [16.0, 16.0, 17.0])
+            fill(mut p, if cover.w > 0 { cover } else { plain(8, 8, own) }, 52, 8, 508, 484)
+            if cover.w == 0 { titles(mut p, s, 80, 40, 440, 50, assets) }
+            for y in 0..500u64 { for x in 0..568u64 {
+                let at = (y * 568 + x) * 4
+                if x < 46 && x % 6 < 2 { mix(mut p, at, [60.0, 60.0, 63.0], 0.7) }
+                let sweep = x.to_f32() + y.to_f32() * 0.55
+                if sweep > 330.0 && sweep < 420.0 { mix(mut p, at, [255.0, 255.0, 255.0], 0.07) } // a window in the plastic
+                if x < 3 || y < 3 || x > 564 || y > 496 { mix(mut p, at, [205.0, 210.0, 214.0], 0.45) }
+            } }
+            p
+        },
+        .Tape => { // a cassette's case: the card with the cover beside its writing
+            let p = plain(545, 345, [232.0, 228.0, 216.0])
+            for y in 0..345u64 { for x in 0..36u64 { mix(mut p, (y * 545 + x) * 4, own, 1.0) } }
+            if cover.w > 0 { fill(mut p, cover, 48, 14, 317, 317) } else { fill(mut p, plain(8, 8, own), 48, 14, 317, 317) }
+            dark(mut p, ink(s.name, "${assets}/ArchivoNarrow.ttf", 158, 44, false), 376, 40)
+            dark(mut p, ink(s.artist, "${assets}/ArchivoNarrow.ttf", 158, 30, false), 376, 92)
+            for l in 0..5u64 { for x in 376..534u64 { mix(mut p, ((160 + l * 34) * 545 + x) * 4, [70.0, 80.0, 110.0], 0.4) } }
+            for y in 0..345u64 { for x in 0..545u64 {
+                let at = (y * 545 + x) * 4
+                let sweep = x.to_f32() + y.to_f32() * 0.55
+                if sweep > 300.0 && sweep < 380.0 { mix(mut p, at, [255.0, 255.0, 255.0], 0.10) }
+                if x < 3 || y < 3 || x > 541 || y > 341 { mix(mut p, at, [205.0, 210.0, 214.0], 0.5) }
+            } }
+            p
+        },
+    }
+}
+/// Artist and title at the upper left.
+priv fn titles(mut p: scene.Photo, s: Sleeve, x: u64, y: u64, w: u64, h: u64, assets: str) needs { host.Sys } {
+    write(mut p, ink(s.artist.upper(), "${assets}/ArchivoBlack.ttf", w, h * 6 / 10, false), x, y, 1)
+    write(mut p, ink(s.name, "${assets}/ArchivoBlack.ttf", w, h, false), x, y + h * 7 / 10, 2)
+}
+priv fn dark(mut p: scene.Photo, k: Ink, x: u64, y: u64) {
+    for j in 0..k.h { for i in 0..k.w { let v = k.a[j * k.w + i]; if v > 0 { mix(mut p, ((y + j) * p.w + x + i) * 4, [40.0, 44.0, 60.0], v.to_f32() / 255.0) } } }
+}
+
+/// The cover, `n` by `n` pixels; empty without one.
+priv fn square(cover: scene.Photo, n: u64) -> scene.Photo {
+    if cover.w == 0 { return scene.Photo {} }
+    let p = plain(n, n, [0.0, 0.0, 0.0])
+    fill(mut p, cover, 0, 0, n, n)
+    p
+}
+/// A dark shade of a picture's mean colour.
+priv fn mean(p: scene.Photo) -> [u8; 3] {
+    let out: [u8; 3] = [40, 40, 44]
+    if p.w == 0 { return out }
+    for c in 0..3u64 { let sum: u64 = 0; for i in 0..p.w * p.h { sum += p.px[i * 4 + c].to_u64() }; out[c] = (sum * 55 / 100 / (p.w * p.h)).to_u8() }
+    out
+}

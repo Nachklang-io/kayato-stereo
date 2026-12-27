@@ -1,0 +1,105 @@
+// What the app needs from the system and Blood has no package for: sound output, decoding of audio
+// files and radio packets, and the window with the YouTube player. Everything else is Blood.
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+// Sound output: stereo float at `rate`, `count` buffers of `frames` frames each. 0 = ok, else the system's error.
+int32_t kayato_out_open(uint32_t rate, uint32_t frames, uint32_t count);
+// Hands over one full buffer; waits until the system has played an earlier one (at most one second: 1 = still busy).
+int32_t kayato_out_push(const float *pcm, size_t len);
+void kayato_out_close(void);
+
+// Decodes an audio file to stereo 16 bit at 48 kHz. 0 = cannot be read.
+uint64_t kayato_file_open(const uint8_t *path, size_t path_len);
+int64_t kayato_file_read(uint64_t file, int16_t *pcm, size_t len); // samples written, 0 at the end, < 0 on an error
+void kayato_file_close(uint64_t file);
+
+// Decodes radio packets (kind 1 = MP3, 2 = AAC, 3 = HE-AAC) to stereo float at 48 kHz.
+uint64_t kayato_radio_open(uint32_t kind, uint32_t rate, uint32_t channels, const uint8_t *config, size_t config_len);
+int64_t kayato_radio_packet(uint64_t dec, const uint8_t *data, size_t len, uint32_t frames, float *pcm, size_t cap);
+void kayato_radio_close(uint64_t dec);
+// A radio stream (http or https). What arrives is kept until it is read; a listener who is slow holds the station back.
+uint64_t kayato_stream_open(const uint8_t *url, size_t url_len);
+int64_t kayato_stream_info(uint64_t s); // -1 no answer yet, -2 no station there, else bytes between two titles (0 = no titles)
+int64_t kayato_stream_read(uint64_t s, uint8_t *into, size_t len); // bytes, 0 when there are none now, -1 when it ended
+void kayato_stream_close(uint64_t s);
+
+// One web request over the system's TLS, at most ten seconds; not on the main thread. `bearer` is a token or empty,
+// `kind` the content type of `body`. 0 = no answer. Only https addresses are asked.
+uint64_t kayato_fetch(const uint8_t *method, size_t method_len, const uint8_t *url, size_t url_len, const uint8_t *bearer, size_t bearer_len, const uint8_t *kind, size_t kind_len, const uint8_t *body, size_t body_len);
+int32_t kayato_fetch_status(uint64_t reply);
+int64_t kayato_fetch_read(uint64_t reply, uint8_t *into, size_t len); // bytes written, 0 at the end
+void kayato_fetch_close(uint64_t reply);
+void kayato_open_link(const uint8_t *url, size_t url_len); // in the default browser
+
+// The main window: a borderless panel of the ui package, made fully transparent and an ordinary window among others.
+void kayato_window_foot(double *place, size_t len); // middle of the lower edge
+void kayato_window_put(double x, double y, double high); // puts it there, on a screen that is connected; high: of the stack with its cover shut
+void kayato_window_room(double *box, size_t box_len); // free part of the screen: x, y, width, height
+int32_t kayato_window_dress(const uint8_t *title, size_t title_len); // 1 once the window was found and prepared
+void kayato_window_stand(double need, double share); // puts its lower edge where it stands, or lower by `share` of what is missing for `need` points above that edge to be on the screen
+void kayato_window_solid(double wide, double high); // the part of it that takes clicks, in the middle of its lower edge; elsewhere they go to what lies behind
+void kayato_window_carry(int32_t start); // the window follows the pointer; start = 1 when it is taken
+int32_t kayato_window_seen(double *beyond, size_t len); // 1: the pointer is over the window; how much of it lies beyond the screen: left, top, right, bottom
+void kayato_window_on_top(int32_t on);
+void kayato_window_raise(const uint8_t *title, size_t len); // another window of the app, by its title
+int32_t kayato_window_where(const uint8_t *title, size_t title_len, double *box, size_t len); // 1 and x, y, width, height of its content
+int32_t kayato_window_lay(const uint8_t *title, size_t title_len, const double *box, size_t len); // puts it there if that is on a screen; 0: no such window yet
+
+// The video window. Main thread only. `box` is x, y, width, height.
+// Shows a YouTube video in the official player, in a window of its own, from second `from` on. An open window is used
+// again. `box`: place and size of the window on the screen; without a size it opens in the middle. The kinds of
+// kayato_video_do: 0 pause, 1 play, 2 jump to second x, 3 speed x, 4 volume x (0 to 100), 5 close the window.
+int32_t kayato_video_show(const uint8_t *id, size_t id_len, double from, int32_t play, const double *box, size_t box_len);
+void kayato_video_do(int32_t kind, double x);
+// What the player said last: open, ready, state, second, its age in seconds, length, speed, error, and the window's
+// place and size (12 numbers). Writes the video's number and its title, with a line break between them, into `name`
+// and returns their length.
+int32_t kayato_video_news(double *out, size_t out_len, uint8_t *name, size_t name_len);
+
+// ---- the turntable on the graphics card, on a layer under the main window's own
+int32_t kayato_stage_open(const uint8_t *program, size_t program_len); // main thread, after kayato_window_dress; 0 = no graphics card, or the program is refused
+void kayato_stage_mesh(uint32_t part, const float *corners, size_t len); // eight numbers a corner; part 0 to 4
+void kayato_stage_picture(uint32_t slot, const uint8_t *rgba, size_t len, uint32_t w, uint32_t h); // slot 0 to 4
+void kayato_stage_place(const double *box, size_t box_len); // main thread: middle across from the window's middle, bottom, width, height in points
+uint64_t kayato_stage_changes(void); // counts changes of place, size and pictures
+int32_t kayato_stage_next(void); // waits for the next free picture; 0 = none now
+void kayato_stage_draw(const float *look, size_t len); // draws into it and shows it
+double kayato_clock(void); // seconds of a clock that never jumps
+
+// ---- the sleeves that lean against the wall behind the stack, in a window of their own; all on the main thread
+// One line of text as coverage, w x h bytes, as large as it fits; `font` is a file. 0 = not possible. Any thread.
+int32_t kayato_text(const uint8_t *text, size_t text_len, const uint8_t *font, size_t font_len, uint32_t w, uint32_t h, int32_t middle, uint8_t *into, size_t into_len);
+void kayato_wall_sleeve(uint64_t key, const uint8_t *title, size_t title_len, const uint8_t *rgba, size_t len, uint32_t w, uint32_t h, double wide, double high); // its true size in millimetres
+void kayato_wall_row(const uint64_t *keys, size_t len); // from the front to the back; sleeves that are not named leave
+void kayato_wall_scale(double point, int32_t shown); // points a millimetre, as on the stack
+uint64_t kayato_wall_picked(void); // the sleeve that was clicked since the last call, or 0
+
+// ---- settings: language, pictures, devices, other apps' sound, inputs, Home Assistant's token
+int32_t kayato_german(void); // the first language of the Mac is German
+// Reads a picture of any kind the system knows, fitted into max_w x max_h, as straight RGBA; size gets width and height. 0 = no.
+int32_t kayato_picture(const uint8_t *path, size_t path_len, uint32_t max_w, uint32_t max_h, uint8_t *into, size_t into_len, int32_t *size, size_t size_len);
+// The sound outputs (inputs = 0) or inputs of the Mac as lines "uid \t name \t channels \t 1 if it is the one in use \n".
+int64_t kayato_devices(int32_t inputs, uint8_t *into, size_t len);
+int32_t kayato_out_default(const uint8_t *uid, size_t uid_len); // makes it the Mac's output; 0 = done
+// A second output beside the main one: slot 0 for A+B, slot 1 for PHONES.
+int32_t kayato_side_open(uint32_t slot, const uint8_t *uid, size_t uid_len, uint32_t rate, uint32_t frames, uint32_t count);
+void kayato_side_push(uint32_t slot, const float *pcm, size_t len); // never waits: a block without a free buffer is dropped
+void kayato_side_close(uint32_t slot);
+// Sound that comes in: feed 0 is every other app of this Mac (they fall silent while it runs), feed 1 a sound card input.
+int32_t kayato_apps_start(void);  // 0 running, 1 waiting for the permission, 2 no permission, 3 not possible
+int32_t kayato_apps_spotify(void); // 1 while the Spotify app of this Mac plays into the feed
+int32_t kayato_input_start(const uint8_t *uid, size_t uid_len, uint32_t left, uint32_t right); // 0 running, 1 waiting, 2 no permission, 3 not possible, 4 no such channel, 5 no such device
+int32_t kayato_feed_state(uint32_t feed); // as above; -1 = stopped
+double kayato_feed_rate(uint32_t feed);
+int64_t kayato_feed_read(uint32_t feed, float *pcm, size_t len); // stereo floats copied, 0 when there are none
+void kayato_feed_stop(uint32_t feed);
+void kayato_privacy_open(void); // the page of the system's settings where the sound permission is given
+// Home Assistant's access token lives in the keychain and is never handed out.
+int32_t kayato_token_ask(uint32_t which, const uint8_t *title, size_t title_len, const uint8_t *text, size_t text_len, const uint8_t *ok, size_t ok_len, const uint8_t *no, size_t no_len); // 1 stored, 0 cancelled, -1 does not look like a token, -2 keychain refused
+int32_t kayato_token_has(uint32_t which);
+int32_t kayato_token_drop(uint32_t which);
+uint64_t kayato_tube_find(const uint8_t *query, size_t query_len); // a search for videos with the key from the keychain (which = 1 above; 0 is Home Assistant's token); query is percent-encoded; to be read like kayato_fetch
+// A request to Home Assistant with the stored token; http is allowed here. Answer as in kayato_fetch.
+uint64_t kayato_home_fetch(const uint8_t *method, size_t method_len, const uint8_t *url, size_t url_len, const uint8_t *body, size_t body_len, uint32_t seconds);

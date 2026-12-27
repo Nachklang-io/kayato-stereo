@@ -1,0 +1,116 @@
+/// What passes between the rack and the thread that paints: the fronts at the size they have on the screen, the
+/// sleeves at the wall, and the labels on the record.
+namespace rack
+
+/// A picture of the mechanics, as large as it is shown: the three cassettes, the disc, the door, the CD emblem.
+pub struct Paints {
+    /// Pictures of the fronts by [[front.Unit.ix]], and how wide each was asked for in pixels.
+    faces: [ui.ImageId; 10] = [ui.ImageId.none(); 10],
+    priv asked: [u64; 10] = [0; 10],
+    /// Counts the pictures that came.
+    count: u64 = 0,
+    /// Pixels a point of the screen the window is on.
+    dots: f32 = 1.0,
+    priv look: front.Look = front.Look {},
+    /// The cover on the N-737's colour screen and in its large view, with its mean colour.
+    cover: ui.ImageId = ui.ImageId.none(), cover_big: ui.ImageId = ui.ImageId.none(), cover_at: str = "", cover_there: bool = false, tint: [u8; 3] = [40, 40, 44],
+    jobs: Vec<wall.Job> = [],
+    done: Vec<wall.Done> = [],
+    /// Sleeves whose picture is there.
+    made: Vec<u64> = [],
+    /// The row at the wall changed.
+    moved: bool = false,
+    priv label: u64 = 0,
+    priv print: bool = true,
+}
+
+/// The unit as it is shown: the amplifier has a second, compact front.
+pub fn Rack.shown(s: Rack, u: front.Unit) -> front.Unit { if u == .Amp && s.amp.compact { .Slim } else { u } }
+
+/// Asks for every front whose size or finish changed.
+pub fn Rack.want_fronts(mut s: Rack) {
+    if s.paints.look != s.panel.look { s.paints.look = s.panel.look; s.paints.asked = [0; 10] }
+    let w = std.f32.round(1140.0 * s.zoom * s.paints.dots).to_u64()
+    for x in s.order {
+        let u = s.shown(x)
+        if u == .Tt || s.hidden[x.ix()] || s.paints.asked[u.ix()] == w { continue }
+        s.paints.asked[u.ix()] = w
+        let h = std.f32.round(front.snap(u.height() + front.FEET, s.zoom) * s.paints.dots).to_u64()
+        s.paints.jobs.push(.Front { unit: u, look: s.panel.look, w, h })
+    }
+}
+/// The logo changed: every front is painted anew.
+pub fn Rack.repaint(mut s: Rack) { s.paints.asked = [0; 10] }
+/// The label shows the cover, and the side that faces up.
+pub fn Rack.want_labels(mut s: Rack) {
+    if s.paints.label == s.tt.changes && s.paints.print == s.tt.print { return }
+    let again = s.paints.print != s.tt.print
+    s.paints.label = s.tt.changes; s.paints.print = s.tt.print
+    if again { s.want_sleeves() }
+    let .Some(d) = s.tt.disc else { return }
+    let sleeve = wall.Sleeve { name: d.name.clone(), artist: d.artist.clone(), cover: d.cover.clone(), ..wall.Sleeve.new(if d.size == 17 { .Single } else { .Album }) }
+    // a record that is being put on comes into sight with its own label, not with the last one's
+    if s.staged && s.tt.m.act == .Put && s.tt.m.act_at < 0.1 { s.tt.m.wait = 1.5 }
+    for b in [false, true] {
+        if b && d.sides.len() < 2 { continue }
+        let title = if d.name.is_empty() { "KAYATO" } else { d.name.clone() }
+        s.paints.jobs.push(.Label { under: b, sleeve: sleeve.clone(), title, side: "SIDE ${if b { "B" } else { "A" }}  ·  ${if d.rpm > 40.0 { "45" } else { "33⅓" }} RPM", print: s.tt.print })
+    }
+}
+/// Has all sleeves of the row painted, the front one first.
+pub fn Rack.want_sleeves(mut s: Rack) { for x in s.wall { s.paints.jobs.push(.Sleeve { sleeve: x.clone(), print: s.tt.print }) } }
+
+/// The chosen music comes to the front of the row.
+pub fn Rack.chose(mut s: Rack, x: wall.Sleeve) {
+    wall.put_in_front(mut s.wall, x)
+    if !s.paints.made.contains(x.key()) { s.paints.jobs.push(.Sleeve { sleeve: x.clone(), print: s.tt.print }) }
+    s.paints.moved = true
+}
+
+/// Asks for the cover of the N-737's song.
+pub fn Rack.want_cover(mut s: Rack) {
+    let at = if s.net.power && s.net.known() is .Some(f) { f.cover.clone() } else { "" }
+    if at == s.paints.cover_at { return }
+    s.paints.cover_at = at.clone()
+    if at.is_empty() { s.paints.cover_there = false } // else the last one stays until the new one is there
+    if !at.is_empty() { s.paints.jobs.push(.Cover { at }) }
+}
+/// Hands over what is to be painted, and takes what is ready. A front that is wanted in a new size is painted only once.
+pub fn Rack.trade(mut s: Rack, mut d: wall.Desk) {
+    for j in s.paints.jobs {
+        if j is .Front { unit, .. } {
+            let rest: Vec<wall.Job> = []
+            for o in d.jobs { if o is .Front { unit: other, .. } && other == unit { continue }; rest.push(o.clone()) }
+            d.jobs = move rest
+        }
+        d.jobs.push(j.clone())
+    }
+    s.paints.jobs = []
+    while !d.done.is_empty() { s.paints.done.push(d.done.remove(0) catch { _ => return }) }
+}
+
+/// A sleeve at the wall was clicked: its music comes into its unit again.
+pub fn Rack.choose_again(mut s: Rack, key: u64) {
+    let found: Option<wall.Sleeve> = .None
+    for x in s.wall { if x.key() == key { found = .Some(x.clone()) } }
+    let .Some(sleeve) = move found else { return }
+    let unit: front.Unit = match sleeve.shape() { .Album | .Single => .Tt, .Disc => .Cd, .Tape => .Deck }
+    // the machine opens for it, and closes again when it is in
+    if unit == .Cd { if !s.cd.power { s.cd.press("cdPower") }; if !s.cd.open { s.cd.eject() } }
+    if unit == .Deck { if !s.deck.power { s.deck.press("dkPower") }; if !s.deck.door { s.deck.eject() } }
+    s.shut = .Some(unit)
+    s.menu = .None
+    if sleeve.kind == "files" { s.wants.push(sound.Want { unit, files: sleeve.files.clone() }); if unit == .Cd { s.cd.loading() }; return }
+    let kind: spotify.Kind = spotify.Kind.of(sleeve.kind) ?? .Album
+    let song: Option<spotify.Media> = if kind == .Track { .Some(spotify.Media { name: sleeve.name.clone(), artist: sleeve.artist.clone(), cover: sleeve.cover.clone(), songs: [spotify.Song { title: if sleeve.artist.is_empty() { sleeve.name.clone() } else { "${sleeve.name} – ${sleeve.artist}" }, uri: sleeve.uri.clone(), secs: sleeve.secs }] }) } else { .None }
+    s.music.coming = true
+    s.music.asks.push(.Fetch { entry: spotify.Entry { kind, id: sleeve.id.clone(), name: sleeve.name.clone(), song: move song }, unit })
+}
+/// Closes a machine that was opened for a sleeve from the wall.
+pub fn Rack.shut_after(mut s: Rack, unit: front.Unit) {
+    if s.shut != .Some(unit) { return }
+    s.shut = .None
+    if unit == .Cd && s.cd.open { s.cd.close() }
+    if unit == .Deck && s.deck.door { s.deck.eject() }
+}
+priv fn form_of(unit: front.Unit, songs: u64) -> wall.Form { match unit { .Cd => .Disc, .Deck => .Tape, _ => if songs <= 2 { .Single } else { .Album } } }

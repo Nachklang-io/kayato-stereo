@@ -1,0 +1,58 @@
+/// Search for YouTube videos with the user's own key for the YouTube Data API. The key lies in the keychain and never
+/// comes into this program's memory; a helper asks and waits, so that the window never does.
+namespace tube
+
+/// A video that was found, and whose it is.
+pub struct Hit { id: str, title: str, channel: str = "" }
+
+pub struct Desk {
+    /// What is to be looked for; empty: nothing.
+    ask: str = "",
+    hits: Vec<Hit> = [], note: str = "", answers: u64 = 0,
+    busy: bool = false, has_key: bool = false,
+    /// The key was changed: look whether there is one.
+    look: bool = true,
+    quit: bool = false,
+}
+
+/// Titles come with the marks of a web page in them.
+pub fn plain(s: str) -> str {
+    let out = s.clone()
+    for (a, b) in [("&#39;", "'"), ("&quot;", "\""), ("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&")] { out = out.replace(a, b) }
+    out
+}
+/// Reads the answer to a search.
+pub fn read(text: str) -> Vec<Hit> {
+    let out: Vec<Hit> = []
+    try {
+        let list = std.json.Cursor.new(text).opt_field("items")? ?? return out
+        while list.next_elem()? is .Some(x) {
+            let id = if x.opt_field("id")? is .Some(i) { i.str_or("videoId", "")? } else { "" }
+            let what = x.opt_field("snippet")? ?? continue
+            if id.len() == 11 { out.push(Hit { id, title: plain(what.str_or("title", "")?), channel: plain(what.str_or("channelTitle", "")?) }) }
+        }
+    } catch { _ => {} }
+    out
+}
+/// Why a search was refused, in YouTube's own words.
+pub fn trouble(text: str) -> str {
+    let e = (std.json.Cursor.new(text).opt_field("error") catch { _ => return "" }) ?? return ""
+    plain(e.str_or("message", "") catch { _ => "" })
+}
+
+pub fn help(desk: std.sync.Shared<std.sync.Mutex<Desk>>) needs { host.Sys, std.sys.Clock } {
+    loop {
+        let (quit, look, ask): (bool, bool, str) = (false, false, "")
+        std.sync.Shared.with_mutex(desk) { mut d => quit = d.quit; look = d.look; d.look = false; ask = d.ask.clone(); d.ask = ""; d.busy = !ask.is_empty() }
+        if quit { return }
+        if look { let has = host.Sys.token_has(1) != 0; std.sync.Shared.with_mutex(desk) { mut d => d.has_key = has } }
+        if ask.is_empty() { std.sys.Clock.sleep(std.time.millis(80)); continue }
+        let q = ""
+        std.enc.push_percent(mut q, ask, .Component)
+        let r = host.ask_tube(q)
+        let text = std.text.from_utf8_slice(r.body.view_of()) catch { _ => "" }
+        let hits = if r.status == 200 { read(text) } else { [] }
+        let note = if r.status == 0 { "YouTube not reachable" } else if r.status != 200 { let t = trouble(text); if t.is_empty() { "YouTube answers ${r.status}" } else { t } } else if hits.is_empty() { "No videos found" } else { "" }
+        std.sync.Shared.with_mutex(desk) { mut d => d.hits = hits.clone(); d.note = note.clone(); d.answers += 1; d.busy = false }
+    }
+}

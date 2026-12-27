@@ -1,0 +1,185 @@
+/// The moving mechanics of a front: the cassette well of the CT-737 and the disc tray of the PD-7700.
+namespace front
+
+/// The three kinds of tape, each with its own shell and label.
+@derive(Copy, Eq, Show)
+pub enum Tape { Normal, CrO2, Metal }
+
+pub fn Tape.print(t: Tape) -> str {
+    match t { .Normal => "TYPE I · NORMAL POSITION", .CrO2 => "TYPE II · HIGH POSITION CrO2", .Metal => "TYPE IV · METAL POSITION" }
+}
+
+priv fn tape_ink(t: Tape) -> ui.Color {
+    match t { .Normal => rgb(36, 52, 110), .CrO2 => rgb(27, 35, 80), .Metal => rgb(20, 20, 24) }
+}
+priv fn tape_print(t: Tape) -> ui.Color {
+    match t { .Normal => rgb(58, 51, 40), .CrO2 => rgb(38, 42, 51), .Metal => rgb(26, 26, 28) }
+}
+
+/// Radius of the empty hub and of a full C60 pack, in millimetres.
+pub const HUB: f32 = 9.6
+pub const PACK: f32 = 21.5
+/// Points per millimetre, and where the cassette sits in the door's window.
+const MM: f32 = 2.95
+const MM_X: f32 = 8.5
+const MM_Y: f32 = 7.0
+
+/// The pictures the mechanics are drawn with.
+pub struct Parts {
+    door: ui.ImageId = ui.ImageId.none(),
+    /// By tape kind: Normal, CrO2, Metal.
+    shell: [ui.ImageId; 3] = [ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none()],
+    disc: ui.ImageId = ui.ImageId.none(),
+    logo: ui.ImageId = ui.ImageId.none(),
+}
+
+/// A cassette as it looks through the door.
+pub struct Load {
+    tape: Tape,
+    side_b: bool,
+    title: str,
+    /// Pack radii, left and right, in millimetres.
+    left: f32,
+    right: f32,
+    /// How far each hub has turned, in radians.
+    turn_l: f32,
+    turn_r: f32,
+    /// 0 while the hubs can be followed by eye, 1 when fast winding smears them into rings.
+    blur: f32,
+}
+
+const TURN: f32 = 6.2831855
+
+priv fn mix(a: f32, b: f32, t: f32) -> u8 { (a + (b - a) * t).to_u8() }
+
+/// A ring between two radii; a full disc when `r0` is 0.
+priv fn band(mut c: ui.canvas.Ctx, x: f32, y: f32, r0: f32, r1: f32, ink: ui.Color) {
+    c.arc(ui.canvas.Pt.new(x, y), (r0 + r1) * 0.5, 0.0, TURN, ui.canvas.StrokeStyle { width: r1 - r0, ink })
+}
+
+/// A short bar on a turning part: from radius `r0` to `r1` at angle `a`.
+priv fn spoke(mut c: ui.canvas.Ctx, x: f32, y: f32, r0: f32, r1: f32, a: f32, width: f32, ink: ui.Color) {
+    let (s, k) = (std.f32.sin(a), std.f32.cos(a))
+    c.line(ui.canvas.Pt.new(x + k * r0, y + s * r0), ui.canvas.Pt.new(x + k * r1, y + s * r1), ui.canvas.StrokeStyle { width, ink })
+}
+
+/// One tape pack with its hub on the deck's spindle. `m` is points per millimetre.
+priv fn reel(mut c: ui.canvas.Ctx, x: f32, y: f32, m: f32, r: f32, turn: f32, blur: f32) {
+    if r > HUB + 0.05 {
+        let span = r - HUB
+        for i in 0..12u64 { // brown tape, lighter towards the outside
+            let t = i.to_f32() / 12.0
+            let a = HUB + span * t
+            band(mut c, x, y, a * m, (a + span / 12.0) * m + 0.4, rgb(mix(29.0, 61.0, t), mix(19.0, 43.0, t), mix(12.0, 30.0, t)))
+        }
+        for i in 0..16u64 { // wound layers, a little uneven
+            let a = HUB + (i * 37 % 100).to_f32() / 100.0 * (PACK - HUB)
+            if a > r - 0.3 { continue }
+            let ink = if i % 2 == 0 { ui.Color.srgb(200, 160, 120, 0.10) } else { ui.Color.srgb(0, 0, 0, 0.14) }
+            band(mut c, x, y, a * m, a * m + 0.45, ink)
+        }
+        // the light from above falls on the tape edges: a soft fan that does not turn with the pack
+        for i in 0..5u64 {
+            let half = 0.62 - i.to_f32() * 0.11
+            c.arc(ui.canvas.Pt.new(x, y), (HUB + r) * 0.5 * m, 0.0 - 2.2 - half, half - 2.2, ui.canvas.StrokeStyle { width: span * m, ink: ui.Color.srgb(255, 228, 196, 0.045) })
+        }
+        band(mut c, x, y, r * m - 0.7, r * m, ui.Color.srgb(210, 170, 130, 0.3))
+    }
+    for i in 0..5u64 { // the cream-coloured hub
+        let t = i.to_f32() / 5.0
+        let w = (HUB - 5.3) / 5.0
+        band(mut c, x, y, (5.3 + w * i.to_f32()) * m, (5.3 + w * (i.to_f32() + 1.0)) * m + 0.3, rgb(mix(246.0, 196.0, t * t), mix(244.0, 192.0, t * t), mix(238.0, 181.0, t * t)))
+    }
+    band(mut c, x, y, HUB * m - 0.5, HUB * m, ui.Color.srgb(0, 0, 0, 0.25))
+    band(mut c, x, y, 0.0, 5.3 * m, rgb(10, 10, 11))
+    band(mut c, x, y, 0.0, 3.9 * m, rgb(28, 28, 30))
+    if blur > 0.0 { // fast winding: teeth and keys smear into rings
+        band(mut c, x, y, 4.1 * m, 5.3 * m, ui.Color.srgb(207, 203, 193, blur * 0.7))
+        band(mut c, x, y, 3.4 * m, 4.1 * m, ui.Color.srgb(119, 120, 124, blur * 0.7))
+    }
+    let sharp = 1.0 - blur
+    for i in 0..6u64 { spoke(mut c, x, y, 4.0 * m, 5.5 * m, turn + i.to_f32() * TURN / 6.0, 1.4 * m, ui.Color.srgb(233, 230, 222, sharp)) }
+    for i in 0..3u64 { spoke(mut c, x, y, 2.6 * m, 4.0 * m, turn + 0.5 + i.to_f32() * TURN / 3.0, 0.8 * m, ui.Color.srgb(141, 143, 147, sharp)) }
+    band(mut c, x, y, 0.0, 3.1 * m, rgb(98, 100, 104))
+    band(mut c, x - 0.6, y - 0.6, 0.0, 2.1 * m, rgb(150, 151, 155))
+    band(mut c, x, y, 0.0, 0.9 * m, rgb(45, 46, 49))
+    spoke(mut c, x, y, 7.1 * m, 9.4 * m, turn, 1.0 * m, ui.Color.srgb(60, 55, 48, 0.55 * sharp + 0.15)) // the leader clamp
+}
+
+/// The cassette well. `lean` is 0 with the door shut and 1 with the door tipped open.
+pub fn well<Msg>(mut v: ui.View<Msg>, z: f32, art: Parts, lean: f32, load: Option<Load>) {
+    plate(mut v, z, "well", 0, 138.0, 25.0, 344.0, 248.0, ui.Style { radius: 3.0, bg: .Some(ui.Color.srgb(255, 255, 255, 0.07)) })
+    plate(mut v, z, "well", 1, 138.0, 24.0, 344.0, 248.0, ui.Style { radius: 3.0, gradient: shade(rgb(3, 3, 3), rgb(24, 24, 25)) })
+    // the door tips forward about its lower edge: it gets lower and a little wider at the top
+    let k = 1.0 - 0.075 * lean
+    let y0 = 266.0 - 236.0 * k
+    if lean > 0.0 {
+        let out = 6.0 * lean
+        at(mut v, z, "tip", 0, 138.0, y0, 344.0, 236.0 * k) { mut v =>
+            v.canvas("c", ui.Size { w: 344.0 * z, h: 236.0 * k * z }) { mut c, _t =>
+                let low = 236.0 * k * z
+                let (l, r, out) = (6.5 * z, 337.5 * z, out * z)
+                c.tri_solid(ui.canvas.Pt.new(l - out, 0.0), ui.canvas.Pt.new(l, 0.0), ui.canvas.Pt.new(l, low), rgb(50, 50, 53), 0)
+                c.tri_solid(ui.canvas.Pt.new(r + out, 0.0), ui.canvas.Pt.new(r, 0.0), ui.canvas.Pt.new(r, low), rgb(50, 50, 53), 0)
+            }
+        }
+    }
+    plate(mut v, z, "door", 0, 144.0, y0, 332.0, 236.0 * k, ui.Style { radius: 2.0, gradient: shade(rgb(50, 50, 53), rgb(26, 26, 28)) })
+    if !art.door.is_none() { at(mut v, z, "doorg", 0, 144.0, y0, 332.0, 236.0 * k) { mut v => v.image("i", ui.Size { w: 332.0 * z, h: 236.0 * k * z }, art.door) } }
+    plate(mut v, z, "doore", 0, 145.0, y0, 330.0, 1.0, ui.Style { bg: .Some(ui.Color.srgb(255, 255, 255, 0.2 + 0.2 * lean)) })
+    let wy = y0 + 6.0 * k
+    plate(mut v, z, "pane", 0, 153.0, wy - 1.0, 314.0, 146.0 * k + 2.0, ui.Style { radius: 3.0, bg: .Some(rgb(4, 4, 5)) })
+    plate(mut v, z, "pane", 1, 154.0, wy, 312.0, 146.0 * k, ui.Style { radius: 3.0, gradient: shade(rgb(8, 8, 9), rgb(18, 18, 19)) })
+    if load is .Some(t) {
+        // the lit inside of the deck behind the cassette's window
+        plate(mut v, z, "back", 0, 154.0 + 62.0, wy + 50.0 * k, 188.0, 66.0 * k, ui.Style { gradient: shade(rgb(43, 44, 48), rgb(35, 36, 40)) })
+        at(mut v, z, "reels", 0, 154.0, wy, 312.0, 146.0) { mut v =>
+            v.canvas("c", ui.Size { w: 312.0 * z, h: 146.0 * z }) { mut c, _t =>
+                let y = (MM_Y + 26.0 * MM) * k * z
+                reel(mut c, (MM_X + 29.0 * MM) * z, y, MM * k * z, t.left, t.turn_l, t.blur)
+                reel(mut c, (MM_X + 71.4 * MM) * z, y, MM * k * z, t.right, t.turn_r, t.blur)
+            }
+        }
+        let pic = match t.tape { .Normal => art.shell[0], .CrO2 => art.shell[1], .Metal => art.shell[2] }
+        at(mut v, z, "shell", 0, 154.0, wy, 312.0, 146.0 * k) { mut v => if !pic.is_none() { v.image("i", ui.Size { w: 312.0 * z, h: 146.0 * k * z }, pic) } }
+        // printing and handwriting on the label
+        let dark = tape_print(t.tape)
+        let put = 154.0 + MM_X
+        write(mut v, z, "lab", 0, put + 9.6 * MM, wy + (MM_Y + 5.6 * MM) * k, 24.0, 24.0 * k, if t.side_b { "B" } else { "A" }, 20.0, BLACK, dark)
+        write(mut v, z, "lab", 1, put + 9.3 * MM, wy + (MM_Y + 14.9 * MM) * k, 24.0, 6.0, "SIDE", 5.0, NARROW, dark)
+        write(mut v, z, "lab", 2, put + 22.0 * MM, wy + (MM_Y + 36.55 * MM) * k, 110.0, 8.0, t.tape.print(), 6.2, NARROW, ui.Color.srgb(255, 255, 255, 0.85))
+        write(mut v, z, "lab", 3, put + 61.5 * MM, wy + (MM_Y + 36.55 * MM) * k, 30.0 * MM, 8.0, "C60  ·  30 MIN", 6.2, NARROW, ui.Color.srgb(255, 255, 255, 0.85), .Right)
+        let long = t.title.len()
+        let size: f32 = if long > 34 { 10.5 } else if long > 28 { 12.5 } else { 15.4 }
+        write(mut v, z, "lab", 4, put + 19.0 * MM, wy + (MM_Y + 6.4 * MM) * k, 72.0 * MM, 20.0, t.title, size, HAND, tape_ink(t.tape))
+        for i in 0..3u64 {
+            write(mut v, z, "scale", i, put + (41.0 + i.to_f32() * 10.2) * MM - 10.0, wy + (MM_Y + 31.7 * MM) * k, 20.0, 5.0, ["0", "30", "60"][i], 4.1, NARROW, ui.Color.srgb(255, 255, 255, 0.4), .Center)
+        }
+    }
+    let ty = y0 + 181.0 * k
+    write(mut v, z, "dname", 0, 144.0, ty, 332.0, 16.0, "3-HEAD SYSTEM", 11.0, HEAD, C_GOLD, .Center)
+    write(mut v, z, "dname", 1, 144.0, ty + 17.0 * k, 332.0, 11.0, "DOLBY HX PRO", 8.0, LEANS, C_GOLD, .Center)
+}
+
+/// The disc tray. `out` is 0 when it is shut and 1 when it stands out towards the listener.
+pub fn tray<Msg>(mut v: ui.View<Msg>, z: f32, art: Parts, out: f32, disc: bool) {
+    plate(mut v, z, "tray", 0, 252.0, 141.0, 398.0, 122.0, ui.Style { radius: 3.0, bg: .Some(ui.Color.srgb(255, 255, 255, 0.08)) })
+    plate(mut v, z, "tray", 1, 252.0, 140.0, 398.0, 122.0, ui.Style { radius: 3.0, gradient: shade(rgb(3, 3, 3), rgb(12, 12, 13)) })
+    // coming out, the front grows a little and drops, with a deep shadow under it
+    let g = 1.0 + 0.03 * out
+    let (x, y) = (451.0 - 193.0 * g, 201.0 - 55.0 * g + 6.0 * out)
+    plate(mut v, z, "tray", 2, x, y, 386.0 * g, 110.0 * g, ui.Style { radius: 2.0, gradient: shade(rgb(35, 35, 37), rgb(20, 20, 21)), shadow_blur: 18.0 * out, shadow_dy: 10.0 * out, shadow_alpha: 0.8 * out })
+    plate(mut v, z, "tray", 3, x + 1.0, y, 386.0 * g - 2.0, 1.0, ui.Style { bg: .Some(ui.Color.srgb(255, 255, 255, 0.07 + 0.1 * out)) })
+    let (lw, lh) = (74.0 * g, 46.0 * g)
+    at(mut v, z, "cdlogo", 0, x + 156.0 * g, y + 8.0 * g, lw, lh) { mut v => if !art.logo.is_none() { v.image("i", ui.Size { w: lw * z, h: lh * z }, art.logo) } }
+    write(mut v, z, "tname", 0, x, y + 62.0 * g, 386.0 * g, 9.0, "STABLE PLATTER MECHANISM", 6.0 * g, MICRO, C_PRINT, .Center)
+    // the gold line fades out at both ends
+    let (gx, gy, gw) = (x + 30.0 * g, y + 96.0 * g, 326.0 * g)
+    let (gold, none) = (rgb(201, 164, 90), ui.Color.srgb(201, 164, 90, 0.0))
+    plate(mut v, z, "gold", 0, gx, gy, gw * 0.2, 2.0, ui.Style { gradient: .Some(ui.Gradient { from: none, to: gold, vertical: false }) })
+    plate(mut v, z, "gold", 1, gx + gw * 0.2, gy, gw * 0.6, 2.0, ui.Style { bg: .Some(gold) })
+    plate(mut v, z, "gold", 2, gx + gw * 0.8, gy, gw * 0.2, 2.0, ui.Style { gradient: .Some(ui.Gradient { from: gold, to: none, vertical: false }) })
+    if disc && out > 0.5 && !art.disc.is_none() {
+        at(mut v, z, "disc", 0, x + 113.0 * g, y - 2.0, 160.0 * g, 40.0 * g) { mut v => v.image("i", ui.Size { w: 160.0 * g * z, h: 40.0 * g * z }, art.disc) }
+    }
+}

@@ -1,0 +1,184 @@
+/// Quantising and Huffman-coding one granule of one channel.
+namespace mp3
+
+/// The largest value the escape tables can carry.
+priv const MAX_QUANT: u32 = 8206
+/// `part2_3_length` has 12 bits.
+pub const MAX_PART: u64 = 4095
+
+/// How one granule of one channel is laid out in the bit stream.
+@derive(Copy)
+pub struct Plan {
+    pub gain: u32 = 210
+    /// Pairs coded with the big-value tables.
+    pub pairs: u64 = 0
+    /// Quadruples of 0 and 1 after them.
+    pub quads: u64 = 0
+    pub tables: [u8; 3] = [0, 0, 0]
+    pub region0: u32 = 0
+    pub region1: u32 = 0
+    pub quad_table: u32 = 0
+    pub bits: u64 = 0
+}
+
+/// Lines per scale factor band for the sampling rates of MPEG-1.
+priv const BANDS_44: [u64; 23] = [0, 4, 8, 12, 16, 20, 24, 30, 36, 44, 52, 62, 74, 90, 110, 134, 162, 196, 238, 288, 342, 418, 576]
+priv const BANDS_48: [u64; 23] = [0, 4, 8, 12, 16, 20, 24, 30, 36, 42, 50, 60, 72, 88, 106, 128, 156, 190, 230, 276, 330, 384, 576]
+priv const BANDS_32: [u64; 23] = [0, 4, 8, 12, 16, 20, 24, 30, 36, 44, 54, 66, 82, 102, 126, 156, 194, 240, 296, 364, 448, 550, 576]
+
+pub fn band_start(rate: u32, i: u64) -> u64 {
+    match rate {
+        48000 => BANDS_48[i],
+        32000 => BANDS_32[i],
+        _ => BANDS_44[i],
+    }
+}
+
+/// `power[i]` is `|line| ^ 0.75`; false when a value would be too large to code.
+priv fn quantise(power: [f64], gain: u32, mut q: [u32]) -> bool {
+    let scale = (0.1875 * (210.0 - gain.to_f64())).exp2()
+    for i in 0..576 {
+        let v = power[i] * scale + 0.4054
+        if v >= (MAX_QUANT + 1).to_f64() { return false }
+        q[i] = v.to_u32()
+    }
+    true
+}
+
+/// Bits of the pairs in `q[from..to]` with `table`.
+priv fn pair_bits(q: [u32], from: u64, to: u64, table: u64) -> u64 {
+    if table == 0 { return 0 }
+    let row = CODE_ROW[table].to_u64() * 256
+    let extra = LINBITS[table].to_u64()
+    let sum: u64 = 0
+    let i = from
+    while i < to {
+        let x = q[i]
+        let y = q[i + 1]
+        let cx: u32 = if x > 15 { 15 } else { x }
+        let cy: u32 = if y > 15 { 15 } else { y }
+        sum += (CODES[row + cx.to_u64() * 16 + cy.to_u64()] >> 24).to_u64()
+        if x > 0 { sum += 1 }
+        if y > 0 { sum += 1 }
+        if extra > 0 {
+            if x > 14 { sum += extra }
+            if y > 14 { sum += extra }
+        }
+        i += 2
+    }
+    sum
+}
+
+/// The cheapest table for the pairs in `q[from..to]`, and its bits.
+priv fn best_table(q: [u32], from: u64, to: u64) -> (u8, u64) {
+    let top: u32 = 0
+    for i in from..to { if q[i] > top { top = q[i] } }
+    if top == 0 { return (0, 0) }
+    let best: u8 = 0
+    let least = std.u64.MAX
+    if top <= 15 {
+        for t in 1..16 {
+            if TABLE_MAX[t].to_u32() < top { continue }
+            let n = pair_bits(q, from, to, t)
+            if n < least {
+                least = n
+                best = t.to_u8()
+            }
+        }
+        return (best, least)
+    }
+    // the first table of each escape family whose extra bits are enough
+    let need = top - 15
+    for family in 0..2 {
+        for k in 0..8 {
+            let t = 16 + family * 8 + k
+            let one: u32 = 1
+            if (one << LINBITS[t].to_u32()) > need {
+                let n = pair_bits(q, from, to, t)
+                if n < least {
+                    least = n
+                    best = t.to_u8()
+                }
+                break
+            }
+        }
+    }
+    (best, least)
+}
+
+priv fn quad_at(q: [u32], i: u64) -> u64 { (q[i] * 8 + q[i + 1] * 4 + q[i + 2] * 2 + q[i + 3]).to_u64() }
+
+/// Quantises at `gain` and lays the result out; `None` when a value does not fit the tables.
+pub fn plan(power: [f64], gain: u32, rate: u32, mut q: [u32]) -> Option<Plan> {
+    if !quantise(power, gain, mut q) { return .None }
+    let end: u64 = 576
+    while end > 1 && q[end - 1] == 0 && q[end - 2] == 0 { end -= 2 }
+    let big = end
+    while big > 3 && q[big - 1] <= 1 && q[big - 2] <= 1 && q[big - 3] <= 1 && q[big - 4] <= 1 { big -= 4 }
+    let p = Plan { gain, pairs: big / 2, quads: (end - big) / 4 }
+    // `end - big` is a multiple of four by construction
+    let ones: u64 = 0
+    let quad0: u64 = 0
+    for k in 0..p.quads {
+        let v = quad_at(q, big + 4 * k)
+        quad0 += (QUADS[v] >> 8).to_u64()
+        for j in 0..4 { ones += q[big + 4 * k + j].to_u64() }
+    }
+    let quad1 = p.quads * 4
+    p.quad_table = if quad1 < quad0 { 1 } else { 0 }
+    p.bits = ones + std.num.min(quad0, quad1)
+    if big > 0 {
+        // three regions of roughly equal width, cut at scale factor bands
+        let a: u64 = 0
+        while a < 15 && band_start(rate, a + 1) < big / 3 { a += 1 }
+        let b: u64 = 0
+        while b < 7 && band_start(rate, a + b + 2) < big * 2 / 3 { b += 1 }
+        p.region0 = a.to_u32()
+        p.region1 = b.to_u32()
+        let cut0 = std.num.min(band_start(rate, a + 1), big)
+        let cut1 = std.num.min(band_start(rate, a + b + 2), big)
+        let (t0, n0) = best_table(q, 0, cut0)
+        let (t1, n1) = best_table(q, cut0, cut1)
+        let (t2, n2) = best_table(q, cut1, big)
+        p.tables = [t0, t1, t2]
+        p.bits += n0 + n1 + n2
+    }
+    .Some(p)
+}
+
+priv fn put_escape(mut w: BitWriter, v: u32, extra: u32, negative: bool) {
+    if extra > 0 && v > 14 { w.put(v - 15, extra) }
+    if v > 0 { w.put(if negative { 1 } else { 0 }, 1) }
+}
+
+/// Writes the Huffman data of a planned granule; `lines` supplies the signs.
+pub fn write(mut w: BitWriter, p: Plan, rate: u32, q: [u32], lines: [f64]) {
+    let big = p.pairs * 2
+    let cut0 = std.num.min(band_start(rate, p.region0.to_u64() + 1), big)
+    let cut1 = std.num.min(band_start(rate, p.region0.to_u64() + p.region1.to_u64() + 2), big)
+    let i: u64 = 0
+    while i < big {
+        let part: u64 = if i < cut0 { 0 } else if i < cut1 { 1 } else { 2 }
+        let t = p.tables[part].to_u64()
+        if t > 0 {
+            let x = q[i]
+            let y = q[i + 1]
+            let cx: u32 = if x > 15 { 15 } else { x }
+            let cy: u32 = if y > 15 { 15 } else { y }
+            let code = CODES[CODE_ROW[t].to_u64() * 256 + cx.to_u64() * 16 + cy.to_u64()]
+            w.put(code & 0xff_ffff, code >> 24)
+            let extra = LINBITS[t].to_u32()
+            put_escape(mut w, x, extra, lines[i] < 0.0)
+            put_escape(mut w, y, extra, lines[i + 1] < 0.0)
+        }
+        i += 2
+    }
+    for k in 0..p.quads {
+        let at = big + 4 * k
+        let code = QUADS[p.quad_table.to_u64() * 16 + quad_at(q, at)].to_u32()
+        w.put(code & 0xff, code >> 8)
+        for j in 0..4 {
+            if q[at + j] > 0 { w.put(if lines[at + j] < 0.0 { 1 } else { 0 }, 1) }
+        }
+    }
+}

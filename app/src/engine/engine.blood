@@ -1,0 +1,377 @@
+/// The signal path of the whole stack: units into the amplifier's inputs, the record selector into the
+/// deck, the equalizer in the amplifier's loop, tone, volume, speakers. The units set the gains; the
+/// sound thread calls [[Engine.render]].
+namespace engine
+
+/// The amplifier's inputs in the order of its selector.
+@derive(Copy, Eq, Show)
+pub enum Input { Tape, Cd, Phono, Spotify, Practice, Tuner, Aux }
+pub const INPUTS: [Input; 7] = [.Tape, .Cd, .Phono, .Spotify, .Practice, .Tuner, .Aux]
+pub fn Input.ix(i: Input) -> u64 { match i { .Tape => 0, .Cd => 1, .Phono => 2, .Spotify => 3, .Practice => 4, .Tuner => 5, .Aux => 6 } }
+
+/// Peak level of the last few blocks, left and right.
+pub struct Meter { priv v: [f32; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], priv at: u64 = 0 }
+priv fn Meter.take(mut m: Meter, b: [f32]) {
+    for c in 0..2u64 {
+        let p: f32 = 0.0
+        for i in 0..b.len / 2 { p = std.num.max(p, std.f32.abs(b[i * 2 + c])) }
+        m.v[m.at * 2 + c] = p
+    }
+    m.at = (m.at + 1) % 4
+}
+/// Peak in dBFS of channel 0 or 1.
+pub fn Meter.db(m: Meter, ch: u64) -> f32 {
+    let p: f32 = 0.0
+    for i in 0..4u64 { p = std.num.max(p, m.v[i * 2 + ch]) }
+    20.0 * std.f32.log10(p + 0.000001)
+}
+
+pub struct CdDeck { play: Player = Player {}, fade: Gain = Gain { cur: 1.0, to: 1.0 }, out: Gain = Gain {}, phones: Gain = Gain {}, fade_step: f32 = 0.0 }
+
+pub struct Turntable { play: Player = Player {}, crackle: Gain = Gain {}, knocks: Vec<Knock> = [], priv lp: Filter = Filter {}, priv at: u64 = 0 }
+
+/// The tuner's receiver: the station's program arrives in `queue` as stereo at 48 kHz.
+pub struct Receiver {
+    queue: std.VecDeque<f32> = std.VecDeque.new(),
+    /// Plays once this much has arrived (a cushion against a stumbling network).
+    flowing: bool = false,
+    signal: Gain = Gain {}, stereo: Gain = Gain {}, mono: Gain = Gain {}, clean: Gain = Gain { cur: 1.0, to: 1.0 }, over: Gain = Gain {},
+    hiss: Gain = Gain {}, mute: Gain = Gain {}, treble: Filter = Filter {}, hiss_hp: Filter = Filter {},
+}
+
+/// The practice player: own files, pitch and tempo apart from each other.
+pub struct Practice { play: Player = Player {}, ratio: f64 = 1.0, priv shift: Shifter = Shifter {}, wet: Gain = Gain {}, dry: Gain = Gain { cur: 1.0, to: 1.0 },
+    /// Spotify's sound when the unit plays it; while `tap` is on, it is kept in `taken`.
+    guest: Gain = Gain { cur: 1.0, to: 1.0 }, tap: bool = false, taken: Vec<f32> = [] }
+
+pub struct TapeDeck {
+    play: Player = Player {},
+    level: Gain = Gain {}, mute: Gain = Gain { cur: 1.0, to: 1.0 }, left: f32 = 1.0, right: f32 = 1.0,
+    mpx: Filter = Filter {}, bias: Filter = Filter {}, dolby: Filter = Filter {},
+    source: Gain = Gain {}, tape: Gain = Gain {}, playback: Gain = Gain {}, hiss: Gain = Gain {}, out: Gain = Gain {}, phones: Gain = Gain {},
+    /// Spotify's sound, when the cassette in the deck plays it.
+    guest: Vec<f32> = [],
+    /// While on, everything at the record head is kept in `taken`.
+    tap: bool = false, taken: Vec<f32> = [], tapped: u64 = 0,
+    rec_meter: Meter = Meter {}, out_meter: Meter = Meter {},
+    /// Winding: how loud, and the speed of the faster reel in turns per second.
+    wind: Gain = Gain {}, revs: f32 = 0.0,
+    priv head: Vec<f32> = [], priv head_at: u64 = 0, priv hiss_hp: Filter = Filter {},
+    priv wind_bp: Filter = Filter {}, priv whir_lp: Filter = Filter {}, priv phase: f32 = 0.0, priv flutter: f32 = 0.0, priv whir_hz: f32 = 300.0,
+}
+
+/// One channel strip pair of the graphic equalizer with its analyzer's memory of the last sound.
+pub struct Equalizer {
+    band: Vec<Filter> = [], sub: Filter = Filter {}, level: [f32; 2] = [1.0, 1.0], out: f32 = 1.0,
+    wet: Gain = Gain {}, dry: Gain = Gain { cur: 1.0, to: 1.0 }, input: Gain = Gain { cur: 1.0, to: 1.0 }, monitor: Gain = Gain {},
+    /// The last 4096 frames behind the equalizer, for the spectrum.
+    spy: Vec<f32> = [], spy_at: u64 = 0,
+}
+pub const BANDS: [f32; 10] = [32.0, 63.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0]
+
+pub struct Amplifier {
+    sel: Vec<Gain> = [], rec: Vec<Gain> = [],
+    phono: Gain = Gain { cur: 1.0, to: 1.0 }, subsonic: Filter = Filter {},
+    even: Gain = Gain { cur: 1.0, to: 1.0 }, around: Gain = Gain { cur: 1.0, to: 1.0 }, send: Gain = Gain {},
+    bass: Filter = Filter {}, treble: Filter = Filter {}, loud_low: Filter = Filter {}, loud_high: Filter = Filter {},
+    tone: Gain = Gain { cur: 1.0, to: 1.0 }, direct: Gain = Gain {}, left: Gain = Gain { cur: 1.0, to: 1.0 }, right: Gain = Gain { cur: 1.0, to: 1.0 },
+    volume: Gain = Gain {}, speakers: Gain = Gain {},
+    /// Power above 100 Hz and peak in front of the volume, for the level matching.
+    power: f32 = 0.0, peak: f32 = 0.0, heard: u64 = 0, priv hp: Filter = Filter {},
+}
+
+pub struct Engine {
+    clips: Vec<Clip> = [], priv next: u64 = 1,
+    noise: Noise = Noise {}, priv surface: Vec<f32> = [],
+    cd: CdDeck = CdDeck {}, tt: Turntable = Turntable {}, tuner: Receiver = Receiver {}, lt: Practice = Practice {}, deck: TapeDeck = TapeDeck {},
+    eq: Equalizer = Equalizer {}, amp: Amplifier = Amplifier {},
+    /// Clicks of switches and of the deck's mechanism: heard from the units themselves, past the amplifier.
+    knocks: Vec<Knock> = [],
+    /// Blocks rendered so far.
+    blocks: u64 = 0,
+    /// Level of what goes to the loudspeakers.
+    meter: Meter = Meter {},
+    /// The sound of the Mac's other apps, where it enters, and its pitch there; and the sound card's input. `aux_shown`:
+    /// only the analyzer gets that one.
+    mac: Intake = Intake {}, into: Into = Into.Line, bend: f64 = 1.0, priv bender: Shifter = Shifter {},
+    aux: Intake = Intake {}, aux_shown: bool = false,
+    /// Headphones have an output of their own: their sound is in `phones` instead of with the loudspeakers'.
+    apart: bool = false, phones: Vec<f32> = [],
+    priv b_mac: Vec<f32> = [],
+    // one buffer per input, then the scratch, record, selector, loop and line buses
+    priv b_tape: Vec<f32> = [],
+    priv b_cd: Vec<f32> = [],
+    priv b_phono: Vec<f32> = [],
+    priv b_rustle: Vec<f32> = [],
+    priv b_spot: Vec<f32> = [],
+    priv b_prac: Vec<f32> = [],
+    priv b_tuner: Vec<f32> = [],
+    priv b_aux: Vec<f32> = [],
+    priv tmp: Vec<f32> = [],
+    priv b_rec: Vec<f32> = [],
+    priv b_pre: Vec<f32> = [],
+    priv b_loop: Vec<f32> = [],
+    priv b_line: Vec<f32> = [],
+}
+
+
+pub fn Engine.new() -> Engine {
+    let e = Engine {}
+    e.surface = crackle(mut e.noise)
+    e.b_tape = zeros(BLOCK * 2)
+    e.b_cd = zeros(BLOCK * 2)
+    e.b_phono = zeros(BLOCK * 2)
+    e.b_rustle = zeros(BLOCK * 2)
+    e.b_spot = zeros(BLOCK * 2)
+    e.b_prac = zeros(BLOCK * 2)
+    e.b_tuner = zeros(BLOCK * 2)
+    e.b_aux = zeros(BLOCK * 2)
+    e.b_mac = zeros(BLOCK * 2)
+    e.phones = zeros(BLOCK * 2)
+    e.tmp = zeros(BLOCK * 2)
+    e.b_rec = zeros(BLOCK * 2)
+    e.b_pre = zeros(BLOCK * 2)
+    e.b_loop = zeros(BLOCK * 2)
+    e.b_line = zeros(BLOCK * 2)
+    for _ in 0..7u64 { e.amp.sel.push(Gain {}); e.amp.rec.push(Gain {}) }
+    for b in 0..20u64 { let f = Filter {}; f.tune(.Peak, BANDS[b % 10], 1.4, 0.0); e.eq.band.push(move f) }
+    e.eq.spy = zeros(8192)
+    e.eq.sub.tune(.High, 5.0, 0.7)
+    e.deck.head = zeros(4080 * 2)
+    e.deck.guest = zeros(BLOCK * 2)
+    e.deck.hiss_hp.tune(.High, 2500.0, 1.0)
+    e.deck.whir_lp.tune(.Low, 900.0, 1.0)
+    e.deck.wind_bp.tune(.Band, 1500.0, 0.7)
+    e.tt.lp.tune(.Low, 9000.0, 1.0)
+    e.amp.hp.tune(.High, 100.0, 1.0)
+    e.amp.subsonic.tune(.High, 5.0, 0.7)
+    e
+}
+
+/// Keeps decoded sound and returns the number that pieces refer to it by.
+pub fn Engine.add(mut e: Engine, move pcm: Vec<i16>) -> u64 {
+    let id = e.next
+    e.next += 1
+    e.clips.push(Clip { id, pcm: move pcm })
+    id
+}
+/// Drops the clips that are in none of the lists the units still hold.
+pub fn Engine.keep_only(mut e: Engine, used: Set<u64>) {
+    let i: u64 = 0
+    while i < e.clips.len() { if used.contains(e.clips[i].id) { i += 1 } else { drop_at(mut e.clips, i) } }
+}
+pub fn Engine.click(mut e: Engine, vol: f32) { e.knocks.push(Knock.click(0.0, 2500.0, vol, 0.03)) }
+
+/// Renders one block of [[BLOCK]] frames into `out`.
+pub fn Engine.render(mut e: Engine, mut out: [f32]) {
+    clear(mut e.b_tape)
+    clear(mut e.b_cd)
+    clear(mut e.b_phono)
+    clear(mut e.b_rustle)
+    clear(mut e.b_spot)
+    clear(mut e.b_prac)
+    clear(mut e.b_tuner)
+    clear(mut e.b_aux)
+    clear(mut e.b_mac)
+    clear(mut e.phones)
+    clear(mut e.tmp)
+    clear(mut e.b_rec)
+    e.mac.pull(mut e.b_mac)
+    if e.into == .Phono && std.f64.abs(e.bend - 1.0) > 0.03 { e.bender.run(mut e.b_mac, e.bend) }
+    e.aux.pull(mut e.b_aux)
+    clear(mut e.b_pre)
+    clear(mut e.b_loop)
+    clear(mut e.b_line)
+    // CD
+    e.cd.play.run(e.clips, mut e.b_cd)
+    if e.into == .Cd { add(mut e.b_cd, e.b_mac) }
+    if e.cd.fade_step != 0.0 { e.cd.fade.set(std.num.clamp(e.cd.fade.cur + e.cd.fade_step, 0.001, 1.0)); if e.cd.fade.cur >= 1.0 || e.cd.fade.cur <= 0.001 { e.cd.fade_step = 0.0 } }
+    scale(mut e.b_cd, mut e.cd.fade)
+    scale(mut e.b_cd, mut e.cd.out)
+    // turntable, with its cartridge's preamplifier
+    e.tt.play.run(e.clips, mut e.b_phono)
+    e.tt.rustle(e.surface, mut e.b_rustle, mut e.tmp)
+    clear(mut e.tmp)
+    for i in 0..e.b_rustle.len() { e.b_rustle[i] *= e.amp.phono.cur }
+    ring(mut e.tt.knocks, mut e.b_phono, mut e.noise)
+    scale(mut e.b_phono, mut e.amp.phono)
+    add(mut e.b_phono, e.b_rustle)
+    e.amp.subsonic.run(mut e.b_phono)
+    overload(mut e.b_phono, 1.6)
+    // the Mac's sound comes at line level: the cartridge's input does not bend it
+    if e.into == .Phono { add(mut e.b_phono, e.b_mac) }
+    // tuner
+    e.tuner.run(mut e.noise, mut e.b_tuner, mut e.tmp)
+    clear(mut e.tmp)
+    if e.into == .Network { add(mut e.b_spot, e.b_mac) }
+    // practice player
+    e.lt.play.run(e.clips, mut e.b_prac)
+    if e.into == .Practice {
+        if e.lt.tap { for i in 0..e.b_mac.len() { e.lt.taken.push(e.b_mac[i]) } }
+        mix(mut e.b_prac, e.b_mac, mut e.lt.guest)
+    }
+    if std.f64.abs(e.lt.ratio - 1.0) > 0.0001 || e.lt.wet.cur > 0.0 {
+        copy(mut e.tmp, e.b_prac)
+        e.lt.shift.run(mut e.tmp, e.lt.ratio)
+        scale(mut e.b_prac, mut e.lt.dry)
+        mix(mut e.b_prac, e.tmp, mut e.lt.wet)
+        clear(mut e.tmp)
+    } else { e.lt.dry.set(1.0) }
+    // record selector into the deck
+    mix(mut e.b_rec, e.b_cd, mut e.amp.rec[1])
+    mix(mut e.b_rec, e.b_phono, mut e.amp.rec[2])
+    mix(mut e.b_rec, e.b_spot, mut e.amp.rec[3])
+    mix(mut e.b_rec, e.b_prac, mut e.amp.rec[4])
+    mix(mut e.b_rec, e.b_tuner, mut e.amp.rec[5])
+    mix(mut e.b_rec, e.b_aux, mut e.amp.rec[6])
+    if e.into == .Deck { copy(mut e.deck.guest, e.b_mac) } else { clear(mut e.deck.guest) }
+    e.deck.run(e.clips, mut e.noise, mut e.b_rec, mut e.b_tape, mut e.tmp, mut out, mut e.phones)
+    clear(mut e.tmp)
+    // input selector and level matching
+    mix(mut e.b_pre, e.b_tape, mut e.amp.sel[0])
+    mix(mut e.b_pre, e.b_cd, mut e.amp.sel[1])
+    mix(mut e.b_pre, e.b_phono, mut e.amp.sel[2])
+    mix(mut e.b_pre, e.b_spot, mut e.amp.sel[3])
+    mix(mut e.b_pre, e.b_prac, mut e.amp.sel[4])
+    mix(mut e.b_pre, e.b_tuner, mut e.amp.sel[5])
+    if e.aux_shown { let _ = e.amp.sel[6].block() } else { mix(mut e.b_pre, e.b_aux, mut e.amp.sel[6]) }
+    // the matching hears the music without the record's noise
+    copy(mut e.tmp, e.b_pre)
+    if e.amp.sel[2].to > 0.0 { for i in 0..e.tmp.len() { e.tmp[i] -= e.b_rustle[i] } }
+    e.amp.listen(mut e.tmp)
+    clear(mut e.tmp)
+    scale(mut e.b_pre, mut e.amp.even)
+    if e.into == .Line { add(mut e.b_pre, e.b_mac) }
+    // the loop with the equalizer, which can also listen to the deck
+    mix(mut e.tmp, e.b_pre, mut e.eq.input)
+    mix(mut e.tmp, e.b_tape, mut e.eq.monitor)
+    e.eq.run(mut e.tmp, mut e.b_loop)
+    if e.aux_shown && e.amp.sel[6].to > 0.0 { e.eq.spy_at = (e.eq.spy_at + e.eq.spy.len() - BLOCK * 2) % e.eq.spy.len(); e.eq.look(e.b_aux) }
+    mix(mut e.b_line, e.b_pre, mut e.amp.around)
+    mix(mut e.b_line, e.b_loop, mut e.amp.send)
+    // tone, or straight through
+    e.amp.bass.run(mut e.b_line); e.amp.treble.run(mut e.b_line); e.amp.loud_low.run(mut e.b_line); e.amp.loud_high.run(mut e.b_line)
+    scale(mut e.b_line, mut e.amp.tone)
+    mix(mut e.b_line, e.b_pre, mut e.amp.direct)
+    let (l, dl) = e.amp.left.block()
+    let (r, dr) = e.amp.right.block()
+    for f in 0..BLOCK { e.b_line[f * 2] *= l; e.b_line[f * 2 + 1] *= r; l += dl; r += dr }
+    scale(mut e.b_line, mut e.amp.volume)
+    mix(mut out, e.b_line, mut e.amp.speakers)
+    // headphones and the noises of the units themselves
+    mix(mut e.phones, e.b_cd, mut e.cd.phones)
+    if !e.apart { add(mut out, e.phones) }
+    ring(mut e.knocks, mut out, mut e.noise)
+    e.meter.take(out)
+    for f in 0..out.len { out[f] = std.num.clamp(out[f], -1.0, 1.0) }
+    e.blocks += 1
+}
+
+priv fn Turntable.rustle(mut t: Turntable, surface: Vec<f32>, mut out: [f32], mut tmp: [f32]) {
+    if t.crackle.to == 0.0 && t.crackle.cur == 0.0 { return }
+    for i in 0..tmp.len { tmp[i] = surface[t.at]; t.at = (t.at + 1) % surface.len() }
+    t.lp.run(mut tmp)
+    mix(mut out, tmp, mut t.crackle)
+}
+
+priv fn Receiver.run(mut t: Receiver, mut n: Noise, mut out: [f32], mut tmp: [f32]) {
+    if !t.flowing && t.queue.len() > RATE { t.flowing = true }
+    if t.flowing {
+        for i in 0..tmp.len { tmp[i] = t.queue.pop_front() ?? 0.0 }
+        if t.queue.len() == 0 { t.flowing = false }
+        scale(mut tmp, mut t.signal)
+        t.treble.run(mut tmp)
+        let (s, ds) = t.stereo.block()
+        let (m, dm) = t.mono.block()
+        for f in 0..tmp.len / 2 {
+            let (l, r) = (tmp[f * 2], tmp[f * 2 + 1])
+            let c = (l + r) * 0.5 * m
+            tmp[f * 2] = l * s + c; tmp[f * 2 + 1] = r * s + c
+            s += ds; m += dm
+        }
+        mix(mut out, tmp, mut t.clean)
+        if t.over.to > 0.0 || t.over.cur > 0.0 { overload(mut tmp, 3.0); mix(mut out, tmp, mut t.over) }
+    }
+    if t.hiss.to > 0.0 || t.hiss.cur > 0.0 {
+        n.fill(mut tmp)
+        t.hiss_hp.run(mut tmp)
+        mix(mut out, tmp, mut t.hiss)
+    }
+    scale(mut out, mut t.mute)
+}
+
+priv fn TapeDeck.run(mut d: TapeDeck, clips: Vec<Clip>, mut n: Noise, mut head: [f32], mut out: [f32], mut tmp: [f32], mut room: [f32], mut ears: [f32]) {
+    // to the record head: level, balance, filter, bias, tape saturation
+    scale(mut head, mut d.mute)
+    scale(mut head, mut d.level)
+    for f in 0..head.len / 2 { head[f * 2] *= d.left; head[f * 2 + 1] *= d.right }
+    d.mpx.run(mut head)
+    d.bias.run(mut head)
+    soften(mut head, 1.2)
+    d.rec_meter.take(head)
+    if d.tap { for i in 0..head.len { d.taken.push(head[i]) }; d.tapped += head.len / 2 }
+    mix(mut out, head, mut d.source)
+    // the playback head sits 85 ms behind the record head
+    for i in 0..head.len { tmp[i] = d.head[d.head_at]; d.head[d.head_at] = head[i]; d.head_at = (d.head_at + 1) % d.head.len() }
+    mix(mut out, tmp, mut d.tape)
+    copy(mut tmp, d.guest)
+    if d.play.playing {
+        d.play.run(clips, mut tmp)
+        d.dolby.run(mut tmp)
+    }
+    mix(mut out, tmp, mut d.playback)
+    if d.hiss.to > 0.0 || d.hiss.cur > 0.0 {
+        n.fill(mut tmp)
+        d.hiss_hp.run(mut tmp)
+        mix(mut out, tmp, mut d.hiss)
+    }
+    d.out_meter.take(out)
+    mix(mut ears, out, mut d.phones)
+    scale(mut out, mut d.out)
+    // winding: tape hissing over the guides and the whirr of the reels
+    if d.wind.to > 0.0 || d.wind.cur > 0.0 {
+        let hz = 80.0 + 220.0 * std.f32.log2(1.0 + d.revs / 8.0)
+        d.whir_hz += (hz - d.whir_hz) * 0.05
+        d.wind_bp.tune(.Band, 900.0 + d.whir_hz * 3.0, 0.7)
+        for f in 0..tmp.len / 2 {
+            d.phase = std.f32.fract(d.phase + d.whir_hz / R32)
+            d.flutter = std.f32.fract(d.flutter + std.num.min(40.0, d.revs) / R32)
+            let x = (d.phase * 2.0 - 1.0) * (0.22 + 0.08 * std.f32.sin(d.flutter * 6.2831853))
+            tmp[f * 2] = x; tmp[f * 2 + 1] = x
+        }
+        d.whir_lp.run(mut tmp)
+        let air: [f32; 512] = [0.0; 512]
+        n.fill(mut air)
+        d.wind_bp.run(mut air)
+        for i in 0..tmp.len { tmp[i] += air[i] * 0.55 }
+        mix(mut room, tmp, mut d.wind)
+    }
+}
+
+priv fn Equalizer.run(mut q: Equalizer, mut io: [f32], mut out: [f32]) {
+    mix(mut out, io, mut q.dry)
+    if q.wet.to > 0.0 || q.wet.cur > 0.0 {
+        q.sub.run(mut io)
+        // the left bank shapes the left channel, the right bank the right one
+        for b in 0..10u64 { q.band[b].channel(mut io, 0); q.band[b + 10].channel(mut io, 1) }
+        for f in 0..io.len / 2 { io[f * 2] *= q.level[0] * q.out; io[f * 2 + 1] *= q.level[1] * q.out }
+        mix(mut out, io, mut q.wet)
+    }
+    q.look(out)
+}
+/// Keeps a block for the spectrum.
+priv fn Equalizer.look(mut q: Equalizer, out: [f32]) {
+    for i in 0..out.len { q.spy[q.spy_at] = out[i]; q.spy_at = (q.spy_at + 1) % q.spy.len() }
+}
+
+priv fn Amplifier.listen(mut a: Amplifier, mut b: [f32]) {
+    let pk: f32 = 0.0
+    a.hp.run(mut b)
+    let sum: f32 = 0.0
+    for i in 0..b.len { sum += b[i] * b[i]; pk = std.num.max(pk, std.f32.abs(b[i])) }
+    a.power += sum / 2.0
+    a.peak = std.num.max(a.peak, pk)
+    a.heard += b.len / 2
+}
+/// Adds one block to another.
+priv fn add(mut to: [f32], x: [f32]) { for i in 0..to.len { to[i] += x[i] } }

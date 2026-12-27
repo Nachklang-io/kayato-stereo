@@ -1,0 +1,42 @@
+/// The stack in a window without a screen: a pointer presses its parts.
+namespace rack
+
+priv fn show(s: Rack, mut v: ui.View<Msg>) { draw(s, mut v) }
+priv fn react(mut s: Rack, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> { update(mut s, move m); c }
+
+/// Presses the middle of the area named `id` below any parent, found by its place on the unit's front.
+priv fn press_part(mut w: ui.Scene<Msg>, mut sh: ui.FakeShell, mut s: Rack, u: front.Unit, id: str) {
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, show)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, show)
+    let top = BAR
+    for k in front.UNITS { if k == u { break }; if !s.hidden[k.ix()] { top += if k == .Tt { s.tt.m.frame().h } else { k.height() + front.FEET } } }
+    for q in s.fronts.sheet[u.ix()].parts {
+        if q.id != id { continue }
+        let (x, y) = (80.0 + q.x + q.w * 0.5, top + q.y + q.h * 0.5)
+        w.input_with(mut s, .Move { x, y }, show, react)
+        w.input_with(mut s, .Down { x, y }, show, react)
+        w.input_with(mut s, .Up { x, y }, show, react)
+        return
+    }
+    assert false
+}
+
+test "a click reaches the keys of every unit" {
+    let s = Rack.new()
+    let high = BAR + 8.0 + s.units_high(s.tt.m.frame().h)
+    let w = ui.Scene.open<Msg>(4096, 1300.0, high)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    press_part(mut w, mut sh, mut s, .Amp, "ampPower")
+    assert s.amp.power
+    press_part(mut w, mut sh, mut s, .Cd, "cdPower")
+    assert s.cd.power
+    press_part(mut w, mut sh, mut s, .Eq, "eqPower")
+    assert s.eq.power
+    press_part(mut w, mut sh, mut s, .Eq, "eqL3u")
+    assert s.eq.value[3] > 0.05
+    press_part(mut w, mut sh, mut s, .Deck, "dkPower")
+    assert s.deck.power
+    press_part(mut w, mut sh, mut s, .Deck, "dkEject")
+    assert s.deck.door
+}

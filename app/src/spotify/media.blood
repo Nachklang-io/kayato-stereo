@@ -1,0 +1,157 @@
+/// Spotify for the stack: albums as CDs and records, playlists as cassettes. Spotify's own app plays the
+/// sound; this part finds the music and makes that app follow the unit the amplifier listens to.
+namespace spotify
+
+/// A song, with its address at Spotify.
+@derive(std.Json, Eq)
+pub struct Song { title: str = "", uri: str = "", secs: f64 = 0.0 }
+/// An album, a playlist, or a single song.
+/// `kind` and `id` are those of the [[Entry]] it came from.
+pub struct Media { name: str, artist: str = "", cover: str = "", songs: Vec<Song> = [], kind: str = "", id: str = "" }
+@derive(Copy, Eq, Show)
+pub enum Kind { Album, Playlist, Track, Artist,
+    /// All songs with a heart, and those played lately: lists that need no number.
+    Liked, Recent }
+pub fn Kind.word(k: Kind) -> str { match k { .Album => "album", .Playlist => "playlist", .Track => "track", .Artist => "artist", .Liked => "liked", .Recent => "recent" } }
+pub fn Kind.of(s: str) -> Option<Kind> { match s { "album" => .Some(.Album), "playlist" => .Some(.Playlist), "track" => .Some(.Track), "artist" => .Some(.Artist), "liked" => .Some(.Liked), "recent" => .Some(.Recent), _ => .None } }
+/// A line of a list to choose from. A song brings its media along.
+pub struct Entry { kind: Kind, id: str, name: str, sub: str = "", song: Option<Media> = .None }
+/// What Spotify knows about a song. `liked` is none until it is known.
+pub struct Facts { uri: str, name: str = "", artists: Vec<(str, str)> = [], album: str = "", album_id: str = "", date: str = "", cover: str = "", form: str = "", no: u64 = 0, of: u64 = 0, disc: u64 = 0, explicit: bool = false, liked: Option<bool> = .None }
+pub fn Facts.who(f: Facts) -> str { let out = ""; for a in f.artists { if !out.is_empty() { out.push(", ") }; out.push(a.1) }; out }
+/// A device that Spotify can play on.
+pub struct Speaker { id: str, name: str, kind: str, active: bool }
+
+/// Names of the artists in a row.
+priv fn artists(x: std.json.Cursor) -> str fails { std.json.Bad } {
+    let out = ""
+    let list = x.opt_field("artists")? ?? return out
+    while list.next_elem()? is .Some(a) {
+        if !out.is_empty() { out.push(", ") }
+        out.push(a.str_or("name", "")?)
+    }
+    out
+}
+/// Address of a picture that is not larger than 320 pixels, else of the first one.
+priv fn image_of(x: std.json.Cursor) -> str fails { std.json.Bad } {
+    let first = ""
+    let list = x.opt_field("images")? ?? return first
+    while list.next_elem()? is .Some(i) {
+        let url = i.str_or("url", "")?
+        if (i.opt_u64("width")? ?? 9999) <= 700 { return url }
+        if first.is_empty() { first = url }
+    }
+    first
+}
+/// A track object as a song; none when it cannot be played here.
+priv fn song_of(x: std.json.Cursor) -> Option<Song> fails { std.json.Bad } {
+    let uri = x.opt_str("uri")? ?? ""
+    if uri.is_empty() || !x.bool_or("is_playable", true)? || x.bool_or("is_local", false)? || x.str_or("type", "track")? == "episode" { return .None }
+    let who = artists(x)?
+    let name = x.str_or("name", "")?
+    .Some(Song { title: if who.is_empty() { name } else { "${name} – ${who}" }, uri, secs: x.f64_or("duration_ms", 0.0)? / 1000.0 })
+}
+priv fn song_entry(x: std.json.Cursor) -> Option<Entry> fails { std.json.Bad } {
+    let song = song_of(x)? ?? return .None
+    let who = artists(x)?
+    let cover = if x.opt_field("album")? is .Some(a) { image_of(a)? } else { "" }
+    let name = x.str_or("name", "")?
+    .Some(Entry { kind: .Track, id: x.str_or("id", "")?, name: name.clone(), sub: "${who} · ${clock(song.secs)}", song: .Some(Media { name, artist: who, cover, songs: [song] }) })
+}
+priv fn clock(secs: f64) -> str { let s = secs.to_u64(); "${s / 60}:${if s % 60 < 10 { "0" } else { "" }}${s % 60}" }
+
+priv fn is_there(c: std.json.Cursor) -> bool { match try c.kind() { .Ok(k) => k == .Object, .Err(_) => false } }
+
+/// Reads a page of a library list or of a search result. Returns the address of the next page, or "".
+pub fn read_entries(text: [u8], kind: Kind, mut out: Vec<Entry>) -> str fails { std.json.Bad } {
+    let page = std.json.Cursor.new(text)
+    // a search wraps its page: { "albums": { "items": [...] } }
+    if page.opt_field("${kind.word()}s")? is .Some(inner) { page = inner }
+    let items = page.opt_field("items")? ?? return ""
+    while items.next_elem()? is .Some(i) {
+        if !is_there(i) { continue }
+        // a library wraps its items: { "album": {...} }
+        let x = i
+        if i.opt_field(kind.word())? is .Some(inner) { if is_there(inner) { x = inner } }
+        match kind {
+            .Track | .Liked | .Recent => { if song_entry(x)? is .Some(e) { out.push(e) } },
+            .Artist => out.push(Entry { kind, id: x.str_or("id", "")?, name: x.str_or("name", "")? }),
+            .Album => {
+                let year = x.str_or("release_date", "")?
+                out.push(Entry { kind, id: x.str_or("id", "")?, name: x.str_or("name", "")?, sub: "${artists(x)?}${if year.len() >= 4 { " · ${year[0..4]}" } else { "" }}" })
+            },
+            .Playlist => {
+                let by = if x.opt_field("owner")? is .Some(o) { o.opt_str("display_name")? ?? "" } else { "" }
+                out.push(Entry { kind, id: x.str_or("id", "")?, name: x.str_or("name", "")?, sub: if by.is_empty() { "" } else { "by ${by}" } })
+            },
+        }
+    }
+    next_of(page)?
+}
+/// The next page's address without its server.
+priv fn next_of(page: std.json.Cursor) -> str fails { std.json.Bad } {
+    let next = page.opt_str("next")? ?? ""
+    let host = "https://api.spotify.com/v1"
+    if next.starts_with(host) { "${next[host.len()..next.len()]}" } else { "" }
+}
+/// Reads the songs of an album or a playlist, or of one of their pages, into `out`. Returns the next page.
+pub fn read_songs(text: [u8], mut out: Media) -> str fails { std.json.Bad } {
+    let page = std.json.Cursor.new(text)
+    if page.opt_field("tracks")? is .Some(inner) { // an album
+        out.artist = artists(page)?
+        out.cover = image_of(page)?
+        page = inner
+    }
+    let items = page.opt_field("items")? ?? return ""
+    while items.next_elem()? is .Some(i) {
+        if !is_there(i) { continue }
+        let x = i
+        if i.opt_field("item")? is .Some(inner) { x = inner } else if i.opt_field("track")? is .Some(inner) { if is_there(inner) { x = inner } }
+        if !is_there(x) { continue }
+        if song_of(x)? is .Some(s) { out.songs.push(s) }
+    }
+    next_of(page)?
+}
+/// Reads a track object, as asked for alone.
+pub fn read_facts(text: [u8], uri: str) -> Facts fails { std.json.Bad } {
+    let x = std.json.Cursor.new(text)
+    let f = Facts { uri: uri.clone(), name: x.str_or("name", "")?, no: x.opt_u64("track_number")? ?? 0, disc: x.opt_u64("disc_number")? ?? 1, explicit: x.bool_or("explicit", false)? }
+    if x.opt_field("artists")? is .Some(list) { let l = list; while l.next_elem()? is .Some(a) { f.artists.push((a.str_or("id", "")?, a.str_or("name", "")?)) } }
+    if x.opt_field("album")? is .Some(a) && is_there(a) {
+        f.album = a.str_or("name", "")?; f.album_id = a.str_or("id", "")?; f.date = a.str_or("release_date", "")?; f.form = a.str_or("album_type", "")?; f.of = a.opt_u64("total_tracks")? ?? 0
+        f.cover = image_of(a)?
+    }
+    f
+}
+/// The answer to "is it in the library": a list with one truth.
+pub fn read_liked(text: [u8]) -> Option<bool> { let t = std.bytes.to_str(text) catch { _ => return .None }; if t.contains("true") { .Some(true) } else if t.contains("false") { .Some(false) } else { .None } }
+pub fn read_speakers(text: [u8]) -> Vec<Speaker> fails { std.json.Bad } {
+    let out: Vec<Speaker> = []
+    let list = std.json.Cursor.new(text).opt_field("devices")? ?? return out
+    while list.next_elem()? is .Some(d) {
+        let id = d.opt_str("id")? ?? ""
+        if id.is_empty() || d.bool_or("is_restricted", false)? { continue }
+        out.push(Speaker { id, name: d.str_or("name", "")?, kind: d.str_or("type", "")?, active: d.bool_or("is_active", false)? })
+    }
+    out
+}
+/// What Spotify plays right now, on which device; none when nothing is loaded.
+pub fn read_player(text: [u8]) -> Option<(str, Heard)> fails { std.json.Bad } {
+    let c = std.json.Cursor.new(text)
+    let dev = c.opt_field("device")? ?? return .None
+    let item = c.opt_field("item")? ?? return .None
+    if !is_there(item) { return .None }
+    let other = if item.opt_field("linked_from")? is .Some(l) { if is_there(l) { l.opt_str("uri")? ?? "" } else { "" } } else { "" }
+    .Some((dev.opt_str("id")? ?? "", Heard { uri: item.str_or("uri", "")?, other, name: item.str_or("name", "")?, secs: item.f64_or("duration_ms", 0.0)? / 1000.0,
+        paused: !c.bool_or("is_playing", false)?, ms: c.opt_f64("progress_ms")? ?? 0.0,
+        level: if dev.opt_f64("volume_percent")? is .Some(v) { .Some((v / 100.0).to_f32()) } else { .None } }))
+}
+/// Spotify's own words for what went wrong.
+pub fn read_error(text: [u8]) -> str {
+    try {
+        let c = std.json.Cursor.new(text)
+        if c.opt_str("error_description")? is .Some(t) { return t }
+        let e = c.opt_field("error")? ?? return ""
+        e.str_or("message", "")?
+    } catch { _ => "" }
+}

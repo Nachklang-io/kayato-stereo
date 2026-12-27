@@ -1,0 +1,102 @@
+/// The PDL-50's sources, and the panel for YouTube videos.
+namespace rack
+
+pub enum Loop { Song { i: u64 }, Text { change: ui.FieldChange }, Open, Video { fav: bool, i: u64 }, Star { fav: bool, i: u64 }, StarNow, Search,
+    /// A video that was found, its star, and the key for the search.
+    Hit { i: u64 }, StarHit { i: u64 }, Key, NoKey }
+
+/// A source key, or LIST.
+pub fn Rack.source(mut s: Rack, id: str) {
+    if !s.loops.power { return }
+    match id {
+        "ltPlaylist" => s.listen(.OpenAs { unit: .Lt, kind: .Playlist }),
+        "ltAlbum" => s.listen(.OpenAs { unit: .Lt, kind: .Album }),
+        "ltSong" => s.listen(.OpenAs { unit: .Lt, kind: .Track }),
+        "ltFiles" => { s.ask = .Some(.Lt) },
+        "ltYt" => { s.link_text.set(""); s.tube.hits = []; s.tube.note = ""; s.menu = .Videos },
+        _ => s.list_act(.Open),
+    }
+}
+pub fn Rack.practice(mut s: Rack, move a: Loop) {
+    match move a {
+        .Song { i } => { s.menu = .None; s.loops.go(i) },
+        .Text { change } => { let _ = s.link_text.apply_change(change) },
+        .Open => {
+            if loops.video_of(s.link_text.value) is .Some(yt) { s.menu = .None; s.loops.show_video(loops.Song { yt }) } else {
+                let words = "${std.text.trim(s.link_text.value)}"
+                if s.tube.has_key && !words.is_empty() { s.tube.ask = move words; s.tube.busy = true } else { s.practice(.Search) }
+            }
+        },
+        .Search => {
+            let words = "${std.text.trim(s.link_text.value)}"
+            let q = ""
+            std.enc.push_percent(mut q, words, .Component)
+            s.link = if words.is_empty() { "https://www.youtube.com/" } else { "https://www.youtube.com/results?search_query=${q}" }
+        },
+        .Video { fav, i } => { let l = if fav { s.loops.m.favs.clone() } else { s.loops.m.seen.clone() }; if i < l.len() { s.menu = .None; s.loops.show_video(l[i]) } },
+        .Star { fav, i } => { let l = if fav { s.loops.m.favs.clone() } else { s.loops.m.seen.clone() }; if i < l.len() { s.loops.star(l[i]) } },
+        .Hit { i } => { if s.tube.song(i) is .Some(x) { s.menu = .None; s.loops.show_video(x) } },
+        .StarHit { i } => { if s.tube.song(i) is .Some(x) { s.loops.star(x) } },
+        .Key => { s.errand = .TubeKey },
+        .NoKey => { if s.tube.sure > 0.0 { s.tube.sure = 0.0; s.errand = .TubeDrop } else { s.tube.sure = 5.0 } },
+        .StarNow => { let x: Option<loops.Song> = if s.loops.song() is .Some(q) { .Some(q.to_owned()) } else { .None }; if x is .Some(q) && !q.yt.is_empty() { s.loops.star(q) } },
+    }
+}
+
+priv fn video_lines(s: Rack, list: Vec<loops.Song>, fav: bool) -> Vec<Line> {
+    let out: Vec<Line> = []
+    for i in 0..list.len() {
+        let x = list[i]
+        let text = "${if x.title.is_empty() { "Video ${x.yt}" } else { x.title }}${if x.secs > 0.0 { "  ·  ${loops.time(x.secs)}" } else { "" }}"
+        out.push(Line { text, msg: .Loop { act: .Video { fav, i } }, more: [(if s.loops.is_fav(x.yt) { "★" } else { "☆" }, Msg.Loop { act: .Star { fav, i } })] })
+    }
+    out
+}
+/// The keys for one's own YouTube key, here and in the settings.
+pub fn key_keys(mut v: ui.View<Msg>, s: Rack, k: Ink) {
+    let w = s.words
+    let t = s.tube
+    v.button_box("set", if t.has_key { w.t("API key: stored in the keychain") } else { w.t("Enter an API key …") }, .Fill, .Fixed { pt: 30.0 }, k.key, .Loop { act: .Key })
+    if t.has_key { v.button_box("drop", if t.sure > 0.0 { w.t("Click again to delete") } else { w.t("Delete the key") }, .Fixed { pt: 150.0 }, .Fixed { pt: 30.0 }, if t.sure > 0.0 { k.chosen } else { k.key }, .Loop { act: .NoKey }) }
+}
+
+priv fn videos_panel(mut v: ui.View<Msg>, s: Rack) {
+    let w = s.words
+    let t = s.tube
+    let (favs, seen) = (video_lines(s, s.loops.m.favs, true), video_lines(s, s.loops.m.seen, false))
+    let hits: Vec<Line> = []
+    for i in 0..t.hits.len() {
+        let h = t.hits[i].clone()
+        hits.push(Line { text: if h.channel.is_empty() { h.title.clone() } else { "${h.title}  ·  ${h.channel}" }, msg: .Loop { act: .Hit { i } }, more: [(if s.loops.is_fav(h.id) { "★" } else { "☆" }, Msg.Loop { act: .StarHit { i } })] })
+    }
+    sheet(mut v, s, w.t("YouTube video"), 520.0, 220.0 + lines_high(favs.len() + seen.len() + hits.len())) { mut v, k =>
+        v.row("find", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            v.text_field("link", w.t("Search, or paste a YouTube link"), s.link_text, ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: k.field }, |move c| .Loop { act: .Text { change: move c } })
+            v.on_key(.Enter, ui.Mods {}, .Loop { act: .Open })
+            let link = loops.video_of(s.link_text.value).is_some()
+            v.button_box("go", if link { w.t("Play") } else { w.t("Search") }, .Fixed { pt: 90.0 }, .Fixed { pt: 32.0 }, k.key, .Loop { act: .Open })
+        }
+        if t.busy { v.text_box("say", w.t("Searching YouTube …"), .Fill, .Hug, k.quiet) } else if !t.note.is_empty() { v.text_box("say", w.t(t.note), .Fill, .Hug, k.quiet) }
+        show_lines(mut v, k, "hit", hits)
+        if !t.has_key { v.text_box("why", w.t("The search in the app needs a key of your own for the YouTube Data API v3 (console.cloud.google.com). Without one it opens in the browser; a pasted link always works."), .Fill, .Hug, k.quiet) }
+        v.row("key", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            key_keys(mut v, s, k)
+            v.button_box("web", w.t("Search in the browser"), .Fixed { pt: 160.0 }, .Fixed { pt: 30.0 }, k.key, .Loop { act: .Search })
+        }
+        if !favs.is_empty() { v.text_box("f", w.t("Favourites"), .Fill, .Hug, k.sub); show_lines(mut v, k, "fav", favs) }
+        if !seen.is_empty() { v.text_box("s", w.t("Recently chosen"), .Fill, .Hug, k.sub); show_lines(mut v, k, "seen", seen) }
+    }
+}
+
+/// The search for videos as the panel shows it.
+pub struct Tube { hits: Vec<tube.Hit> = [], note: str = "", busy: bool = false, has_key: bool = false, ask: str = "", sure: f32 = 0.0, look: bool = false, priv answers: u64 = 0 }
+/// Exchanges news with the helper that asks YouTube.
+pub fn Rack.watch_tube(mut s: Rack, mut d: tube.Desk) {
+    if s.tube.look { s.tube.look = false; d.look = true }
+    if !s.tube.ask.is_empty() { d.ask = s.tube.ask.clone(); s.tube.ask = "" }
+    s.tube.has_key = d.has_key
+    s.tube.busy = d.busy || !d.ask.is_empty()
+    if s.tube.busy { s.awake = AWAKE }
+    if d.answers != s.tube.answers { s.tube.answers = d.answers; s.tube.hits = d.hits.clone(); s.tube.note = d.note.clone() }
+}
+priv fn Tube.song(t: Tube, i: u64) -> Option<loops.Song> { if i < t.hits.len() { .Some(loops.Song { yt: t.hits[i].id.clone(), title: t.hits[i].title.clone() }) } else { .None } }

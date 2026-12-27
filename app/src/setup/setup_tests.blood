@@ -1,0 +1,17 @@
+namespace setup
+
+test "settings survive the way to the file and back, and a broken file gives the defaults" {
+    provide { std.sys.MemFs } {
+        let s = load("/k")
+        assert s.finish == "black" && s.brightness == 100 && s.speakers.len() == 3 && !s.mac_sound
+        s.finish = "silver"; s.speakers[1] = Device { uid: "u", name: "Boxen" }; s.units.vol = 0.55; s.home.remote = "remote.ir"
+        save("/k", s)
+        assert load("/k") == s
+        std.sys.Fs.write("/k/settings.json", b"{\"finish\":3") ?? {}
+        assert load("/k").finish == "black"
+    }
+}
+test "addresses and entities are checked" {
+    assert is_address("http://homeassistant.local:8123") && !is_address("ftp://x") && !is_address("http://a@b") && !is_address("http://")
+    assert is_entity("switch", "switch.anlage_1") && is_entity("switch", "") && !is_entity("switch", "light.x") && !is_entity("switch", "switch.") && !is_entity("switch", "switch.a b")
+}

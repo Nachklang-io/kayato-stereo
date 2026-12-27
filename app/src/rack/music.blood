@@ -1,0 +1,236 @@
+/// The panel where music from Spotify is chosen for a unit, and what passes between the rack and Spotify's helper.
+namespace rack
+
+/// The panel's state and the last news from the helper.
+pub struct Music {
+    /// The unit that gets what is chosen.
+    unit: front.Unit = front.Unit.Cd,
+    kind: spotify.Kind = spotify.Kind.Album,
+    words: ui.TextField = ui.TextField { value: "" },
+    client: ui.TextField = ui.TextField { value: "" },
+    asks: Vec<spotify.Ask> = [],
+    entries: Vec<spotify.Entry> = [],
+    speakers: Vec<spotify.Speaker> = [],
+    speaker: str = "",
+    listed: u64 = 0,
+    signed_in: bool = false,
+    has_client: bool = false,
+    busy: bool = false,
+    /// Music is on its way to the unit.
+    coming: bool = false,
+    note: str = "",
+    priv places: u64 = 0,
+}
+
+/// What the panel's controls do.
+pub enum Ear {
+    Open { unit: front.Unit }
+    /// The same with the kind of list to begin with.
+    OpenAs { unit: front.Unit, kind: spotify.Kind }
+    Kind { kind: spotify.Kind }
+    Words { change: ui.FieldChange }
+    Client { change: ui.FieldChange }
+    Search
+    Choose { i: u64 }
+    /// All liked songs, or those played lately.
+    Whole { kind: spotify.Kind }
+    SignIn
+    Adopt
+    SignOut
+    Speaker { i: u64 }
+}
+
+priv fn Music.library(mut m: Music) {
+    m.entries = []
+    if m.signed_in { m.asks.push(.Library { kind: m.kind }) }
+}
+
+pub fn Rack.listen(mut s: Rack, move e: Ear) {
+    match move e {
+        .Open { unit } => {
+            s.menu = .Music
+            s.net.adding = false
+            s.music.unit = unit
+            s.music.kind = if unit == .Deck { .Playlist } else { .Album }
+            s.music.words.set("")
+            s.music.library()
+        },
+        .OpenAs { unit, kind } => { s.listen(.Open { unit }); s.music.kind = kind; s.music.library() },
+        .Kind { kind } => { s.music.kind = kind; if s.music.words.value.is_empty() { s.music.library() } else { s.listen(.Search) } },
+        .Words { change } => { let _ = s.music.words.apply_change(change) },
+        .Client { change } => { let _ = s.music.client.apply_change(change) },
+        .Search => {
+            let words = s.music.words.value.clone()
+            if words.is_empty() { s.music.library() } else { s.music.entries = []; s.music.asks.push(.Search { kind: s.music.kind, words }) }
+        },
+        .Choose { i } => { if i < s.music.entries.len() && !s.music.coming { s.music.coming = true; s.music.asks.push(.Fetch { entry: s.music.entries[i].clone(), unit: s.music.unit }) } },
+        .Whole { kind } => { if !s.music.coming { s.music.coming = true; s.music.asks.push(.Fetch { entry: spotify.Entry { kind, id: "", name: if kind == .Liked { "LIKED SONGS" } else { "RECENTLY PLAYED" } }, unit: s.music.unit }) } },
+        .SignIn => {
+            let id = "${std.text.trim(s.music.client.value)}"
+            // Spotify's numbers have 32 hexadecimal places
+            if !s.music.has_client && id.len() != 32 { s.music.note = "The client ID has 32 characters"; return }
+            s.music.asks.push(.SignIn { client: move id })
+        },
+        .Adopt => s.music.asks.push(.Adopt),
+        .SignOut => s.music.asks.push(.SignOut),
+        .Speaker { i } => { if i < s.music.speakers.len() { s.music.asks.push(.Choose { speaker: s.music.speakers[i].clone() }) } },
+    }
+}
+
+/// Puts an album or a playlist into a unit: a disc, a record or a cassette.
+pub fn Rack.receive(mut s: Rack, unit: front.Unit, m: spotify.Media) {
+    let tracks: Vec<sound.Track> = []
+    for x in m.songs { tracks.push(sound.Track { title: x.title.clone(), secs: x.secs, uri: x.uri.clone() }) }
+    if tracks.is_empty() { return }
+    if (unit == .Cd && !s.cd.open) || (unit == .Deck && !s.deck.door) { return }
+    s.chose(wall.Sleeve { name: m.name.clone(), artist: m.artist.clone(), cover: m.cover.clone(), kind: if m.kind.is_empty() { "album" } else { m.kind.clone() }, id: m.id.clone(),
+        uri: if m.kind == "track" { tracks[0].uri.clone() } else { "" }, secs: tracks[0].secs, ..wall.Sleeve.new(form_of(unit, tracks.len())) })
+    match unit {
+        .Cd => { if s.cd.open { s.cd.put(move tracks, m.name) } },
+        .Tt => { s.tt.lay(tt.Record { artist: m.artist.clone(), cover: m.cover.clone(), ..tt.Record.press(m.name, tracks) }) },
+        .Deck => { if s.deck.door { s.deck.put(deck.Cassette.mix(m.name, tracks)) } },
+        .Lt => {
+            let songs: Vec<loops.Song> = []
+            for t in tracks { songs.push(loops.Song { title: t.title.clone(), secs: t.secs, uri: t.uri.clone() }) }
+            s.loops.use(m.name, m.artist, if m.kind.is_empty() { "album" } else { m.kind }, move songs)
+        },
+        .Np => { if s.net.adding { s.net.adding = false; s.net.line_up(m.songs) } else { s.net.use(netplay.List { name: m.name.clone(), artist: m.artist.clone(), kind: if m.kind.is_empty() { "album" } else { m.kind.clone() }, id: m.id.clone(), songs: m.songs.clone() }) } },
+        _ => {},
+    }
+    s.shut_after(unit)
+}
+
+/// The song that Spotify shall play now: the one in the unit that the amplifier listens to. While the amplifier
+/// lets nothing through, Spotify rests; the units run on.
+pub fn Rack.wish(s: Rack, cd_fade: f32) -> Option<spotify.Wish> {
+    let gain = s.amp.lets_through(s.amp.input)
+    if gain <= 0.0 { return .None }
+    // through the stack Spotify stays full and the amplifier sets the level. Otherwise its own volume is moved: its
+    // scale is steeper than a gain, about its cube
+    let vol = if s.carries { 1.0 } else { std.f32.pow(gain, 0.3333) }
+    let cd_fade = if s.carries { 1.0 } else { std.f32.pow(std.num.max(cd_fade, 0.0), 0.3333) }
+    match s.amp.input {
+        0 => { if s.deck.song() is .Some((t, at)) { return .Some(wish_of(t, at, vol, false)) } },
+        1 => { if s.cd.power && s.cd.song() is .Some((t, at)) { return .Some(wish_of(t, at, vol * cd_fade, false)) } },
+        2 => { if s.tt.song() is .Some((t, at, bent)) { return .Some(wish_of(t, at, vol, bent)) } },
+        3 => { if s.net.wish() is .Some((t, at, jump)) { let w = wish_of(t, at, vol, false); w.jump = jump; return .Some(move w) } },
+        4 => { if s.loops.wish() is .Some((t, at, jump)) { let w = wish_of(t, at, vol, false); w.jump = jump; return .Some(move w) } },
+        _ => {},
+    }
+    .None
+}
+priv fn wish_of(t: sound.Track, at: f64, volume: f32, bent: bool) -> spotify.Wish {
+    let end = std.text.find(t.title, " – ") ?? t.title.len()
+    let name = "${t.title[0..end]}"
+    spotify.Wish { uri: t.uri.clone(), name, secs: t.secs, ms: at * 1000.0, volume, bent }
+}
+
+/// Where the Mac's sound enters: in the unit that plays Spotify, else behind the input selector.
+pub fn Rack.gate(s: Rack) -> engine.Into {
+    if s.wish(1.0) is .None { return if s.hush > 0.0 { .Nowhere } else { .Line } }
+    match s.amp.input { 0 => .Deck, 1 => .Cd, 2 => .Phono, 3 => .Network, 4 => .Practice, _ => .Line }
+}
+
+/// Exchanges news with Spotify's helper.
+pub fn Rack.talk(mut s: Rack, mut d: spotify.Desk, cd_fade: f32) {
+    let was_in = s.music.signed_in
+    for a in s.music.asks { d.asks.push(a.clone()); d.busy = true }
+    s.music.asks = []
+    for a in s.net.asks { if s.music.signed_in { d.asks.push(a.clone()) } }
+    s.net.asks = []
+    for f in d.facts { s.net.told(f) }
+    d.facts = []
+    d.wish = s.wish(cd_fade)
+    if d.wish.is_some() { s.hush = 5.0 } else { s.hush = std.num.max(0.0, (if d.resting { std.num.min(s.hush, 0.5) } else { s.hush }) - s.dt) }
+    while !d.media.is_empty() {
+        let m = d.media.remove(0) catch { _ => break }
+        s.receive(m.0, m.1)
+        if s.menu == .Music { s.menu = .None }
+    }
+    if d.places != s.music.places { s.music.places = d.places; s.net.heard(d.place.uri, d.place.ms / 1000.0, s.stepped - d.place_at); s.net.heard(d.place.other, d.place.ms / 1000.0, s.stepped - d.place_at); s.loops.heard(d.place.uri, d.place.ms / 1000.0, s.stepped - d.place_at); s.loops.heard(d.place.other, d.place.ms / 1000.0, s.stepped - d.place_at) }
+    if d.listed != s.music.listed { s.music.listed = d.listed; s.music.entries = d.entries.clone(); s.music.speakers = d.speakers.clone() }
+    s.music.busy = d.busy || !d.asks.is_empty()
+    if !s.music.busy { s.music.coming = false }
+    s.music.signed_in = d.signed_in; s.music.has_client = d.has_client
+    if s.music.note != d.note && (!d.note.is_empty() || d.signed_in) { s.music.note = d.note.clone() }
+    if s.music.speaker != d.speaker { s.music.speaker = d.speaker.clone() }
+    if s.music.busy { s.awake = AWAKE }
+    if !was_in && d.signed_in { if s.menu == .Music { s.music.library() } else if s.menu == .Settings { s.music.asks.push(.Speakers) } }
+}
+
+/// The panel. Without a sign-in it offers that first.
+priv fn music_panel(mut v: ui.View<Msg>, s: Rack) {
+    let m = s.music
+    let w = s.words
+    let high = v.height()
+    v.stack("veil", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.rect("out", ui.Box { w: .Fill, h: .Fill })
+        v.on_click(.CloseMenu)
+        v.describe_click_label("Close the menu")
+        let box = v.style(ui.Style { radius: 10.0, bg: .Some(ui.Color.srgb(38, 38, 41, 1.0)), border_w: 1.0, border: .Some(ui.Color.srgb(90, 90, 94, 1.0)), pad: ui.Insets { left: 14.0, right: 14.0, top: 12.0, bottom: 14.0, specified: true } })
+        let head = v.style(ui.Style { color: .Some(ui.Color.srgb(221, 184, 102, 1.0)), font: ui.Font { face: front.NARROW, size_pt: 17.0 } })
+        let key = v.style(ui.Style { radius: 5.0, color: .Some(ui.Color.srgb(236, 234, 228, 1.0)), bg: .Some(ui.Color.srgb(52, 52, 56, 1.0)), font: ui.Font { face: front.NARROW, size_pt: 15.0 } })
+        let chosen = v.style(ui.Style { radius: 5.0, color: .Some(ui.Color.srgb(24, 24, 26, 1.0)), bg: .Some(ui.Color.srgb(221, 184, 102, 1.0)), font: ui.Font { face: front.NARROW, size_pt: 15.0 } })
+        let quiet = v.style(ui.Style { color: .Some(ui.Color.srgb(170, 168, 162, 1.0)), font: ui.Font { face: front.NARROW, size_pt: 13.0 } })
+        let field = v.style(ui.Style { radius: 5.0, border_w: 1.0, border: .Some(ui.Color.srgb(90, 90, 94, 1.0)), color: .Some(ui.Color.srgb(236, 234, 228, 1.0)), bg: .Some(ui.Color.srgb(24, 24, 26, 1.0)), font: ui.Font { face: front.NARROW, size_pt: 15.0 } })
+        v.col("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.col("music", ui.Box { style: box, w: .Fixed { pt: 460.0 }, h: .Hug, gap: 6.0 }) { mut v =>
+            let list = m.signed_in
+            v.text_box("title", if !m.signed_in { w.t("Connect Spotify") } else { match m.unit { .Tt => w.t("Spotify: put a record on"), .Deck => w.t("Spotify: insert a cassette"), .Lt | .Np => w.t("Spotify: choose music"), _ => w.t("Spotify: insert a CD") } }, .Fill, .Hug, head)
+            if !m.signed_in { account_part(mut v, s, key, chosen, quiet, field)
+            } else {
+                v.row("kinds", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                    v.button_box("albums", w.t("Albums"), .Fill, .Fixed { pt: 30.0 }, if m.kind == .Album { chosen } else { key }, .Music { ear: .Kind { kind: .Album } })
+                    v.button_box("lists", w.t("Playlists"), .Fill, .Fixed { pt: 30.0 }, if m.kind == .Playlist { chosen } else { key }, .Music { ear: .Kind { kind: .Playlist } })
+                    v.button_box("songs", w.t("Songs"), .Fill, .Fixed { pt: 30.0 }, if m.kind == .Track { chosen } else { key }, .Music { ear: .Kind { kind: .Track } })
+                    if m.unit == .Np { v.button_box("artists", w.t("Artists"), .Fill, .Fixed { pt: 30.0 }, if m.kind == .Artist { chosen } else { key }, .Music { ear: .Kind { kind: .Artist } }) }
+                }
+                if m.kind == .Track && m.words.value.is_empty() {
+                    v.row("whole", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                        v.button_box("liked", w.t("All liked songs"), .Fill, .Fixed { pt: 30.0 }, key, .Music { ear: .Whole { kind: .Liked } })
+                        v.button_box("recent", w.t("Recently played"), .Fill, .Fixed { pt: 30.0 }, key, .Music { ear: .Whole { kind: .Recent } })
+                    }
+                }
+                v.row("find", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                    v.text_field("words", w.t("Search Spotify"), m.words, ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: field }, |move c| .Music { ear: .Words { change: move c } })
+                    v.on_key(.Enter, ui.Mods {}, .Music { ear: .Search })
+                    v.button_box("go", w.t("Search"), .Fixed { pt: 80.0 }, .Fixed { pt: 32.0 }, key, .Music { ear: .Search })
+                }
+                let tall = std.num.clamp(high - 230.0, 120.0, 420.0)
+                v.scroll("list", ui.Box { w: .Fill, h: .Fixed { pt: tall } }) { mut v => v.col("lines", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                    for i in 0..m.entries.len() {
+                        let e = m.entries[i]
+                        v.row_at("entry", i, ui.Box { w: .Fill, h: .Hug }) { mut v => v.button_box("b", if e.sub.is_empty() { e.name } else { "${e.name}  ·  ${e.sub}" }, .Fill, .Fixed { pt: 32.0 }, key, .Music { ear: .Choose { i } }) }
+                    }
+                } }
+            }
+            let say = if m.coming { w.t("Loading…") } else if !m.note.is_empty() { w.t(m.note) } else if m.busy && m.signed_in { w.t("Asking Spotify…") } else if list && m.entries.is_empty() { if m.kind == .Artist && m.words.value.is_empty() { w.t("Search for an artist") } else { w.t("Nothing found") } } else { "" }
+            if !say.is_empty() { v.text_box("note", say, .Fill, .Hug, quiet) }
+        }
+        v.on_click(.Stay) // a click on the panel itself does not reach what lies under it
+        }
+    }
+}
+
+/// Signing in to Spotify, and which of its devices plays: a section of the settings, and the way in when there is no
+/// sign-in yet.
+pub fn account_part(mut v: ui.View<Msg>, s: Rack, key: ui.StyleId, chosen: ui.StyleId, quiet: ui.StyleId, field: ui.StyleId) {
+    let m = s.music
+    let w = s.words
+    if !m.signed_in {
+        if !m.has_client {
+            v.text_box("why", w.t("Spotify Premium and a client ID from developer.spotify.com are needed."), .Fill, .Hug, quiet)
+            v.button_box("adopt", w.t("Take the client ID from the original KAYATO app"), .Fill, .Fixed { pt: 32.0 }, key, .Music { ear: .Adopt })
+            v.text_field("client", w.t("Client ID"), m.client, ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: field }, |move c| .Music { ear: .Client { change: move c } })
+        }
+        v.button_box("signin", if m.busy { w.t("Waiting for the browser…") } else { w.t("Sign in with the browser") }, .Fill, .Fixed { pt: 32.0 }, key, .Music { ear: .SignIn })
+        return
+    }
+    v.text_box("where", if m.speaker.is_empty() { w.t("Plays on: found when the first song starts") } else { w.fill("Plays on: {n}", "n", m.speaker) }, .Fill, .Hug, quiet)
+    for i in 0..m.speakers.len() {
+        v.row_at("speaker", i, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            v.button_box("b", "${m.speakers[i].name} · ${m.speakers[i].kind}", .Fill, .Fixed { pt: 32.0 }, if m.speakers[i].name == m.speaker { chosen } else { key }, .Music { ear: .Speaker { i } })
+        }
+    }
+    v.button_box("out", w.t("Sign out"), .Fill, .Fixed { pt: 32.0 }, key, .Music { ear: .SignOut })
+}

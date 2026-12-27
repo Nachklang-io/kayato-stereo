@@ -1,0 +1,74 @@
+/// The finish of the fronts: black with gold print, or silver or champagne gold with black print, as these
+/// units were also built; and how bright the fronts are and how clearly their brushing shows.
+namespace front
+
+@derive(Copy, Eq, Show)
+pub enum Finish { Black, Silver, Gold }
+pub fn Finish.word(f: Finish) -> str { match f { .Black => "black", .Silver => "silver", .Gold => "gold" } }
+pub fn Finish.of(s: str) -> Finish { match s { "silver" => .Silver, "gold" => .Gold, _ => .Black } }
+
+/// Brightness and contrast are 1 at 100 %.
+@derive(Copy, Eq)
+pub struct Look { finish: Finish = Finish.Black, bright: f32 = 1.0, contrast: f32 = 1.0 }
+
+/// The colours of keys and knobs in the front's own metal, from light to dark, and their edge.
+@derive(Copy)
+pub struct Metal { high: ui.Color, mid: ui.Color, low: ui.Color, edge: ui.Color }
+const SILVER: Metal = Metal { high: ui.Color.srgb(244, 244, 242, 1.0), mid: ui.Color.srgb(207, 207, 204, 1.0), low: ui.Color.srgb(169, 169, 166, 1.0), edge: ui.Color.srgb(111, 111, 109, 1.0) }
+const CHAMPAGNE: Metal = Metal { high: ui.Color.srgb(246, 235, 205, 1.0), mid: ui.Color.srgb(216, 197, 151, 1.0), low: ui.Color.srgb(179, 157, 104, 1.0), edge: ui.Color.srgb(122, 106, 68, 1.0) }
+
+pub fn Look.is_dark(l: Look) -> bool { l.finish == .Black }
+pub fn Look.metal(l: Look) -> Metal { if l.finish == .Gold { CHAMPAGNE } else { SILVER } }
+priv fn step(x: f32) -> u8 { std.num.min(255.0, std.f32.round(x)).to_u8() }
+priv fn lit(r: f32, g: f32, b: f32, by: f32) -> ui.Color {
+
+    ui.Color.srgb(step(r * by), step(g * by), step(b * by), 1.0)
+}
+/// The front's metal, from its upper to its lower edge.
+pub fn Look.sheet(l: Look) -> Option<ui.Gradient> {
+    let b = l.bright
+    match l.finish {
+        .Black => shade(lit(40.0, 40.0, 43.0, b), lit(17.0, 17.0, 19.0, b)),
+        .Silver => shade(lit(228.0, 228.0, 225.0, b), lit(176.0, 176.0, 173.0, b)),
+        .Gold => shade(lit(232.0, 216.0, 176.0, b), lit(179.0, 158.0, 109.0, b)),
+    }
+}
+/// Below 100 % every light on the front fades too, so that 0 % is fully black.
+pub fn Look.glow(l: Look, strong: f32) -> ui.Color { ui.Color.srgb(255, 255, 255, strong * std.num.min(1.0, l.bright)) }
+pub fn Look.ink(l: Look, i: Ink) -> ui.Color {
+    if i == .Red || i == .Alarm { return ink(i) }
+    match l.finish {
+        .Black => ink(i),
+        .Silver => match i { .Print => rgb(20, 20, 20), .Dim => rgb(60, 60, 60), .Gold => rgb(17, 17, 17), .Light => rgb(20, 20, 20), .Blue | .Red | .Alarm => rgb(24, 70, 130) },
+        .Gold => match i { .Print => rgb(29, 22, 10), .Dim => rgb(74, 61, 34), .Gold => rgb(26, 19, 8), .Light => rgb(29, 22, 10), .Blue | .Red | .Alarm => rgb(24, 60, 110) },
+    }
+}
+pub fn Look.key(l: Look) -> Option<ui.Gradient> { if l.is_dark() { shade(rgb(59, 59, 62), rgb(27, 27, 29)) } else { let m = l.metal(); shade(m.high, m.low) } }
+pub fn Look.rock(l: Look) -> Option<ui.Gradient> { if l.is_dark() { shade(rgb(50, 50, 53), rgb(22, 22, 24)) } else { let m = l.metal(); shade(m.high, m.mid) } }
+pub fn Look.key_edge(l: Look) -> ui.Color { if l.is_dark() { rgb(5, 5, 5) } else { l.metal().edge } }
+/// How much of the brushing shows, and in which grey its light lines are drawn.
+pub fn Look.grain(l: Look) -> (f32, u8) {
+    let w = std.num.min(1.0, l.bright) * l.contrast
+    if l.is_dark() { (w, 96) } else { (w * 0.8, 255) }
+}
+/// The same ink as numbers, for the painted fronts.
+pub fn Look.shade_of(l: Look, i: Ink) -> [f32; 3] {
+    match (l.finish, i) {
+        (.Black, .Gold) => [221.0, 184.0, 102.0], (.Black, _) => [212.0, 178.0, 106.0],
+        (.Silver, _) => [20.0, 20.0, 20.0], (.Gold, _) => [29.0, 22.0, 10.0],
+    }
+}
+
+/// A line of at most `n` letters: a longer one passes to and fro.
+pub fn passing(text: str, n: u64, clock: f32) -> str {
+    let at: Vec<u64> = [] // where the letters begin
+    for i in 0..text.len() { if text.byte(i) < 128 || text.byte(i) >= 192 { at.push(i) } }
+    if at.len() <= n { return text.clone() }
+    let more = at.len() - n
+    // four letters a second, and two seconds of rest at each end
+    let round = (more * 2 + 16).to_f32()
+    let k = std.f32.fract(clock * 4.0 / round) * round
+    let from = if k < 8.0 { 0.0f32 } else if k < 8.0 + more.to_f32() { k - 8.0 } else if k < 16.0 + more.to_f32() { more.to_f32() } else { round - k }
+    let i = std.num.min(more, from.to_u64())
+    "${text[at[i]..(if i + n < at.len() { at[i + n] } else { text.len() })]}"
+}

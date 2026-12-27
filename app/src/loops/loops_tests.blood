@@ -1,0 +1,93 @@
+namespace loops
+
+priv fn sine(secs: f64) -> Vec<i16> { let v: Vec<i16> = []; for i in 0..(secs * 48000.0).to_u64() { let x = (std.f64.sin(i.to_f64() * 440.0 * 6.283185307 / 48000.0) * 9000.0).to_i16(); v.push(x); v.push(x) }; v }
+priv struct Bench { l: Loops, e: engine.Engine, out: Vec<f32> }
+priv fn bench(secs: f64) -> Bench {
+    let b = Bench { l: Loops.new(), e: engine.Engine.new(), out: engine.zeros(engine.BLOCK * 2) }
+    let clip = b.e.add(sine(secs))
+    b.l.press("ltPower")
+    b.l.loaded([sound.Track { title: "One", secs, clip, file: "/one.wav" }, sound.Track { title: "Two", secs, clip, file: "/two.wav" }])
+    b
+}
+priv fn Bench.run(mut b: Bench, secs: f64) {
+    for i in 0..(secs * 48000.0 / 256.0).to_u64() {
+        if i % 6 == 0 { b.l.step(0.032); b.l.apply(mut b.e) }
+        engine.clear(mut b.out); b.e.render(mut b.out)
+    }
+    b.l.apply(mut b.e)
+}
+
+test "a passage repeats, is remembered for its song, and comes back" {
+    let b = bench(6.0)
+    b.run(1.0)
+    b.l.press("ltIn"); b.run(1.0); b.l.press("ltOut")
+    let c = b.l.cue
+    assert c.on && c.b - c.a > 0.9 && c.b - c.a < 1.1
+    for _ in 0..12u64 { b.run(0.3); assert b.l.pos >= c.a - 0.01 && b.l.pos <= c.b + 0.01 }
+    b.l.press("ltLoop"); b.run(1.5)
+    assert b.l.pos > c.b
+    b.l.press("ltNext"); assert b.l.cue.a < 0.0 && b.l.m.idx == 1
+    b.l.press("ltPrev"); assert b.l.cue.a == c.a && b.l.cue.b == c.b
+}
+
+test "slow keeps the pitch" {
+    let b = bench(8.0)
+    b.l.press("ltSlow")
+    b.run(0.5)
+    let from = b.l.pos
+    let (turns, last): (u64, f32) = (0, 0.0)
+    for _ in 0..188u64 { engine.clear(mut b.out); b.e.render(mut b.out) }
+    b.l.apply(mut b.e)
+    assert std.f64.abs(b.l.pos - from - 0.75) < 0.05 && std.f64.abs(b.e.lt.ratio - 1.0 / 0.75) < 0.001
+}
+
+test "a memory is stored by a long press and fetched by a short one" {
+    let b = bench(6.0)
+    b.l.turn("ltSemi", 0.75); b.l.turn("ltCents", 0.6)
+    assert b.l.cue.semi == 3 && b.l.cue.cents == 10
+    b.l.hold("ltMem2", true); for _ in 0..30u64 { b.l.step(0.033) }; b.l.hold("ltMem2", false)
+    b.l.turn("ltSemi", 0.5)
+    b.l.hold("ltMem2", true); b.l.step(0.033); b.l.hold("ltMem2", false)
+    assert b.l.cue.semi == 3
+    let k = std.json.decode<Memory>(std.json.encode(b.l.keep())) catch { _ => Memory {} }
+    let o = Loops.new(); o.recall(k)
+    assert o.cue.semi == 3 && o.again.len() == 2 && !o.playing
+    o.press("ltPower"); o.loaded([sound.Track { title: "One", secs: 6.0, clip: 7, file: "/one.wav" }])
+    assert !o.playing && o.m.songs[0].clip == 7
+}
+
+test "Spotify jumps back early enough, and the next jump learns from this one" {
+    let l = Loops.new()
+    l.use("P", "A", "playlist", [Song { title: "S", secs: 200.0, uri: "spotify:track:s" }])
+    for _ in 0..60u64 { l.step(0.05) }
+    l.press("ltIn"); for _ in 0..80u64 { l.step(0.05) }; l.press("ltOut")
+    let c = l.cue
+    let n = l.jumps
+    assert l.wish() is .Some((t, at, _)) && t.uri == "spotify:track:s" && std.f64.abs(at - c.a) < 0.001
+    for _ in 0..75u64 { l.step(0.05) }
+    assert l.jumps == n
+    l.heard("spotify:track:s", l.pos - 0.2, 0.0)
+    assert std.f64.abs(l.m.lat - 0.35) < 0.011
+    for _ in 0..10u64 { l.step(0.05) }
+    assert l.jumps == n + 1
+}
+
+test "a video is steered, and its own keys count" {
+    let l = Loops.new()
+    l.show_video(Song { yt: "abcdefghijk" })
+    assert l.tells.len() == 1 && l.playing
+    l.tells = []; for _ in 0..30u64 { l.step(0.033) }
+    l.watch(Video { open: true, ready: true, id: "abcdefghijk", state: 1, time: 12.0, secs: 100.0, title: "V" }, 0.5)
+    assert l.pos == 12.0 && l.now() == "V" && l.tells.contains(.Volume { x: 50.0 })
+    l.turn("ltSemi", 0.9); assert l.cue.semi == 0
+    l.watch(Video { open: true, ready: true, id: "abcdefghijk", state: 2, time: 13.0, secs: 100.0, title: "V" }, 0.5)
+    assert !l.playing
+    l.watch(Video {}, 0.5); assert !l.playing
+}
+
+test "links to videos are understood" {
+    assert video_of("https://www.youtube.com/watch?list=x&v=dQw4w9WgXcQ&t=3") == .Some("dQw4w9WgXcQ")
+    assert video_of(" https://youtu.be/dQw4w9WgXcQ?si=1 ") == .Some("dQw4w9WgXcQ")
+    assert video_of("https://www.youtube.com/shorts/dQw4w9WgXcQ") == .Some("dQw4w9WgXcQ")
+    assert video_of("some words") == .None
+}

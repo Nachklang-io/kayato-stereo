@@ -1,0 +1,120 @@
+/// The stack in the room, through Home Assistant: two switches, and learned infrared commands. A helper asks and
+/// waits, so that the window never does. The access token stays in the keychain.
+namespace home
+
+/// What the helper is asked to do.
+pub enum Ask {
+    /// Is everything there? Sends nothing.
+    Check
+    /// Reads both switches.
+    Look
+    /// Switches output 0 or 1.
+    Switch { which: u64, on: bool }
+    /// A learned command, sent `n` times, `delay` seconds apart (0: as set).
+    Send { device: str, command: str, n: u64, delay: f64 }
+}
+
+pub struct Desk {
+    set: setup.Home = setup.Home {},
+    asks: Vec<Ask> = [],
+    has_token: bool = false,
+    /// State of the two switches: on, off, or what Home Assistant says; empty: not known.
+    now: [str; 2] = ["", ""],
+    busy: u64 = 0,
+    /// The last trouble, in English with its number or name after a bar, for the words of the language.
+    trouble: str = "",
+    /// Counts infrared commands that did not go out.
+    lost: u64 = 0,
+    /// Answer to a check: the state of transmitter, output 1 and output 2; counts the checks.
+    checked: [str; 3] = ["", "", ""], checks: u64 = 0,
+    quit: bool = false,
+}
+pub fn Desk.new() -> Desk { Desk {} }
+
+struct Trouble { text: str }
+
+priv fn call(method: str, base: str, path: str, body: str, secs: u32) -> str needs { host.Sys } fails { Trouble } {
+    if host.Sys.token_has(0) == 0 { fail Trouble { text: "No access token stored" } }
+    let end = base.len()
+    while end > 0 && base.byte(end - 1) == '/' { end -= 1 }
+    let r = host.ask_home(method, "${base[0..end]}${path}", body, secs)
+    if r.status == 0 { fail Trouble { text: "Home Assistant not reachable" } }
+    if r.status == 401 { fail Trouble { text: "Access token rejected (401)" } }
+    if r.status < 200 || r.status > 299 { fail Trouble { text: "Home Assistant answers {n}|${r.status}" } }
+    std.text.from_utf8_slice(r.body.view_of()) catch { _ => "" }
+}
+priv fn state(base: str, entity: str) -> str needs { host.Sys } fails { Trouble } {
+    let text = call("GET", base, "/api/states/${entity}", "", 8)?
+    let c = std.json.Cursor.new(text)
+    c.str_or("state", "") catch { _ => "" }
+}
+priv fn seconds() -> f64 needs { host.Sys } { host.Sys.clock() }
+
+/// Works off what is asked, one after the other, and looks at the switches every half minute.
+pub fn help(desk: std.sync.Shared<std.sync.Mutex<Desk>>) needs { host.Sys, std.sys.Clock } {
+    let looked = -100.0f64
+    // when a key of the GR-777 was sent last, and which: it drops a key that follows another too soon
+    let (sent, key): (f64, str) = (-100.0, "")
+    loop {
+        let quit = false
+        let set = setup.Home {}
+        let job: Option<Ask> = .None
+        std.sync.Shared.with_mutex(desk) { mut d => quit = d.quit; set = d.set.clone(); if !d.asks.is_empty() { job = .Some(d.asks.remove(0) catch { _ => return }) } }
+        if quit { return }
+        let t = seconds()
+        if job is .None {
+            if t - looked < 30.0 { std.sys.Clock.sleep(std.time.millis(80)); continue }
+            let has = host.Sys.token_has(0) != 0
+            std.sync.Shared.with_mutex(desk) { mut d => d.has_token = has }
+            looked = t
+            if !has || (set.power.is_empty() && set.monitor.is_empty()) { continue }
+            job = .Some(.Look)
+        }
+        let .Some(ask) = move job else { continue }
+        std.sync.Shared.with_mutex(desk) { mut d => d.busy += 1 }
+        let beam = ask is .Send { .. }
+        let done = try {
+            match ask {
+                .Check => {
+                    let _ = call("GET", set.url, "/api/", "", 8)?
+                    let out: [str; 3] = ["not set", "not set", "not set"]
+                    let names: [str; 3] = [set.remote.clone(), set.power.clone(), set.monitor.clone()]
+                    for i in 0..3u64 { if !names[i].is_empty() { out[i] = match try state(set.url, names[i]) { .Ok(s) => s.clone(), .Err(_) => "missing" } } }
+                    std.sync.Shared.with_mutex(desk) { mut d => d.checked = out.clone(); d.checks += 1 }
+                },
+                .Look => {
+                    for i in 0..2u64 {
+                        let e = if i == 0 { set.power.clone() } else { set.monitor.clone() }
+                        if e.is_empty() { continue }
+                        let s = state(set.url, e)?
+                        std.sync.Shared.with_mutex(desk) { mut d => d.now[i] = s.clone() }
+                    }
+                },
+                .Switch { which, on } => {
+                    let e = if which == 0 { set.power.clone() } else { set.monitor.clone() }
+                    if e.is_empty() { fail Trouble { text: "Switch output ${which + 1} not set (⚙ → IR control)" } }
+                    let _ = call("POST", set.url, "/api/services/switch/turn_${if on { "on" } else { "off" }}", "{\"entity_id\":\"${e}\"}", 8)?
+                    // the new state comes a moment later: a second press before that would switch the same way again
+                    let want = if on { "on" } else { "off" }
+                    for _ in 0..20u64 {
+                        let s = state(set.url, e)?
+                        std.sync.Shared.with_mutex(desk) { mut d => d.now[which] = s.clone() }
+                        if s == want || s == "unavailable" { break }
+                        std.sys.Clock.sleep(std.time.millis(250))
+                    }
+                },
+                .Send { device, command, n, delay } => {
+                    if set.remote.is_empty() { fail Trouble { text: "IR transmitter not set (⚙ → IR control)" } }
+                    if device == "gr777" {
+                        let left = sent + (if key == command { set.gap } else { set.band_gap }) - t
+                        if left > 0.0 { std.sys.Clock.sleep(std.time.millis((left * 1000.0).to_i64())) }
+                    }
+                    let _ = call("POST", set.url, "/api/services/remote/send_command", "{\"entity_id\":\"${set.remote}\",\"device\":\"${device}\",\"command\":\"${command}\",\"num_repeats\":${std.num.clamp(n, 1, 30)},\"delay_secs\":${if delay > 0.0 { delay } else { set.gap }}}", if n > 1 { 60 } else { 8 })?
+                    if device == "gr777" { sent = seconds(); key = command.clone() }
+                },
+            }
+        }
+        let bad = match done { .Ok(_) => "", .Err(e) => e.text.clone() }
+        std.sync.Shared.with_mutex(desk) { mut d => d.busy -= 1; if beam && !bad.is_empty() { d.lost += 1 }; d.trouble = move bad; d.has_token = host.Sys.token_has(0) != 0 }
+    }
+}

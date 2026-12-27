@@ -1,0 +1,103 @@
+/// The encoder's two transforms: the 32-band polyphase filter bank and the long-block MDCT with
+/// alias reduction (ISO 11172-3, 2.4.3.4 run backwards).
+namespace mp3
+
+pub const LINES: u64 = 576
+priv const PI: f64 = 3.14159265358979323846
+
+/// Cosine and window tables, built once per encoder.
+pub struct Tables {
+    priv window: Vec<f64>
+    /// `cos((2 band + 1)(k - 16) pi / 64)` at `band * 64 + k`.
+    priv bands: Vec<f64>
+    /// The windowed MDCT kernel at `line * 36 + n`.
+    priv mdct: Vec<f64>
+    priv cs: Vec<f64>
+    priv ca: Vec<f64>
+}
+
+pub fn Tables.new() -> Tables {
+    let window: Vec<f64> = Vec.filled(512, 0.0)
+    for i in 0..257 {
+        let v = WINDOW[i].to_f64() / 65536.0 / 32.0
+        window[i] = v
+        if i > 0 && i < 256 { window[512 - i] = if i % 64 != 0 { -v } else { v } }
+    }
+    let bands: Vec<f64> = Vec.filled(32 * 64, 0.0)
+    for b in 0..32 {
+        for k in 0..64 {
+            bands[b * 64 + k] = std.f64.cos((2 * b + 1).to_f64() * (k.to_f64() - 16.0) * PI / 64.0)
+        }
+    }
+    let mdct: Vec<f64> = Vec.filled(18 * 36, 0.0)
+    for line in 0..18 {
+        for n in 0..36 {
+            let shape = std.f64.sin(PI / 36.0 * (n.to_f64() + 0.5))
+            let turn = PI / 72.0 * (2 * n + 19).to_f64() * (2 * line + 1).to_f64()
+            mdct[line * 36 + n] = shape * std.f64.cos(turn) / 9.0
+        }
+    }
+    let ci: [f64; 8] = [-0.6, -0.535, -0.33, -0.185, -0.095, -0.041, -0.0142, -0.0037]
+    let cs: Vec<f64> = []
+    let ca: Vec<f64> = []
+    for i in 0..8 {
+        let root = std.f64.sqrt(1.0 + ci[i] * ci[i])
+        cs.push(1.0 / root)
+        ca.push(ci[i] / root)
+    }
+    Tables { window, bands, mdct, cs, ca }
+}
+
+/// One channel's filter memory.
+pub struct Channel {
+    /// The newest 512 input samples as a ring; `at` is where the newest one sits.
+    priv ring: Vec<f64> = Vec.filled(512, 0.0)
+    priv at: u64 = 0
+    /// The previous granule's subband samples at `slot * 32 + band`.
+    priv last: Vec<f64> = Vec.filled(576, 0.0)
+}
+
+/// Turns 576 new samples into 576 frequency lines.
+pub fn Channel.granule(mut c: Channel, t: Tables, pcm: [f64], mut lines: [f64]) requires pcm.len() == 576 && lines.len() == 576 {
+    let now: Vec<f64> = Vec.filled(576, 0.0)
+    let folded: [f64; 64] = [0.0; 64]
+    for slot in 0..18 {
+        for i in 0..32 {
+            c.at = (c.at + 511) & 511
+            c.ring[c.at] = pcm[slot * 32 + i]
+        }
+        for k in 0..64 {
+            let sum: f64 = 0.0
+            for j in 0..8 {
+                let i = k + 64 * j
+                sum += c.ring[(c.at + i) & 511] * t.window[i]
+            }
+            folded[k] = sum
+        }
+        for b in 0..32 {
+            let sum: f64 = 0.0
+            for k in 0..64 { sum += t.bands[b * 64 + k] * folded[k] }
+            // the decoder flips every other sample of the odd bands back
+            now[slot * 32 + b] = if b % 2 == 1 && slot % 2 == 1 { -sum } else { sum }
+        }
+    }
+    for b in 0..32 {
+        for line in 0..18 {
+            let sum: f64 = 0.0
+            for n in 0..18 {
+                sum += t.mdct[line * 36 + n] * c.last[n * 32 + b]
+                sum += t.mdct[line * 36 + 18 + n] * now[n * 32 + b]
+            }
+            lines[b * 18 + line] = sum
+        }
+    }
+    for b in 1..32 {
+        for i in 0..8 {
+            let up = lines[b * 18 - 1 - i]
+            let down = lines[b * 18 + i]
+            lines[b * 18 - 1 - i] = up * t.cs[i] + down * t.ca[i]
+            lines[b * 18 + i] = down * t.cs[i] - up * t.ca[i]
+        }
+    }
+    c.last = move now
+}

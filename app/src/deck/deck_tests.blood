@@ -1,0 +1,9 @@
+namespace deck
+
+priv fn take(start: f64, dur: f64, clip: u64) -> Take { Take { start, dur, clip } }
+
+test "a new take replaces what lay in its time" {
+    let v = place([take(0.0, 100.0, 1)], take(40.0, 20.0, 2))
+    assert v.len() == 3
+    assert v[0].dur == 40.0 && v[1].clip == 2 && v[2].start == 60.0 && v[2].off == 60.0 && v[2].dur == 40.0
+}

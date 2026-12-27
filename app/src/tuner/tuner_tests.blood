@@ -1,0 +1,58 @@
+namespace tuner
+
+priv fn on_air() -> Tuner { let t = Tuner.new(); t.press("tuPower"); t }
+priv fn wait(mut t: Tuner, secs: f32) { for _ in 0..(secs * 60.0).to_u64() { t.step(1.0 / 60.0) } }
+
+test "a station key tunes, and the same key again steps through the classes" {
+    let t = on_air()
+    t.press("tuP0")
+    assert t.freq() == 89.5 && t.m.preset == 1
+    assert t.wish() is .Some(w) && w.name == "SWR1 Baden-Württemberg"
+    t.press("tuP0")
+    assert t.m.cls == 1 && t.freq() == 89.5
+}
+
+test "memory stores a frequency" {
+    let t = on_air()
+    t.tune(false, 98.1); t.press("tuMem"); t.press("tuP4")
+    t.press("tuP1"); assert t.freq() == 93.1
+    t.press("tuP4"); assert t.freq() == 98.1 && t.key_name(4) == "BIGFM"
+    t.rename("NIGHT"); assert t.key_name(4) == "NIGHT"
+}
+
+test "a held key seeks the next strong station, a short one moves a step" {
+    let t = on_air()
+    t.tune(false, 94.7)
+    t.hold(1); t.hold(0)
+    assert std.f64.abs(t.freq() - 94.75) < 0.001
+    t.hold(1); wait(mut t, 0.6); t.hold(0); wait(mut t, 1.5)
+    assert std.f64.abs(t.freq() - 96.6) < 0.001
+    assert t.wish() is .Some(w) && w.name == "DASDING"
+}
+
+test "a search by programme type ends at a station of that type" {
+    let t = on_air()
+    t.m.disp = 2
+    t.press("tuName"); for _ in 0..4u64 { t.hold(1); t.hold(0) }
+    t.press("tuName"); wait(mut t, 5.0)
+    assert std.f64.abs(t.freq() - 93.1) < 0.001
+}
+
+test "a found station takes a free place and is kept" {
+    let t = on_air()
+    t.tune(false, 94.7)
+    t.put(radio.Entry { name: "Night Jazz Radio", id: "s1" })
+    assert std.f64.abs(t.freq() - 94.75) < 0.001
+    assert t.wish() is .Some(w) && w.id == "s1"
+    t.press("tuP5"); assert t.key_name(5) == "NIGHT JA"
+    let u = Tuner.new()
+    u.recall(std.json.decode<Memory>(std.json.encode(t.m)) catch { _ => Memory {} })
+    u.press("tuPower"); u.press("tuP1"); u.press("tuP5")
+    assert u.wish() is .Some(w) && w.id == "s1"
+}
+
+test "nothing is asked of the net while the tuner is off" {
+    let t = Tuner.new()
+    assert t.wish() == .None
+    t.press("tuP3"); assert t.wish() == .None
+}

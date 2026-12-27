@@ -1,0 +1,89 @@
+/// The PDL-50's list in a window of its own: the song that plays is marked and kept in view, a click plays one.
+namespace rack
+
+pub enum ListAct { Open, Close, Size { h: f32 }, Roll { by: f32 }, Song { i: u64 } }
+const LINE: f32 = 32.0
+const HEAD: f32 = 56.0
+
+pub struct ListWin {
+    open: bool = false,
+    /// It is to come to the front.
+    raise: bool = false,
+    /// Height of the window, and how far the list is rolled, in points.
+    high: f32 = 460.0, roll: f32 = 0.0,
+    priv marked: u64 = 9999, priv name: str = "",
+}
+/// How far it can be rolled.
+priv fn Rack.list_most(s: Rack) -> f32 { std.num.max(0.0, s.loops.m.songs.len().to_f32() * LINE + 8.0 - (s.list.high - HEAD)) }
+pub fn Rack.list_act(mut s: Rack, a: ListAct) {
+    match a {
+        .Open => { s.list.raise = s.list.open; s.list.open = true; s.list.marked = 9999 },
+        .Close => { s.list.open = false },
+        .Size { h } => { if h > 1.0 { s.list.high = h } },
+        .Roll { by } => { s.list.roll = std.num.clamp(s.list.roll + by, 0.0, s.list_most()) },
+        .Song { i } => { if s.loops.power && i < s.loops.m.songs.len() { s.loops.go(i) } },
+    }
+}
+/// Brings the song into view when another one comes, without jumping away from where one has rolled to meanwhile.
+pub fn Rack.list_step(mut s: Rack) {
+    if !s.list.open { return }
+    let m = s.loops.m.idx
+    if m != s.list.marked || s.list.name != s.loops.m.name {
+        s.list.marked = m; s.list.name = s.loops.m.name.clone()
+        let top = m.to_f32() * LINE
+        let room = s.list.high - HEAD - 8.0
+        if top < s.list.roll { s.list.roll = top } else if top + LINE > s.list.roll + room { s.list.roll = top + LINE - room }
+    }
+    s.list.roll = std.num.clamp(s.list.roll, 0.0, s.list_most())
+}
+/// The window's title.
+pub fn Rack.list_title(s: Rack) -> str { "PDL-50 · ${s.words.t("Track list")}" }
+
+pub fn draw_list(s: Rack, mut v: ui.View<Msg>) {
+    let w = s.words
+    let m = s.loops.m
+    let on = s.loops.power
+    let (wide, high) = (v.width(), v.height())
+    let gold = v.style(ui.Style { color: .Some(ui.Color.srgb(240, 196, 106, 1.0)), font: ui.Font { face: front.NARROW, size_pt: 17.0 } })
+    let quiet = v.style(ui.Style { color: .Some(ui.Color.srgb(141, 139, 134, 1.0)), font: ui.Font { face: front.NARROW, size_pt: 12.5 } })
+    let top = v.style(ui.Style { gradient: .Some(ui.Gradient { from: ui.Color.srgb(34, 34, 37, 1.0), to: ui.Color.srgb(24, 24, 26, 1.0), vertical: true }), pad: ui.Insets { left: 14.0, right: 14.0, top: 9.0, bottom: 6.0, specified: true } })
+    let back = v.style(ui.Style { bg: .Some(ui.Color.srgb(22, 22, 24, 1.0)) })
+    let n = if on { m.songs.len() } else { 0 }
+    v.stack("list", ui.Box { style: back, w: .Fill, h: .Fill }) { mut v =>
+        // the wheel over all of it
+        v.rect("wheel", ui.Box { w: .Fill, h: .Fill })
+        v.on_input() { move e => match e.kind { .Wheel { dy, .. } => .Send(.List { act: .Roll { by: dy } }), _ => .Pass } }
+        let first = (std.num.max(0.0, s.list.roll) / LINE).to_u64()
+        let off = HEAD + 4.0 - (s.list.roll - first.to_f32() * LINE)
+        for i in first..std.num.min(n, first + ((high - HEAD) / LINE).to_u64() + 2) {
+            let playing = i == m.idx
+            let y = off + (i - first).to_f32() * LINE
+            let song = m.songs[i]
+            let ink = if playing { ui.Color.srgb(82, 240, 212, 1.0) } else { ui.Color.srgb(230, 228, 223, 1.0) }
+            let faint = if playing { ink } else { ui.Color.srgb(141, 139, 134, 1.0) }
+            front.at(mut v, 1.0, "line", i, 0.0, y, wide, LINE) { mut v =>
+                let row = v.style(ui.Style { bg: .Some(if playing { ui.Color.srgb(82, 240, 212, 0.10) } else { ui.Color.srgb(255, 255, 255, 0.0) }), hover_bg: .Some(ui.Color.srgb(255, 255, 255, 0.06)), pressed_bg: .Some(ui.Color.srgb(255, 255, 255, 0.12)) })
+                v.button_box("b", "", .Fixed { pt: wide }, .Fixed { pt: LINE }, row, .List { act: .Song { i } })
+                v.on_input() { move e => match e.kind { .Wheel { dy, .. } => .Send(.List { act: .Roll { by: dy } }), _ => .Pass } }
+                if playing { front.plate(mut v, 1.0, "mark", 0, 0.0, 0.0, 3.0, LINE, ui.Style { bg: .Some(ink) }) }
+                let right = v.style(ui.Style { color: .Some(faint), font: ui.Font { face: front.MONO, size_pt: 13.0, align: .Right } })
+                let left = v.style(ui.Style { color: .Some(ink), font: ui.Font { face: front.NARROW, size_pt: 15.5 } })
+                v.row("t", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: LINE }, align: .Center, gap: 10.0 }) { mut v =>
+                    v.text_box("n", "${if playing && s.loops.playing { "▶ " } else { "" }}${i + 1}.", .Fixed { pt: 58.0 }, .Hug, right)
+                    v.text_box("title", if song.title.is_empty() { if song.yt.is_empty() { w.fill("Track {n}", "n", "${i + 1}") } else { song.yt } } else { song.title }, .Fixed { pt: std.num.max(40.0, wide - 58.0 - 58.0 - 34.0) }, .Fixed { pt: 20.0 }, left)
+                    v.text_box("secs", if song.secs > 0.0 { loops.time(song.secs) } else { "" }, .Fixed { pt: 58.0 }, .Hug, right)
+                }
+            }
+        }
+        if n == 0 { front.at(mut v, 1.0, "none", 0, 14.0, HEAD + 20.0, wide - 28.0, 80.0) { mut v => v.text_box("t", if on { w.t("No list yet: choose PLAYLIST, ALBUM, SONG, FILE or YOUTUBE on the PDL-50.") } else { w.t("The PDL-50 is off.") }, .Fixed { pt: std.num.max(60.0, wide - 28.0) }, .Hug, quiet) } }
+        // the head lies over the lines that roll under it
+        v.col("head", ui.Box { style: top, w: .Fixed { pt: wide }, h: .Fixed { pt: HEAD }, gap: 3.0 }) { mut v =>
+            v.text_box("name", if n == 0 { "PDL-50" } else { m.name }, .Fill, .Fixed { pt: 20.0 }, gold)
+            if n > 0 { v.text_box("info", "${if n == 1 { w.t("1 track") } else { w.fill("{n} tracks", "n", "${n}") }}${if m.artist.is_empty() { "" } else { " · ${m.artist}" }}", .Fill, .Hug, quiet) }
+        }
+        // where one is in a long list
+        let room = high - HEAD
+        let all = n.to_f32() * LINE + 8.0
+        if all > room { let h = std.num.max(24.0, room * room / all); front.plate(mut v, 1.0, "roll", 0, wide - 6.0, HEAD + (room - h) * s.list.roll / std.num.max(1.0, all - room), 4.0, h, ui.Style { radius: 2.0, bg: .Some(ui.Color.srgb(255, 255, 255, 0.22)) }) }
+    }
+}

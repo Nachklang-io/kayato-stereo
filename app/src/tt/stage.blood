@@ -1,0 +1,123 @@
+/// The turntable on the graphics card: what it shows is handed over in parts that move by themselves. A thread of its
+/// own draws a picture for every refresh of the screen, and runs a copy of the mechanics ahead to that moment.
+namespace tt
+
+/// What the drawing thread needs to know.
+pub struct Stage {
+    m: Motion = Motion {},
+    /// Host time at which `m` was right.
+    since: f64 = 0.0,
+    paint: scene.Paint = scene.Paint.Black,
+    bright: f32 = 1.0,
+    /// Counts everything that asks for a new picture although nothing moves.
+    changes: u64 = 0,
+    /// There is a graphics card, and it has the model.
+    ready: bool = false,
+    quit: bool = false,
+}
+/// Parts of the model as the graphics card knows them.
+const DECK: u32 = 0
+const KNOBS: u32 = 1
+const YOKE: u32 = 2
+const DISC: u32 = 3
+const WAND: u32 = 4
+/// Pictures on the model. The labels belong to the sides A and B; which of them faces up is among the numbers of [[look]].
+pub const BADGE: u32 = 0
+pub const LABEL: u32 = 1
+pub const UNDER: u32 = 2
+pub const STICKER: u32 = 3
+pub const STRIP: u32 = 4
+
+/// Opens the stage in the main window and hands over what never changes. False without a graphics card.
+pub fn open_stage(program: [u8], prints: scene.Prints) -> bool needs { host.Sys } {
+    if host.Sys.stage_open(program) == 0 { return false }
+    let deck = scene.Mesh.new()
+    scene.body(mut deck)
+    scene.platter(mut deck)
+    give(DECK, deck)
+    let o = scene.Place.flat(scene.all(0.0))
+    let (yoke, wand) = (scene.Mesh.new(), scene.Mesh.new())
+    scene.yoke(mut yoke, o)
+    scene.wand(mut wand, o)
+    give(YOKE, yoke)
+    give(WAND, wand)
+    show_photo(BADGE, prints.badge)
+    show_photo(STICKER, prints.sticker)
+    show_photo(STRIP, prints.strip)
+    true
+}
+priv fn give(part: u32, m: scene.Mesh) needs { host.Sys } { host.Sys.stage_mesh(part, m.packed().view_of()) }
+pub fn show_photo(slot: u32, p: scene.Photo) needs { host.Sys } { if p.w > 0 { host.Sys.stage_picture(slot, p.px.view_of(), p.w.to_u32(), p.h.to_u32()) } }
+
+/// Draws until the program ends. While nothing moves it only looks now and then whether something does.
+pub fn draw_stage(stage: std.sync.Shared<std.sync.Mutex<Stage>>, high: f32) needs { host.Sys, std.sys.Clock } {
+    let (knobs, size, there): (Option<scene.Knobs>, u64, u64) = (.None, 99, 0)
+    let seen: Option<(Motion, u64, u64)> = .None
+    loop {
+        let (m, since, paint, bright, changes, ready, quit) = std.sync.Shared.with_mutex(stage) { mut s => (s.m, s.since, s.paint, s.bright, s.changes, s.ready, s.quit) }
+        if quit { return }
+        let place = host.Sys.stage_changes()
+        if !ready || (m.still() && seen is .Some(x) && x.0 == m && x.1 == changes && x.2 == place) { std.sys.Clock.sleep(std.time.millis(8)); continue }
+        // waits for a free picture, which paces the loop by the screen
+        if host.Sys.stage_next() == 0 { std.sys.Clock.sleep(std.time.millis(8)); continue }
+        let now = m
+        let _ = now.step(std.num.clamp(host.Sys.clock() - since, 0.0, 0.25).to_f32())
+        if knobs != .Some(now.knobs) {
+            knobs = .Some(now.knobs)
+            let k = scene.Mesh.new()
+            scene.controls(mut k, now.knobs)
+            if now.record == 17 { scene.adapter(mut k) } else { scene.puck(mut k) }
+            give(KNOBS, k)
+        }
+        if size != now.record {
+            size = now.record
+            knobs = .None // the adapter comes and goes with a single
+            if size != 0 && size != there {
+                there = size
+                let d = scene.Mesh.new()
+                scene.disc(mut d, scene.Place.flat(scene.all(0.0)), size)
+                give(DISC, d)
+            }
+        }
+        host.Sys.stage_draw(look(now, paint, bright, high).view_of())
+        seen = .Some((m, changes, place))
+    }
+}
+
+/// The rows of numbers that the program on the graphics card reads; assets/turntable.metal names them.
+pub fn look(m: Motion, paint: scene.Paint, bright: f32, high: f32) -> Vec<f32> {
+    let rows: Vec<f32> = []
+    let f = m.frame_in(high)
+    let l = scene.lens(m.eye(), f)
+    let (_, _, sun) = scene.sun_axes()
+    row(mut rows, l.eye, scene.FAR)
+    row(mut rows, l.right, l.cx)
+    row(mut rows, l.up, l.cy)
+    row(mut rows, l.ahead, l.k)
+    four(mut rows, f.w * f.res, f.h * f.res, m.spin, 0.0)
+    row(mut rows, sun, 0.0)
+    row(mut rows, scene.paint_colour(paint, bright), if paint == .Black { 1.0 } else { 0.0 })
+    // the groove under the raised needle
+    let r = scene.needle_radius(m.yaw)
+    let (outer, inner) = m.grooves()
+    let over = m.record != 0 && m.act == .None && r < outer + 2.0 && r > inner - 4.0
+    let d = scene.needle(m.yaw) - scene.v3(scene.HUB_X, 0.0, scene.HUB_Z)
+    four(mut rows, r, std.f32.atan2(scene.z_of(d), scene.x_of(d)), if over { std.num.clamp((m.lift - 0.15) * 3.0, 0.0, 1.0) } else { 0.0 }, m.titles.to_f32())
+    let (at, all_of_it) = m.disc()
+    let shows = if m.record != 0 { all_of_it } else { 0.0 }
+    let first = if m.record == 17 { 84.0f32 } else { scene.LP_R - 4.0 }
+    four(mut rows, first, if m.titles > 0 { m.radius_at(m.long) - 0.4 } else { inner }, if m.record == 17 { 45.0 } else { 50.0 }, shows)
+    let (side, up, _) = scene.sun_axes()
+    row(mut rows, side, 0.0)
+    row(mut rows, up, 0.0)
+    let o = scene.Place.flat(scene.all(0.0))
+    for p in [o, o, scene.yoke_at(m.yaw), at, scene.wand_at(m.yaw, m.lift * TIP)] { place(mut rows, p) }
+    // the cover's panes, the farthest first
+    for p in scene.panes(scene.LID_OPEN * ease(m.lid)) { row(mut rows, p.at, p.long); row(mut rows, p.u, p.wide); row(mut rows, p.w, 0.0); row(mut rows, p.n, 0.0) }
+    for i in 0..CUTS { rows.push(m.radius_at(m.starts[i])) }
+    four(mut rows, if m.record != 0 && m.act == .None { 1.0 } else { 0.0 }, if m.record == 17 { 87.2 } else { scene.LP_R }, if m.back { 1.0 } else { 0.0 }, 0.0)
+    rows
+}
+priv fn four(mut to: Vec<f32>, a: f32, b: f32, c: f32, d: f32) { for x in [a, b, c, d] { to.push(x) } }
+priv fn row(mut to: Vec<f32>, v: simd<f32, 4>, w: f32) { four(mut to, scene.x_of(v), scene.y_of(v), scene.z_of(v), w) }
+priv fn place(mut to: Vec<f32>, p: scene.Place) { for v in [p.at, p.ex, p.ey, p.ez] { row(mut to, v, 0.0) } }

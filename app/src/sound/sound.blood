@@ -1,0 +1,340 @@
+/// The two helpers beside the window: one plays what the engine renders, one decodes files. Both share
+/// the [[Studio]] with the window and hold its lock only for moments.
+namespace sound
+
+/// Files to load for a unit; `back`: they belong to what lay in the units when the program ended.
+pub struct Want { unit: front.Unit, files: Vec<str>, back: bool = false }
+/// One title: decoded, with its number in the engine, or with its address at Spotify. The engine then plays
+/// silence of the same length, and the Spotify app follows.
+pub struct Track { title: str, clip: u64 = 0, secs: f64, uri: str = "", file: str = "" }
+/// What came of a [[Want]]: the files that could be read, in their order.
+pub struct Got { unit: front.Unit, tracks: Vec<Track>, files: Vec<str> = [], back: bool = false }
+
+/// A recording that is being made. The recorder takes the sound from the record head as it comes, keeps it
+/// for the cassette and writes it to an MP3 file.
+priv struct Reel { id: u64, name: str, rest: Vec<f32> = [], closed: bool = false }
+/// A finished recording; under 0.2 seconds nothing was kept.
+pub struct Taken { id: u64, clip: u64, frames: u64, marks: Vec<f64>, title: str, file: str = "" }
+
+pub struct Studio {
+    engine: engine.Engine,
+    want: Vec<Want> = [],
+    got: Vec<Got> = [],
+    priv reels: Vec<Reel> = [],
+    taken: Vec<Taken> = [],
+    /// Folder of the recordings; empty: they are kept on the cassette only.
+    folder: str = "",
+    /// Why the last recording could not be written.
+    unsaved: str = "",
+    /// The loader has files in hand that no unit holds yet.
+    busy: bool = false,
+    /// The program ends: both helpers stop.
+    quit: bool = false,
+    /// What comes in and goes out besides the main output, as it is wanted, and how it does: -1 off, 0 running,
+    /// 1 waiting for a permission, 2 not permitted, 3 to 5 not possible.
+    radio: radio.Desk = radio.Desk {}, lines: Lines = Lines {}, mac: i32 = -1, aux: i32 = -1,
+    /// The Spotify app of this Mac plays into the stack: then its own volume stays full and the amplifier sets the level.
+    carries: bool = false,
+    /// The sound output's error, or 0.
+    fault: i32 = 0,
+}
+pub fn Studio.new() -> Studio { Studio { engine: engine.Engine.new() } }
+
+/// The record head comes on; everything from now on belongs to recording `id`.
+pub fn Studio.open_take(mut s: Studio, id: u64, name: str) {
+    s.reels.push(Reel { id, name: name.clone() })
+    s.engine.deck.taken = []
+    s.engine.deck.tapped = 0
+    s.engine.deck.tap = true
+}
+/// The record head goes off.
+pub fn Studio.close_take(mut s: Studio) {
+    s.engine.deck.tap = false
+    if s.reels.is_empty() { return }
+    let last = s.reels.len() - 1
+    std.mem.swap(mut s.reels[last].rest, mut s.engine.deck.taken)
+    s.reels[last].closed = true
+}
+
+/// Sound lines besides the main output.
+@derive(Eq)
+pub struct Lines {
+    /// The sound of all other apps goes through the stack.
+    mac: bool = false,
+    /// Sound card input, by identifier; empty: closed.
+    aux: str = "", left: u32 = 1, right: u32 = 2,
+    /// Output for the loudspeakers, a second one that plays the same, and one for the headphones; empty: the Mac's own.
+    out: str = "", second: str = "", phones: str = "",
+}
+/// Has the lines as they are wanted. A line that failed is not tried again until something else is wanted.
+priv struct Desk { now: Lines = Lines {}, tried_mac: bool = false, tried_aux: bool = false, sides: [bool; 2] = [false, false], asked: u64 = 0, spotify: bool = false }
+priv fn Desk.follow(mut d: Desk, studio: std.sync.Shared<std.sync.Mutex<Studio>>) needs { host.Sys } {
+    let want = std.sync.Shared.with_mutex(studio) { mut s => s.lines.clone() }
+    if want.out != d.now.out {
+        if !want.out.is_empty() { let _ = host.Sys.out_default(std.bytes.of_str(want.out).view_of()) }
+        // the other apps' sound is taken at the output in use: begin anew there
+        if d.tried_mac && host.Sys.feed_state(0) == 0 { host.Sys.feed_stop(0); d.tried_mac = false }
+    }
+    if !want.mac && d.tried_mac { host.Sys.feed_stop(0); d.tried_mac = false }
+    if want.mac && !d.tried_mac { d.tried_mac = true; let _ = host.Sys.apps_start(); std.sync.Shared.with_mutex(studio) { mut s => s.engine.mac.reset() } }
+    if d.tried_aux && (want.aux != d.now.aux || want.left != d.now.left || want.right != d.now.right) { host.Sys.feed_stop(1); d.tried_aux = false }
+    if !want.aux.is_empty() && !d.tried_aux { d.tried_aux = true; let _ = host.Sys.input_start(std.bytes.of_str(want.aux).view_of(), want.left, want.right); std.sync.Shared.with_mutex(studio) { mut s => s.engine.aux.reset() } }
+    for i in 0..2u64 {
+        let (new, old) = if i == 0 { (want.second.clone(), d.now.second.clone()) } else { (want.phones.clone(), d.now.phones.clone()) }
+        if new == old { continue }
+        host.Sys.side_close(i.to_u32())
+        d.sides[i] = !new.is_empty() && host.Sys.side_open(i.to_u32(), std.bytes.of_str(new).view_of(), engine.RATE.to_u32(), engine.BLOCK.to_u32(), AHEAD) == 0
+    }
+    d.now = move want
+    let (mac, aux) = (if d.tried_mac { host.Sys.feed_state(0) } else { -1 }, if d.tried_aux { host.Sys.feed_state(1) } else { -1 })
+    // the system's list of programs with sound takes a while: every two seconds will do
+    if d.asked % 10 == 0 || mac != 0 { d.spotify = mac == 0 && host.Sys.apps_spotify() != 0 }
+    d.asked += 1
+    let carries = d.spotify
+    let (r0, r1) = (host.Sys.feed_rate(0), host.Sys.feed_rate(1))
+    std.sync.Shared.with_mutex(studio) { mut s =>
+        s.mac = mac; s.aux = aux; s.carries = carries; s.engine.apart = d.sides[1]
+        if r0 > 0.0 { s.engine.mac.rate = r0 }
+        if r1 > 0.0 { s.engine.aux.rate = r1 }
+    }
+}
+
+/// Eight buffers of 256 frames: 43 ms ahead of the loudspeaker.
+const AHEAD: u32 = 8
+
+/// Renders and plays until the program ends. A device that went away is opened again.
+pub fn play(studio: std.sync.Shared<std.sync.Mutex<Studio>>) needs { host.Sys, std.sys.Clock } {
+    let b = engine.zeros(engine.BLOCK * 2)
+    let (open, turn): (bool, u64) = (false, 0)
+    let desk = Desk {}
+    let part: [f32; 4096] = [0.0; 4096]
+    let ears = engine.zeros(engine.BLOCK * 2)
+    loop {
+        // five times a second
+        if turn % 38 == 0 { desk.follow(studio) }
+        turn += 1
+        let quit = std.sync.Shared.with_mutex(studio) { mut s => s.quit }
+        if quit { break }
+        if !open {
+            let e = host.Sys.out_open(engine.RATE.to_u32(), engine.BLOCK.to_u32(), AHEAD)
+            std.sync.Shared.with_mutex(studio) { mut s => s.fault = e }
+            if e != 0 { std.sys.Clock.sleep(std.time.millis(1000)); continue }
+            open = true
+        }
+        engine.clear(mut b)
+        for i in 0..2u64 {
+            if !(if i == 0 { desk.tried_mac } else { desk.tried_aux }) { continue }
+            let n = host.Sys.feed_read(i.to_u32(), mut part)
+            if n > 0 { std.sync.Shared.with_mutex(studio) { mut s => if i == 0 { s.engine.mac.add(part[0..n.to_u64()]) } else { s.engine.aux.add(part[0..n.to_u64()]) } } }
+        }
+        std.sync.Shared.with_mutex(studio) { mut s => s.engine.render(mut b); if desk.sides[1] { engine.copy(mut ears, s.engine.phones) } }
+        if desk.sides[0] { host.Sys.side_push(0, b) }
+        if desk.sides[1] { host.Sys.side_push(1, ears) }
+        if host.Sys.out_push(b) != 0 { host.Sys.out_close(); open = false }
+    }
+    host.Sys.feed_stop(0); host.Sys.feed_stop(1); host.Sys.side_close(0); host.Sys.side_close(1)
+    if open { host.Sys.out_close() }
+}
+
+/// Follows the tuner to its stations, and answers questions to the directory, until the program ends.
+pub fn tune(studio: std.sync.Shared<std.sync.Mutex<Studio>>) needs { host.Sys, std.sys.Clock } {
+    let on: Vec<radio.Reception> = [] // none or one
+    let turn: u64 = 0
+    let sent: f64 = 0.0
+    loop {
+        let (quit, wait, wish): (bool, bool, Option<radio.Wish>) = (false, false, .None)
+        std.sync.Shared.with_mutex(studio) { mut s =>
+            quit = s.quit; wish = s.radio.wish.clone()
+            // four seconds in hand are enough: the station is held back
+            wait = s.engine.tuner.queue.len() > 4 * 96000
+        }
+        let now = if wish is .Some(w) { w.turn } else { 0 }
+        if quit || now != turn {
+            for r in 0..on.len() { on[r].close() }
+            on = []
+            if quit { return }
+            turn = now
+            std.sync.Shared.with_mutex(studio) { mut s => s.engine.tuner.queue = std.VecDeque.new(); s.engine.tuner.flowing = false; s.radio.turn = turn; s.radio.title = ""; s.radio.sub = ""; s.radio.state = if turn == 0 { .Silent } else { .Coming } }
+            if wish is .Some(w) {
+                let sub = ""
+                match try radio.receive(w, mut sub) {
+                    .Ok(r) => { on.push(move r); sent = host.Sys.clock(); std.sync.Shared.with_mutex(studio) { mut s => s.radio.sub = sub.clone() } },
+                    .Err(_) => std.sync.Shared.with_mutex(studio) { mut s => s.radio.state = .Failed },
+                }
+            }
+        }
+        let gone = false
+        if !on.is_empty() && !wait {
+            let pcm: Vec<f32> = []
+            gone = !on[0].take(mut pcm)
+            if !pcm.is_empty() { sent = host.Sys.clock() }
+            if host.Sys.clock() - sent > 8.0 { gone = true } // it sends nothing any more
+            let title = on[0].title()
+            std.sync.Shared.with_mutex(studio) { mut s =>
+                for x in pcm { s.engine.tuner.queue.push_back(x) }
+                if on[0].heard { s.radio.state = .Playing }
+                if s.radio.title != title { s.radio.title = move title }
+                if gone { s.radio.state = .Failed }
+            }
+            if gone { on[0].close() }
+        }
+        if gone { on = [] }
+        std.sys.Clock.sleep(std.time.millis(if wait || on.is_empty() { 40 } else { 15 }))
+    }
+}
+
+/// Helper that asks the directory of stations. It has a thread of its own so that a long search does not hold up the
+/// station that plays.
+pub fn look_up(studio: std.sync.Shared<std.sync.Mutex<Studio>>) needs { host.Sys, std.sys.Clock } {
+    loop {
+        let (quit, ask): (bool, Option<radio.Ask>) = (false, .None)
+        std.sync.Shared.with_mutex(studio) { mut s =>
+            quit = s.quit
+            if !s.radio.asks.is_empty() { ask = .Some(s.radio.asks.remove(0) catch { _ => return }); s.radio.busy = true }
+        }
+        if quit { return }
+        if move ask is .Some(a) {
+            let home = ""
+            let got = try radio.answer(a, mut home)
+            std.sync.Shared.with_mutex(studio) { mut s =>
+                s.radio.busy = !s.radio.asks.is_empty(); s.radio.answers += 1
+                match move got { .Ok(l) => { if home.is_empty() { s.radio.list = move l }; s.radio.note = "" }, .Err(e) => { s.radio.note = e.text.clone(); s.radio.list = [] } }
+                if !home.is_empty() { s.radio.home = home.clone() }
+            }
+        }
+        std.sys.Clock.sleep(std.time.millis(40))
+    }
+}
+
+/// Title of a file: its name without folder and ending.
+pub fn title_of(path: str) -> str {
+    let from = try { std.text.rfind(path, "/")? + 1 } catch { _ => 0 }
+    let name = path[from..path.len()]
+    let dot = std.text.rfind(name, ".") catch { _ => 0 }
+    let end = if dot > 0 { dot } else { name.len() }
+    "${name[0..end]}"
+}
+
+/// Decodes what the units ask for until the program ends.
+pub fn load(studio: std.sync.Shared<std.sync.Mutex<Studio>>) needs { host.Sys, std.sys.Clock } {
+    loop {
+        let quit = false
+        let job: Option<Want> = .None
+        std.sync.Shared.with_mutex(studio) { mut s =>
+            quit = s.quit
+            if !s.want.is_empty() { s.busy = true;  job = .Some(s.want.remove(0) catch { _ => return }) }
+        }
+        if quit { return }
+        let .Some(w) = move job else { std.sys.Clock.sleep(std.time.millis(50)); continue }
+        let tracks: Vec<Track> = []
+        for f in w.files {
+            let .Some(pcm) = host.decode(f) else { continue }
+            let secs = (pcm.len() / 2).to_f64() / 48000.0
+            let clip = std.sync.Shared.with_mutex(studio) { mut s => s.engine.add(move pcm) }
+            tracks.push(Track { title: title_of(f), clip, secs, file: f.clone() })
+        }
+        std.sync.Shared.with_mutex(studio) { mut s => s.busy = false; s.got.push(Got { unit: w.unit, tracks: move tracks, files: w.files.clone(), back: w.back }) }
+    }
+}
+
+/// Where the recorder stands with one recording.
+priv struct Tape {
+    id: u64, path: str = "", fault: str = "",
+    coder: mp3.Encoder,
+    pcm: Vec<i16> = [],
+}
+/// Adds sound to the tape and to its file.
+priv fn Tape.add(mut t: Tape, x: Vec<f32>, last: bool) needs { std.sys.Fs } {
+    let out = std.bytes.Bytes.new()
+    for v in x { t.pcm.push((std.num.clamp(v, -1.0, 1.0) * 32767.0).to_i16()) }
+    t.coder.push(x, mut out)
+    if last { t.coder.finish(mut out) }
+    if t.path.is_empty() || !t.fault.is_empty() { return }
+    append(t.path, out.view_of()) catch { e => t.fault = "${e}" }
+}
+priv fn append(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let f = std.sys.Fs.open(path, .Append)?
+    std.sys.Fs.write_all(f, bytes) catch { e => { std.sys.Fs.close(move f) catch { _ => {} }; fail e } }
+    std.sys.Fs.close(move f)?
+}
+/// Pauses of more than 1.5 seconds end here, in seconds: beginnings for the music search.
+priv fn pauses(pcm: Vec<i16>) -> Vec<f64> {
+    let marks: Vec<f64> = []
+    let (quiet, win): (f64, u64) = (0.0, 2400)
+    let n = pcm.len() / 2
+    let i: u64 = 0
+    while i + win < n {
+        let sum: f32 = 0.0
+        for j in 0..win / 4 { let v = pcm[(i + j * 4) * 2].to_f32() / 32768.0; sum += v * v }
+        if std.f32.sqrt(sum / (win / 4).to_f32()) < 0.004 { quiet += 0.05 } else {
+            if quiet > 1.5 && i > 48000 { marks.push(i.to_f64() / 48000.0) }
+            quiet = 0.0
+        }
+        i += win
+    }
+    marks
+}
+/// A new file for a recording, with its tag; empty when nothing can be written.
+priv fn new_file(folder: str, name: str, mut fault: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    if folder.is_empty() { return "" }
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        let at = std.time.format_civil(std.time.local(std.sys.Clock.wall())?, "%Y-%m-%d %H-%M-%S")
+        let clean = std.text.replace(std.text.replace(name, "/", "-"), ":", "-")
+        let path = "${folder}/${clean} ${at}.mp3"
+        let f = std.sys.Fs.open(path, .CreateNew)?
+        std.sys.Fs.close(move f)?
+        append(path, mp3.id3(name, "KAYATO CT-737").view_of())?
+        path
+    } catch { e => { fault = "${e}"; "" } }
+}
+
+/// Follows the record head until the program ends, and finishes what is still open then.
+pub fn record(studio: std.sync.Shared<std.sync.Mutex<Studio>>) needs { std.sys.Fs, std.sys.Clock } {
+    let tape: Option<Tape> = .None
+    loop {
+        let (id, name, folder, closed, quit) = (0u64, "", "", false, false)
+        let x: Vec<f32> = []
+        std.sync.Shared.with_mutex(studio) { mut s =>
+            quit = s.quit
+            if !s.reels.is_empty() {
+                id = s.reels[0].id; name = s.reels[0].name.clone(); folder = s.folder.clone(); closed = s.reels[0].closed
+                if closed { std.mem.swap(mut x, mut s.reels[0].rest) } else { std.mem.swap(mut x, mut s.engine.deck.taken) }
+            }
+        }
+        if id == 0 {
+            if quit { return }
+            std.sys.Clock.sleep(std.time.millis(100)); continue
+        }
+        let t = move tape ?? Tape { id, coder: mp3.Encoder.new(48000) }
+        tape = .None
+        if t.pcm.is_empty() && t.path.is_empty() && t.fault.is_empty() { t.path = new_file(folder, name, mut t.fault) }
+        t.add(x, closed)
+        if !closed { tape = .Some(move t); std.sys.Clock.sleep(std.time.millis(100)); continue }
+        let frames = t.pcm.len() / 2
+        if frames < 9600 && !t.path.is_empty() { std.sys.Fs.remove(t.path) catch { _ => {} } } // an empty recording leaves no file
+        let title = if t.path.is_empty() { name } else { title_of(t.path) }
+        let marks = pauses(t.pcm)
+        let file = if t.fault.is_empty() { t.path.clone() } else { "" }
+        let Tape { pcm, fault, .. } = move t
+        std.sync.Shared.with_mutex(studio) { mut s =>
+            engine.drop_at(mut s.reels, 0)
+            let clip = s.engine.add(move pcm)
+            s.taken.push(Taken { id, clip, frames, marks: move marks, title: move title, file })
+            s.unsaved = move fault
+        }
+    }
+}
+
+/// Without files and threads, for tests: is every recording finished, and the way to finish one.
+pub fn Studio.reels_done(s: Studio) -> bool { s.reels.is_empty() }
+pub fn Studio.finish_reel(mut s: Studio) {
+    let t = Tape { id: s.reels[0].id, coder: mp3.Encoder.new(48000) }
+    for v in s.reels[0].rest { t.pcm.push((v * 32767.0).to_i16()) }
+    let marks = pauses(t.pcm)
+    let frames = t.pcm.len() / 2
+    let Tape { id, pcm, .. } = move t
+    let clip = s.engine.add(move pcm)
+    s.taken.push(Taken { id, clip, frames, marks: move marks, title: s.reels[0].name.clone() })
+    engine.drop_at(mut s.reels, 0)
+}

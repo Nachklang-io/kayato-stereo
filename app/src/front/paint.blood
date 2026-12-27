@@ -1,0 +1,454 @@
+/// The fixed parts of a front as one picture, drawn once for each size at the screen's own pixels: brushed metal,
+/// keys, knobs, glass and feet, all in the light of the same lamp up on the left. The lettering lies over it.
+namespace front
+
+/// A colour from 0 to 255 a channel.
+@derive(Copy)
+priv struct Tone { r: f32, g: f32, b: f32 }
+priv fn tone(r: f32, g: f32, b: f32) -> Tone { Tone { r, g, b } }
+priv fn grey(v: f32) -> Tone { Tone { r: v, g: v, b: v } }
+priv fn Tone.by(t: Tone, k: f32) -> Tone { Tone { r: t.r * k, g: t.g * k, b: t.b * k } }
+priv fn Tone.to(a: Tone, b: Tone, t: f32) -> Tone { Tone { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t } }
+
+priv fn soft(lo: f32, hi: f32, x: f32) -> f32 { let t = std.num.clamp((x - lo) / (hi - lo), 0.0, 1.0); t * t * (3.0 - 2.0 * t) }
+priv fn bump(x: f32, at: f32, wide: f32) -> f32 { let t = (x - at) / wide; std.f32.exp(0.0 - t * t) }
+/// A number from 0 to 1 that always belongs to the same place.
+@overflow(wrap)
+priv fn speck(n: u32) -> f32 {
+    let x = (n + 77u32) * 2654435761u32
+    x = (x ^ (x >> 15)) * 2246822519u32
+    ((x ^ (x >> 13)) & 65535).to_f32() / 65535.0
+}
+
+/// A picture in the making: `k` pixels a point; each pixel has its colour and how much it covers.
+priv struct Easel { w: u64, h: u64, k: f32, px: Vec<f32> }
+@inline
+priv fn Easel.lay(mut e: Easel, i: u64, c: Tone, a: f32) {
+    let was = e.px[i + 3]
+    let whole = a + was * (1.0 - a)
+    if a <= 0.0 || whole <= 0.0 { return }
+    let t = a / whole
+    e.px[i] += (c.r - e.px[i]) * t
+    e.px[i + 1] += (c.g - e.px[i + 1]) * t
+    e.px[i + 2] += (c.b - e.px[i + 2]) * t
+    e.px[i + 3] = whole
+}
+/// Distance into a rounded box from its edge; negative outside.
+@inline
+priv fn inside(x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {
+    let qx = std.f32.abs(x - w * 0.5) - w * 0.5 + r
+    let qy = std.f32.abs(y - h * 0.5) - h * 0.5 + r
+    let (ox, oy) = (std.num.max(qx, 0.0), std.num.max(qy, 0.0))
+    r - std.num.min(std.num.max(qx, qy), 0.0) - std.f32.sqrt(ox * ox + oy * oy)
+}
+/// Goes over every pixel within `more` points of a rounded box: place in the box in points, distance from its edge.
+/// The body gives colour and strength.
+@inline
+priv fn Easel.over(mut e: Easel, x: f32, y: f32, w: f32, h: f32, r: f32, more: f32, body: |f32, f32, f32| -> (Tone, f32)) {
+    let x0 = std.num.max(0.0, (x - more) * e.k).to_u64()
+    let y0 = std.num.max(0.0, (y - more) * e.k).to_u64()
+    let x1 = std.num.min(e.w, std.num.max(0.0, (x + w + more) * e.k + 1.0).to_u64())
+    let y1 = std.num.min(e.h, std.num.max(0.0, (y + h + more) * e.k + 1.0).to_u64())
+    for j in y0..y1 {
+        let v = (j.to_f32() + 0.5) / e.k - y
+        for i in x0..x1 {
+            let u = (i.to_f32() + 0.5) / e.k - x
+            let d = inside(u, v, w, h, r)
+            if d < 0.0 - more - 1.0 { continue }
+            let (c, a) = body(u, v, d)
+            e.lay((j * e.w + i) * 4, c, a)
+        }
+    }
+}
+/// A filled box with a smooth edge.
+@inline
+priv fn Easel.fill(mut e: Easel, x: f32, y: f32, w: f32, h: f32, r: f32, body: |f32, f32, f32| -> (Tone, f32)) {
+    let k = e.k
+    e.over(x, y, w, h, r, 1.0 / k) { u, v, d => let (c, a) = body(u, v, d); (c, a * std.num.clamp(d * k + 0.5, 0.0, 1.0)) }
+}
+/// The soft shadow of a box that stands `blur` points off the metal.
+priv fn Easel.shadow(mut e: Easel, x: f32, y: f32, w: f32, h: f32, r: f32, blur: f32, strong: f32) {
+    e.over(x, y, w, h, r, blur) { _, _, d => (grey(0.0), strong * soft(0.0 - blur, blur, d)) }
+}
+
+/// The metal of a finish: the front from its upper to its lower edge, keys from light to dark, and the seam round them.
+priv struct Coat { up: Tone, low: Tone, key_up: Tone, key_low: Tone, seam: Tone, cap: Tone, dark: bool, grain: f32, by: f32 }
+priv fn Coat.of(l: Look) -> Coat {
+    let b = l.bright
+    let grain = l.contrast * std.num.min(1.0, b)
+    match l.finish {
+        .Black => Coat { up: tone(38.0, 38.0, 41.0).by(b), low: tone(19.0, 19.0, 21.0).by(b), key_up: tone(56.0, 56.0, 59.0), key_low: tone(25.0, 25.0, 27.0), seam: grey(3.0), cap: tone(33.0, 33.0, 36.0), dark: true, grain, by: std.num.min(b, 1.6) },
+        .Silver => Coat { up: tone(222.0, 222.0, 220.0).by(b), low: tone(176.0, 176.0, 174.0).by(b), key_up: tone(238.0, 238.0, 236.0), key_low: tone(166.0, 166.0, 164.0), seam: tone(62.0, 62.0, 62.0), cap: tone(196.0, 196.0, 194.0), dark: false, grain, by: b },
+        .Gold => Coat { up: tone(228.0, 212.0, 172.0).by(b), low: tone(180.0, 160.0, 112.0).by(b), key_up: tone(242.0, 229.0, 196.0), key_low: tone(174.0, 152.0, 100.0), seam: tone(70.0, 58.0, 32.0), cap: tone(204.0, 186.0, 142.0), dark: false, grain, by: b },
+    }
+}
+
+/// The brushed sheet. The lines run across, so the lamp and the window draw out into upright bands of light.
+priv fn Easel.sheet(mut e: Easel, x: f32, y: f32, w: f32, h: f32, c: Coat, seed: u32) {
+    let k = e.k
+    // long streaks: for each row of pixels a chain of random strengths that run into each other
+    let step = 150.0f32
+    e.fill(x, y, w, h, 4.0) { u, v, d =>
+        let row = ((v + 40.0) * k).to_u32()
+        let at = u / step + speck(row * 7 + seed)
+        let i = at.to_u32()
+        let f = at - i.to_f32()
+        let s = f * f * (3.0 - 2.0 * f)
+            let run = (speck(row * 64 + i + seed) * (1.0 - s) + speck(row * 64 + i + 1 + seed) * s - 0.5) * 0.9 + (speck(row + seed * 3) - 0.5) * 0.9
+        let t = u / w
+        let glare = bump(t, 0.20, 0.13) + 0.55 * bump(t, 0.47, 0.05) + 0.85 * bump(t, 0.80, 0.16)
+        let base = c.up.to(c.low, v / h)
+        let light = (if c.dark { 13.0 } else { 20.0 }) * glare * (1.0 - 0.45 * v / h) * (1.0 + run * 0.5) * c.by
+        let n = run * (if c.dark { 6.5 } else { 11.0 }) * c.grain + (speck(row * 4099 + (u * k).to_u32()) - 0.5) * 1.6
+        // the bevel: its upper side catches the lamp, its lower side lies in the dark
+        let edge = 1.0 - soft(0.6, 1.8, d)
+        let bevel = if v < 2.0 { (if c.dark { 62.0 } else { 30.0 }) * (0.55 + 0.45 * glare) } else if v > h - 2.4 { if c.dark { -16.0 } else { -70.0 } } else if u < 3.0 { if c.dark { 22.0 } else { 14.0 } } else { if c.dark { -4.0 } else { -40.0 } }
+        let q = light + n + edge * bevel * std.num.min(1.0, c.by)
+        (tone(std.num.max(0.0, base.r + q), std.num.max(0.0, base.g + q), std.num.max(0.0, base.b + q)), 1.0)
+    }
+}
+
+/// A key in its opening: a dark gap all round, a rounded upper edge that catches the light, a slightly arched face.
+priv fn Easel.key(mut e: Easel, q: Part, c: Coat) {
+    let (x, y, w, h) = (q.x, q.y, q.w, q.h)
+    let r: f32 = if h < 13.0 { 1.4 } else { 2.0 }
+    if q.kind != .Rock { // a rocker lies in a bed of its own
+        e.fill(x - 1.4, y - 1.2, w + 2.8, h + 3.0, r + 1.2) { _, v, _ => (c.seam.to(grey(if c.dark { 58.0 } else { 235.0 }), soft(h + 1.2, h + 3.0, v) * 0.8), 0.95) }
+        e.shadow(x + 1.0, y + 2.0, w, h, r, 2.6, 0.55)
+    }
+    let k = e.k
+    let rock = q.kind == .Rock
+    let power = q.id.ends_with("Power")
+    e.fill(x, y, w, h, r) { u, v, d =>
+        let t = v / h
+        // the face of a key falls away below its upper edge; a rocker's halves both dip towards its middle
+        let arch = if rock { (if q.id.ends_with("d") || q.id.ends_with("Dn") { t } else { 1.0 - t }) * 0.78 - 0.24 } else { let a = 1.0 - t; 0.42 * a + 0.58 * a * a }
+        let base = c.key_low.to(c.key_up, std.num.clamp(arch, -0.3, 1.0)).by(if power && c.dark { 0.72 } else { 1.0 })
+        let sheen = (if c.dark { 5.0 } else { 16.0 }) * bump(u / w, 0.3, 0.34) * (1.0 - t)
+        let n = (speck((v * k).to_u32() * 13 + (x * 3.0).to_u32()) - 0.5) * (if c.dark { 4.0 } else { 7.0 })
+        let rim = 1.0 - soft(0.4, 1.7, d)
+        let up = if v < u && v < w - u && v < h * 0.5 { if c.dark { 38.0 } else { 26.0 } } else if v > h - 2.0 { if c.dark { -12.0 } else { -60.0 } } else if u < 2.0 { if c.dark { 9.0 } else { 10.0 } } else { if c.dark { -8.0 } else { -34.0 } }
+        let s = sheen + n + rim * up * (if rock { 0.35 } else { 1.0 })
+        (tone(std.num.max(0.0, base.r + s), std.num.max(0.0, base.g + s), std.num.max(0.0, base.b + s)), 1.0)
+    }
+    if power { // the bright line across a power key
+        e.fill(x + w * 0.22, y + h * 0.46, w * 0.56, 2.0, 1.0) { _, _, _ => (grey(if c.dark { 187.0 } else { 90.0 }), 0.78) }
+    }
+}
+
+/// A turned knob: a long soft shadow, the gap in the metal, a fluted skirt, a polished chamfer, and a spun face on
+/// which the light stands in two fans, whichever way the knob is turned.
+priv fn Easel.knob(mut e: Easel, x: f32, y: f32, d: f32, c: Coat, smooth: bool) {
+    let r = d * 0.5
+    let k = e.k
+    let high = std.num.min(16.0, 4.0 + r * 0.16)
+    e.shadow(x + high * 0.25, y + high * 0.95, d, d, r, high * 1.1, if c.dark { 0.75 } else { 0.42 })
+    e.shadow(x - 1.0, y + 1.0, d + 2.0, d + 2.0, r + 1.0, 3.5, 0.6)
+    e.fill(x - 2.6, y - 2.6, d + 5.2, d + 5.2, r + 2.6) { _, v, g => (c.seam.to(grey(if c.dark { 66.0 } else { 240.0 }), (1.0 - soft(0.0, 1.3, g)) * soft(0.5, 1.0, v / d)), 1.0) }
+    // flutes only as fine as the screen can show them
+    let flutes = std.f32.floor(std.num.min(6.2831855 * r / 3.0, 6.2831855 * r * k / 4.0))
+    let deep: f32 = if r > 36.0 { 0.91 } else { 0.82 }
+    e.fill(x, y, d, d, r) { u, v, _ =>
+        let (dx, dy) = ((u - r) / r, (v - r) / r)
+        let q = std.f32.sqrt(dx * dx + dy * dy)
+        let (nx, ny) = (dx / std.num.max(q, 0.001), dy / std.num.max(q, 0.001))
+        let face = nx * -0.45 + ny * -0.893 // towards the lamp
+        let turn = std.f32.atan2(ny, nx)
+        let mouth = 1.5 / (r * k)
+        let skirt = {
+            let l = std.num.max(0.0, face) * std.num.max(0.0, face)
+            let ribs = 0.5 + 0.5 * std.f32.cos(turn * flutes)
+            let round = soft(1.0, 0.93, q)
+            if smooth { (0.24 + 0.55 * l) * (0.5 + 0.5 * round) } else { (0.22 + 0.95 * l + 0.16 * bump(face, -0.75, 0.2)) * (0.5 + 0.7 * ribs) * (0.55 + 0.45 * round) }
+        }
+        let ring = { let l = std.num.max(0.0, face); 0.62 + 1.9 * l * l * l + 0.35 * bump(face, -0.95, 0.14) }
+        let fan = {
+            // turned lines mirror the lamp in two fans opposite each other
+            let a = std.f32.abs(nx * 0.62 + ny * -0.785)
+            let b = std.f32.abs(nx * 0.97 + ny * 0.24)
+            let (a2, b2) = (a * a, b * b)
+            let line = speck((q * r * k).to_u32() * 31 + (r * 7.0).to_u32()) - 0.5
+            let (a8, b8) = (a2 * a2 * a2 * a2, b2 * b2 * b2 * b2)
+            0.92 + (0.24 * a8 * a2 + 0.12 * b8 * b8) * soft(0.02, 0.35, q) * (1.0 + line * 0.5) + line * 0.06 + 0.16 * (0.0 - dy)
+        }
+        let s = soft(deep - mouth, deep + mouth, q)
+        let edge = soft(deep - 0.045 - mouth, deep - 0.045 + mouth, q)
+        let v = (fan * (1.0 - edge) + ring * edge) * (1.0 - s) + skirt * s
+        let base = if c.dark { c.cap.by(v) } else { c.cap.by(0.62 + 0.40 * v) }
+        (tone(std.num.min(255.0, base.r), std.num.min(255.0, base.g), std.num.min(255.0, base.b)), 1.0)
+    }
+}
+
+/// A small polished gold button, and a phones socket with its gold ring.
+priv fn Easel.round(mut e: Easel, x: f32, y: f32, d: f32) {
+    let r = d * 0.5
+    e.shadow(x + 0.6, y + 1.8, d, d, r, 2.4, 0.7)
+    e.fill(x - 1.0, y - 1.0, d + 2.0, d + 2.0, r + 1.0) { _, _, _ => (grey(6.0), 0.9) }
+    e.fill(x, y, d, d, r) { u, v, _ =>
+        let (dx, dy) = ((u - r) / r, (v - r) / r)
+        let q = dx * dx + dy * dy
+        let up = std.f32.sqrt(std.num.max(0.0, 1.0 - q * 0.86))
+        let l = std.num.max(0.0, dx * -0.36 + dy * -0.62 + up * 0.70)
+        let l8 = l * l * l * l * l * l * l * l
+        let b = tone(107.0, 78.0, 28.0).to(tone(236.0, 200.0, 128.0), soft(0.05, 1.0, l))
+        (b.to(tone(255.0, 246.0, 214.0), std.num.min(1.0, l8 * l8 * 0.6)), 1.0)
+    }
+}
+priv fn Easel.jack(mut e: Easel, x: f32, y: f32, d: f32) {
+    let r = d * 0.5 - 1.0
+    e.shadow(x + 1.0, y + 2.6, r * 2.0, r * 2.0, r, 3.0, 0.7)
+    e.fill(x + 1.0, y + 1.0, r * 2.0, r * 2.0, r) { u, v, _ =>
+        let (dx, dy) = ((u - r) / r, (v - r) / r)
+        let q = std.f32.sqrt(dx * dx + dy * dy)
+        let hole = (d * 0.5 - 7.0) / r
+        if q < hole { // the dark barrel, with the contact springs at its far side
+            let deep = soft(hole * 0.5, hole, q)
+            return (grey(3.0).to(tone(70.0, 54.0, 26.0), deep * deep * std.num.max(0.0, dy) * 0.9), 1.0)
+        }
+        // the ring is round in section: outside it faces the lamp above, inside it faces it below
+        let s = (q - hole) / (1.0 - hole) * 2.0 - 1.0
+        let (nx, ny) = (dx / q * s, dy / q * s)
+        let up = std.f32.sqrt(std.num.max(0.0, 1.0 - s * s))
+        let l = std.num.max(0.0, nx * -0.4 + ny * -0.7 + up * 0.6)
+        let l6 = l * l * l * l * l * l
+        (tone(205.0, 164.0, 86.0).by(0.42 + 0.78 * l).to(tone(255.0, 244.0, 208.0), std.num.min(1.0, l6 * l6 * 0.9)), 1.0)
+    }
+}
+
+/// A display behind glass: let into the metal, lit by nothing but what shines through, with the window in its surface.
+priv fn Easel.glass(mut e: Easel, q: Part, c: Coat) {
+    let (x, y, w, h) = (q.x, q.y, q.w, q.h)
+    e.fill(x - 0.6, y - 0.6, w + 1.2, h + 1.8, 3.6) { _, v, _ => (grey(2.0).to(grey(if c.dark { 70.0 } else { 245.0 }), soft(h * 0.2, h + 2.0, v)), 0.9) }
+    e.fill(x, y, w, h, 3.4) { u, v, d =>
+        let base = tone(5.0, 14.0, 13.0).to(tone(7.0, 18.0, 15.0), v / h)
+        // the frame's shadow falls into the opening from above
+        let shade = 1.0 - 0.75 * (1.0 - soft(0.0, 11.0, v)) - 0.35 * (1.0 - soft(0.0, 5.0, u))
+        // a soft light from the upper left lies on the glass
+        let mirror = 13.0 * (1.0 - soft(0.0, 0.5, (u + v * 1.6) / w))
+        let rim = (1.0 - soft(0.3, 1.2, d)) * (if v > h * 0.5 { 9.0 } else { 0.0 })
+        let s = mirror + rim
+        (tone(base.r * shade + s, base.g * shade + s, base.b * shade + s * 1.05), 1.0)
+    }
+}
+
+/// The slot a slider runs in.
+priv fn Easel.slot(mut e: Easel, x: f32, y: f32, w: f32, h: f32, r: f32, c: Coat) {
+    e.fill(x - 0.6, y - 0.4, w + 1.2, h + 1.6, r + 0.6) { _, v, _ => (grey(if v > h * 0.5 { if c.dark { 70.0 } else { 245.0 } } else { 0.0 }), 0.7) }
+    e.fill(x, y, w, h, r) { _, v, _ => (grey(1.0).to(grey(20.0), v / h), 1.0) }
+}
+
+/// A straight line of a scale.
+priv fn Easel.line(mut e: Easel, t: Tick, wide: f32, c: Tone, a: f32) {
+    let k = e.k
+    let half = std.num.max(wide * 0.5, 0.55 / k) // never thinner than a pixel
+    let (dx, dy) = (t.x1 - t.x0, t.y1 - t.y0)
+    let long = std.num.max(0.001, dx * dx + dy * dy)
+    let (x, y) = (std.num.min(t.x0, t.x1), std.num.min(t.y0, t.y1))
+    e.over(x, y, std.f32.abs(dx), std.f32.abs(dy), 0.0, half + 1.0) { u, v, _ =>
+        let (px, py) = (u + x - t.x0, v + y - t.y0)
+        let s = std.num.clamp((px * dx + py * dy) / long, 0.0, 1.0)
+        let (ox, oy) = (px - dx * s, py - dy * s)
+        (c, a * std.num.clamp((half - std.f32.sqrt(ox * ox + oy * oy)) * k + 0.5, 0.0, 1.0))
+    }
+}
+
+/// Lays a finished picture over the field, each pixel the mean of what it covers.
+priv fn Easel.photo(mut e: Easel, p: scene.Photo, x: f32, y: f32, w: f32, h: f32) {
+    if p.w == 0 || p.h == 0 { return }
+    let (sx, sy) = (p.w.to_f32() / w, p.h.to_f32() / h)
+    let n = std.num.clamp((sx / e.k + 0.99).to_u64(), 2, 5)
+    let step = 1.0 / (e.k * n.to_f32())
+    e.fill(x, y, w, h, 0.0) { u, v, _ =>
+        let (r, g, b, a) = (0.0f32, 0.0f32, 0.0f32, 0.0f32)
+        for j in 0..n { for i in 0..n {
+            let px = std.num.clamp((u + ((i.to_f32() + 0.5) - n.to_f32() * 0.5) * step) * sx, 0.0, p.w.to_f32() - 1.0).to_u64()
+            let py = std.num.clamp((v + ((j.to_f32() + 0.5) - n.to_f32() * 0.5) * step) * sy, 0.0, p.h.to_f32() - 1.0).to_u64()
+            let q = (py * p.w + px) * 4
+            let c = p.px[q + 3].to_f32()
+            r += p.px[q].to_f32() * c; g += p.px[q + 1].to_f32() * c; b += p.px[q + 2].to_f32() * c; a += c
+        } }
+        let most = std.num.max(a, 1.0)
+        (tone(r / most, g / most, b / most), a / (255.0 * (n * n).to_f32()))
+    }
+}
+
+/// A thin frame, `t` points wide, inside a box.
+priv fn Easel.frame(mut e: Easel, x: f32, y: f32, w: f32, h: f32, r: f32, t: f32, c: Tone, a: f32) {
+    let k = e.k
+    let wide = std.num.max(t, 1.0 / k)
+    e.fill(x, y, w, h, r) { _, _, d => (c, a * std.num.clamp((wide - d) * k + 0.5, 0.0, 1.0)) }
+}
+/// A plain patch of one colour.
+priv fn Easel.patch(mut e: Easel, x: f32, y: f32, w: f32, h: f32, c: Tone, a: f32 = 1.0, r: f32 = 0.0) { e.fill(x, y, w, h, r) { _, _, _ => (c, a) } }
+
+/// What lies under the keys: the sunk bars of the transport keys, the black beds of the rockers, the dark strips of
+/// the equalizer.
+priv fn Easel.beds(mut e: Easel, u: Unit, c: Coat) {
+    let bars: Vec<[f32; 4]> = match u {
+        .Cd => [[674.0, 212.0, 88.0, 46.0], [780.0, 212.0, 242.0, 46.0]],
+        .Deck => [[491.0, 220.0, 256.0, 46.0], [753.0, 220.0, 164.0, 46.0]],
+        _ => [],
+    }
+    for b in bars {
+        e.fill(b[0], b[1], b[2], b[3] + 1.0, 3.0) { _, _, _ => (grey(255.0), if c.dark { 0.06 } else { 0.4 }) }
+        e.fill(b[0], b[1], b[2], b[3], 3.0) { a, v, _ =>
+            let base = if c.dark { grey(10.0).to(tone(25.0, 25.0, 27.0), v / b[3]) } else { c.key_low.by(0.8).to(c.key_low, v / b[3]) }
+            let deep = soft(5.0, 0.0, v) * 0.9 + 0.5 * soft(3.0, 0.0, std.num.min(a, b[2] - a))
+            (base.by(1.0 - std.num.min(1.0, deep) * (if c.dark { 0.9 } else { 0.5 })), 1.0)
+        }
+    }
+    let rockers: Vec<[f32; 2]> = []
+    if u == .Eq {
+        for i in 0..10u64 { let x = i.to_f32() * 30.35; rockers.push([178.7 + x, 134.0]); rockers.push([788.9 + x, 134.0]) }
+        for x in [156.3f32, 766.6f32] { e.patch(x, 104.0, 338.0, 18.0, if c.dark { tone(12.0, 12.0, 13.0) } else { c.low.by(0.55) }) }
+    }
+    if u == .Zs { for x in [877.0f32, 911.0f32, 945.0f32] { rockers.push([x, 24.0]) } }
+    for p in rockers {
+        e.shadow(p[0], p[1] + 2.0, 20.0, 44.0, 2.0, 2.4, 0.6)
+        e.patch(p[0] - 1.0, p[1] - 1.0, 22.0, 46.0, grey(0.0), 1.0, 2.6)
+    }
+}
+
+/// The lines, frames and marks printed on a front.
+priv fn Easel.trim(mut e: Easel, u: Unit, c: Coat, print: Tone, gold: Tone) {
+    match u {
+        .Eq => { // the bracket from DISPLAY to its two keys, and the seams between the three displays
+            e.patch(546.0, 131.0, 80.0, 1.0, print, 0.6)
+            for x in [546.0f32, 625.0f32] { e.patch(x, 132.0, 1.0, 3.0, print, 0.6) }
+            for x in [498.6f32, 765.4f32] { e.patch(x, 29.0, 1.0, 72.0, tone(48.0, 54.0, 53.0), 0.8) }
+        },
+        .Deck => {
+            e.patch(512.0, 213.0, 218.0, 1.0, print, 0.55)
+            e.patch(620.0, 210.0, 1.0, 4.0, print, 0.55)
+            e.frame(962.4, 225.0, 33.2, 10.0, 0.0, 1.0, print, 0.85)
+            // the mark of the noise reduction: two tiles, a D cut out of each, their curves towards each other
+            for i in 0..2u64 {
+                let k = e.k
+                let left = i == 0
+                e.fill(821.35 + i.to_f32() * 9.35, 12.0, 8.6, 11.6, 0.7) { a, v, _ =>
+                    let x = (if left { a - 1.15 } else { 7.45 - a }) // from the D's straight side
+                    let y = std.f32.abs(v - 5.8) / 4.8
+                    let far = if y < 1.0 { 2.69 + 3.71 * std.f32.sqrt(1.0 - y * y) } else { 0.0 - 1.0 }
+                    let hole = std.num.clamp(std.num.min(std.num.min(x, far - x), 4.8 - y * 4.8) * k + 0.5, 0.0, 1.0)
+                    (gold, 1.0 - hole)
+                }
+            }
+            e.frame(841.2, 12.0, 100.7, 11.6, 0.4, 0.6, gold, 1.0)
+        },
+        .Lt => e.fill(642.0, 86.0, 474.0, 1.0, 0.0) { x, _, _ => (tone(201.0, 164.0, 90.0), soft(0.0, 95.0, x) * soft(474.0, 379.0, x)) },
+        .Tuner => {
+            // the SR mark: a square with three more behind it
+            let (x, y, k) = (316.1f32, 35.0f32, 0.8125f32)
+            e.frame(x + 0.3 * k, y + 3.5 * k, 12.2 * k, 12.2 * k, 0.0, 0.65, gold, 1.0)
+            for i in 0..3u64 {
+                let n = i.to_f32()
+                let (a, b) = (1.95 + n * 1.25, 2.75 - n * 1.15)
+                e.line(Tick { x0: x + a * k, y0: y + b * k, x1: x + (a + 11.2) * k, y1: y + b * k }, 0.65, gold, 0.95)
+                e.line(Tick { x0: x + (a + 11.2) * k, y0: y + b * k, x1: x + (a + 11.2) * k, y1: y + (b + 11.25) * k }, 0.65, gold, 0.95)
+            }
+            // the black strip under the display, always with light print
+            let (g, w) = (tone(221.0, 184.0, 102.0), tone(212.0, 178.0, 106.0))
+            e.patch(340.0, 142.0, 346.0, 30.0, tone(6.0, 6.0, 7.0))
+            e.patch(340.0, 142.0, 346.0, 1.0, tone(27.0, 28.0, 30.0))
+            for i in 0..2u64 { // two rings that touch, each with a light sickle in it
+                let cx = 384.33 + i.to_f32() * 10.35
+                e.frame(cx - 6.47, 146.0 + 6.75 - 6.47, 12.94, 12.94, 6.47, 1.69, g, 1.0)
+                let k = e.k
+                e.fill(cx - 4.07, 153.3 - 4.07, 8.14, 8.14, 4.07) { a, v, _ =>
+                    let (dx, dy) = (a - 4.07 - 1.82, v - 4.07 - 3.43)
+                    (g, std.num.clamp((std.f32.sqrt(dx * dx + dy * dy) - 5.63) * k + 0.5, 0.0, 1.0))
+                }
+            }
+            e.frame(623.3, 151.0, 40.7, 13.0, 0.0, 1.0, w, 1.0)
+        },
+        _ => {},
+    }
+}
+
+/// The pictures that a front is made with.
+pub struct Stock { badge: scene.Photo = scene.Photo {}, foot: scene.Photo = scene.Photo {}, logo: scene.Photo = scene.Photo {} }
+
+/// Room under a front in which its feet stand on the next unit, in points.
+pub const FEET: f32 = 26.0
+
+/// Draws a unit's front with the feet under it, `w` by `h` pixels.
+pub fn front_picture(u: Unit, sheet: Sheet, s: Stock, l: Look, w: u64, h: u64) -> scene.Photo {
+    let k = w.to_f32() / 1140.0
+    let e = Easel { w, h, k, px: Vec.filled(w * h * 4, 0.0f32) }
+    let c = Coat.of(l)
+    let high = u.height()
+    // under the unit it is dark: its shadow lies on the one below
+    e.over(16.0, high - 2.0, 1108.0, FEET + 2.0, 0.0, 0.0) { x, y, _ => (grey(0.0), 0.86 * soft(0.0, 26.0, x) * soft(1108.0, 1082.0, x) * (1.0 - 0.45 * y / FEET)) }
+    for x in [54.0f32, 967.0f32] {
+        e.photo(s.foot, x, high, 119.0, FEET)
+        e.over(x, high, 119.0, 7.0, 0.0, 0.0) { _, y, _ => (grey(0.0), 0.7 * (1.0 - y / 7.0)) }
+    }
+    e.sheet(0.0, 0.0, 1140.0, high, c, (u.ix() * 1009 + 5).to_u32())
+    if u == .Amp { // the lower part is a sheet of its own, set back a little
+        e.over(4.0, 256.0, 1132.0, 144.0, 2.0, 0.0) { _, y, _ => (grey(if c.dark { 0.0 } else { 40.0 }), (if c.dark { 0.07 } else { 0.05 }) + 0.35 * (1.0 - soft(0.0, 9.0, y))) }
+        e.fill(4.0, 255.0, 1132.0, 1.6, 0.0) { _, _, _ => (grey(0.0), if c.dark { 0.95 } else { 0.5 }) }
+        e.fill(4.0, 256.8, 1132.0, 0.9, 0.0) { _, _, _ => (grey(255.0), if c.dark { 0.13 } else { 0.55 }) }
+    }
+    if u != .Zs {
+        let (bx, by): (f32, f32) = match u { .Eq => (29.0, EQ_HEAD - 8.3), .Deck => (45.0, 8.0), .Slim => (30.0, 12.0), _ => (45.0, 17.0) }
+        // on light metal the emblem sits on a small dark plate
+        if !c.dark { e.shadow(bx - 5.0, by - 2.0, 118.0, 22.6, 2.0, 2.0, 0.4); e.fill(bx - 5.0, by - 3.0, 118.0, 22.6, 2.0) { _, v, _ => (grey(30.0).to(grey(12.0), v / 22.0), 1.0) } }
+        e.photo(s.badge, bx, by, 108.0, 16.6)
+    } else { // the low front has room for a small one
+        if !c.dark { e.fill(27.0, 9.5, 70.0, 15.0, 2.0) { _, v, _ => (grey(30.0).to(grey(12.0), v / 15.0), 1.0) } }
+        e.photo(s.badge, 30.0, 12.0, 64.0, 9.8)
+    }
+    e.beds(u, c)
+    for q in sheet.parts {
+        match q.kind {
+            .Glass => e.glass(q, c),
+            .Key | .Rock => e.key(q, c),
+            .Round => e.round(q.x, q.y, q.w),
+            .Jack => e.jack(q.x, q.y, q.w),
+            .Slide if q.id.starts_with("amc") => { let t: f32 = if q.h > 20.0 { 10.0 } else { 6.0 }; e.slot(q.x, q.y + (q.h - t) * 0.5, q.w, t, t * 0.5, c) },
+            .Slide => e.slot(q.x, q.y, q.w, q.h, 2.0, c),
+            .Knob => e.knob(q.x, q.y, q.w, c, u == .Amp || u == .Deck),
+            _ => {},
+        }
+    }
+    let (ink, gold) = (l.shade_of(.Print), l.shade_of(.Gold))
+    // the short lines between the equalizer's rockers are grey, the scales round the knobs printed
+    let mark = if u == .Eq && c.dark { tone(109.0, 106.0, 98.0) } else { tone(ink[0], ink[1], ink[2]) }
+    for t in sheet.ticks { e.line(t, 1.0, mark, if u == .Eq { 1.0 } else { 0.82 }) }
+    e.trim(u, c, tone(ink[0], ink[1], ink[2]), tone(gold[0], gold[1], gold[2]))
+    // into bytes, rounded up or down by chance, so that slow shades show no steps
+    let out: Vec<u8> = Vec.with_capacity(w * h * 4)
+    for i in 0..w * h {
+        let n = speck(i.to_u32())
+        for j in 0..3u64 { out.push(std.num.clamp(e.px[i * 4 + j] + n, 0.0, 255.0).to_u8()) }
+        out.push((std.num.clamp(e.px[i * 4 + 3], 0.0, 1.0) * 255.0 + 0.5).to_u8())
+    }
+    scene.Photo { px: move out, w, h }
+}
+
+/// A picture made as large as it is shown.
+pub fn sized(p: scene.Photo, w: u64, h: u64) -> scene.Photo {
+    let e = Easel { w, h, k: 1.0, px: Vec.filled(w * h * 4, 0.0f32) }
+    e.photo(p, 0.0, 0.0, w.to_f32(), h.to_f32())
+    let out: Vec<u8> = Vec.with_capacity(w * h * 4)
+    for i in 0..w * h {
+        for j in 0..3u64 { out.push((e.px[i * 4 + j] + 0.5).to_u8()) }
+        out.push((e.px[i * 4 + 3] * 255.0 + 0.5).to_u8())
+    }
+    scene.Photo { px: move out, w, h }
+}
+
+/// A picture as large as fits into `w` by `h` pixels, in its own proportions, at the left; the rest stays clear.
+pub fn framed(p: scene.Photo, w: u64, h: u64) -> scene.Photo {
+    if p.w == 0 || p.h == 0 { return scene.Photo {} }
+    let by = std.num.min(w.to_f32() / p.w.to_f32(), h.to_f32() / p.h.to_f32())
+    let (iw, ih) = (std.num.max(1, (p.w.to_f32() * by).to_u64()), std.num.max(1, (p.h.to_f32() * by).to_u64()))
+    let out = scene.Photo { w, h, px: Vec.filled(w * h * 4, 0u8) }
+    lay_in(mut out, sized(p, iw, ih), 0, (h - ih) / 2)
+    out
+}
+/// Puts a picture in the place of a part of another one.
+pub fn lay_in(mut to: scene.Photo, p: scene.Photo, x: u64, y: u64) {
+    if x + p.w > to.w || y + p.h > to.h { return }
+    for j in 0..p.h { for i in 0..p.w * 4 { to.px[((y + j) * to.w + x) * 4 + i] = p.px[j * p.w * 4 + i] } }
+}

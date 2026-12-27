@@ -1,0 +1,232 @@
+/// Pictures the app paints itself instead of loading them.
+namespace front
+
+/// The next number of a small random row, 0 to 1.
+priv fn chance(mut seed: u32) -> f32 {
+    seed = seed ^ (seed << 13); seed = seed ^ (seed >> 17); seed = seed ^ (seed << 5)
+    (seed % 1000).to_f32() / 1000.0
+}
+
+/// Brushed metal: even, fine lines that run through from edge to edge. Each line only swells and fades
+/// slowly along its length, so no line begins or ends in the middle of a front.
+pub fn metal_picture(w: u64, h: u64, l: Look = Look {}) -> Vec<u8> {
+    let (part, white) = l.grain()
+    let out: Vec<u8> = []
+    let seed: u32 = 2463534242
+    let step = 285.0f32
+    let knots: Vec<f32> = [0.0f32; 12].to_vec()
+    for y in 0..h {
+        // light and dark lines take turns, so the brushing is equally dense everywhere
+        let base: f32 = (if y % 2 == 0 { 0.62 } else { 0.38 }) + (chance(mut seed) - 0.5) * 0.36
+        for i in 0..knots.len() { knots[i] = base + (chance(mut seed) - 0.5) * 0.22 }
+        let shift = chance(mut seed) * step
+        for x in 0..w {
+            let at = (x.to_f32() + shift) / step
+            let i = at.to_u64()
+            let t = at - i.to_f32()
+            let s = t * t * (3.0 - 2.0 * t)
+            let run = knots[i] + (knots[i + 1] - knots[i]) * s
+            // a grey instead of white, and rounding up or down by chance: the cover has only 256 steps,
+            // and on a dark front a single step of white would show as the end of a line
+            let light: u8 = if run > 0.5 { white } else { 0 }
+            let force = std.num.min(250.0, std.f32.abs(run - 0.5) * (if light > 0 { 75.0 } else { 150.0 }) * part) + (if part > 0.0 { chance(mut seed) } else { 0.0 })
+            out.push(light); out.push(light); out.push(light); out.push(force.to_u8())
+        }
+    }
+    out
+}
+
+/// Size of the foot's picture: four times its size in the rack (119 x 26).
+pub const FOOT_W: u64 = 476
+pub const FOOT_H: u64 = 104
+
+/// The room as a polished round surface mirrors it, from the left edge (-1) to the right (1):
+/// place and brightness, with hard edges where a lamp or the dark room begins.
+const ROOM: [[f32; 2]; 19] = [
+    [-1.0, 0.10], [-0.94, 0.42], [-0.88, 0.16], [-0.80, 0.12], [-0.74, 0.62], [-0.60, 0.88], [-0.50, 1.0], [-0.34, 1.0],
+    [-0.28, 0.52], [-0.20, 0.30], [0.02, 0.09], [0.24, 0.05], [0.30, 0.34], [0.46, 0.50], [0.62, 0.72], [0.70, 0.97], [0.78, 0.24], [0.90, 0.10], [1.0, 0.30],
+]
+priv fn room(x: f32) -> f32 {
+    for i in 1..ROOM.len {
+        if x <= ROOM[i][0] {
+            let t = (x - ROOM[i - 1][0]) / (ROOM[i][0] - ROOM[i - 1][0])
+            let s = t * t * (3.0 - 2.0 * t)
+            return ROOM[i - 1][1] + (ROOM[i][1] - ROOM[i - 1][1]) * s
+        }
+    }
+    0.3
+}
+
+/// A chrome foot: a turned, polished cylinder with a groove near the top and a chamfer at the bottom.
+pub fn foot_picture() -> Vec<u8> {
+    let out: Vec<u8> = []
+    let (w, h) = (FOOT_W.to_f32(), FOOT_H.to_f32())
+    for yi in 0..FOOT_H {
+        let y = yi.to_f32() / h
+        for xi in 0..FOOT_W {
+            let x = (xi.to_f32() + 0.5) / w * 2.0 - 1.0
+            // the bands bend a little, as on a surface seen from slightly above
+            let bend = (y - 0.5) * 0.05 * (1.0 - x * x)
+            let v = room(std.num.clamp(x + bend, -1.0, 1.0))
+            // the shelf below brightens the lower part, the unit above darkens the upper part
+            v = v * (0.72 + 0.34 * y) + 0.05 * y
+            if y < 0.15 { v *= 0.25 + y * 5.0 }
+            if y > 0.24 && y < 0.275 { v *= 0.18 } else if y >= 0.275 && y < 0.31 { v = v * 0.7 + 0.38 }
+            if y > 0.89 { v = room(std.num.clamp(0.0 - x * 0.9, -1.0, 1.0)) * 0.75 + 0.12 } else if y > 0.865 { v = v * 0.5 + 0.5 }
+            let c = std.num.clamp(v, 0.0, 1.0)
+            // chrome is slightly cool in the shade and neutral in the light
+            let cool = (1.0 - c) * 9.0
+            out.push((c * 247.0 + 4.0).to_u8())
+            out.push((c * 247.0 + 4.0 + cool * 0.4).to_u8())
+            out.push((c * 247.0 + 4.0 + cool).to_u8())
+            // soft left and right edge
+            let edge = std.num.min(1.0, (1.0 - std.f32.abs(x)) * w * 0.5 / 1.5)
+            out.push((edge * 255.0).to_u8())
+        }
+    }
+    out
+}
+
+/// Size of the cassette's picture: three times its size behind the door (312 x 146).
+pub const SHELL_W: u64 = 936
+pub const SHELL_H: u64 = 438
+
+/// Distance from a point to the edge of a rounded box, negative inside.
+priv fn box_edge(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {
+    let qx = std.f32.abs(px - x - w * 0.5) - w * 0.5 + r
+    let qy = std.f32.abs(py - y - h * 0.5) - h * 0.5 + r
+    let (ox, oy) = (std.num.max(qx, 0.0), std.num.max(qy, 0.0))
+    std.f32.sqrt(ox * ox + oy * oy) + std.num.min(std.num.max(qx, qy), 0.0) - r
+}
+
+/// One pixel while it is painted: colour 0 to 255, cover 0 to 1.
+@derive(Copy)
+struct Dot { r: f32, g: f32, b: f32, a: f32 }
+
+priv fn Dot.lay(mut d: Dot, c: [f32; 3], a: f32) {
+    if a <= 0.0 { return }
+    let all = a + d.a * (1.0 - a)
+    d.r = (c[0] * a + d.r * d.a * (1.0 - a)) / all
+    d.g = (c[1] * a + d.g * d.a * (1.0 - a)) / all
+    d.b = (c[2] * a + d.b * d.a * (1.0 - a)) / all
+    d.a = all
+}
+
+/// How much of a pixel lies inside an edge `d` millimetres away (negative inside).
+@inline
+priv fn cover(d: f32) -> f32 { std.num.clamp(0.5 - d * 3.0 * MM, 0.0, 1.0) }
+
+/// The shell's screws: place in millimetres, and how each slot is turned.
+const SCREWS: [[f32; 3]; 3] = [[3.6, 3.6, 0.4], [96.8, 3.6, 1.1], [50.2, 58.0, 0.8]]
+
+struct Dye { shell: [[f32; 3]; 2], label: [[f32; 3]; 2], band: [f32; 3], band2: [f32; 3], print: [f32; 3] }
+
+priv fn look(t: Tape) -> Dye {
+    match t {
+        .Normal => Dye { shell: [[23.0, 23.0, 26.0], [12.0, 12.0, 14.0]], label: [[241.0, 233.0, 214.0], [228.0, 217.0, 191.0]], band: [184.0, 50.0, 42.0], band2: [232.0, 163.0, 58.0], print: [58.0, 51.0, 40.0] },
+        .CrO2 => Dye { shell: [[37.0, 39.0, 45.0], [20.0, 22.0, 26.0]], label: [[244.0, 245.0, 247.0], [223.0, 226.0, 232.0]], band: [31.0, 79.0, 154.0], band2: [122.0, 166.0, 220.0], print: [38.0, 42.0, 51.0] },
+        .Metal => Dye { shell: [[20.0, 20.0, 22.0], [8.0, 8.0, 10.0]], label: [[201.0, 204.0, 209.0], [142.0, 147.0, 155.0]], band: [29.0, 29.0, 32.0], band2: [200.0, 162.0, 74.0], print: [26.0, 26.0, 28.0] },
+    }
+}
+
+priv fn blend(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    let s = std.num.clamp(t, 0.0, 1.0)
+    [a[0] + (b[0] - a[0]) * s, a[1] + (b[1] - a[1]) * s, a[2] + (b[2] - a[2]) * s]
+}
+
+/// A compact cassette without its reels, to real proportions (100.4 x 63.8 mm): shell with screws, label,
+/// and the window cut out, with the glare of its glass. The reels are drawn behind it.
+pub fn shell_picture(t: Tape) -> Vec<u8> {
+    let l = look(t)
+    let out: Vec<u8> = []
+    let seed: u32 = 77123
+    
+    let white: [f32; 3] = [255.0, 255.0, 255.0]
+    let black: [f32; 3] = [0.0, 0.0, 0.0]
+    for yi in 0..SHELL_H {
+        let y = ((yi.to_f32() + 0.5) / 3.0 - MM_Y) / MM
+        let foil = chance(mut seed)
+        for xi in 0..SHELL_W {
+            let x = ((xi.to_f32() + 0.5) / 3.0 - MM_X) / MM
+            let edge = box_edge(x, y, 0.0, 0.0, 100.4, 63.8, 3.0)
+            if edge > 0.1 { out.push(0); out.push(0); out.push(0); out.push(0); continue }
+            let d = Dot { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+            d.lay(blend(l.shell[0], l.shell[1], y / 63.8), cover(edge))
+            d.lay(white, 0.16 * cover(std.f32.abs(edge + 0.3) - 0.17)) // the moulded edge catches the light
+            if chance(mut seed) > 0.97 { d.lay(white, 0.03 * cover(edge)) } // matt plastic grain
+            for s in SCREWS {
+                let (dx, dy) = (x - s[0], y - s[1])
+                let r = std.f32.sqrt(dx * dx + dy * dy)
+                if r > 1.6 { continue }
+                let lit = std.f32.sqrt((dx + 0.4) * (dx + 0.4) + (dy + 0.4) * (dy + 0.4)) / 1.7
+                d.lay(blend([216.0, 216.0, 216.0], [60.0, 60.0, 60.0], lit), cover(r - 1.4))
+                let (c, n) = (std.f32.cos(s[2]), std.f32.sin(s[2]))
+                let (u, w) = (std.f32.abs(dx * c + dy * n), std.f32.abs(dy * c - dx * n))
+                let cross = std.num.min(std.num.max(u - 0.9, w - 0.15), std.num.max(w - 0.9, u - 0.15))
+                d.lay(black, 0.6 * cover(cross))
+            }
+            // the label, its two bands, the writing lines and the frame of the side letter
+            let lab = cover(box_edge(x, y, 7.0, 4.0, 86.4, 38.0, 1.2))
+            if lab > 0.0 {
+                d.lay(blend(l.label[0], l.label[1], (y - 4.0) / 38.0), lab)
+                if t == .Metal { d.lay(if foil > 0.5 { white } else { black }, lab * (0.03 + 0.05 * foil)) }
+                d.lay(l.band, lab * cover(36.2 - y))
+                d.lay(l.band2, lab * cover(39.4 - y))
+                d.lay(blend(l.label[0], l.label[1], (y - 4.0) / 38.0), lab * cover(40.5 - y))
+                let across = cover(std.num.max(18.0 - x, x - 90.8))
+                d.lay(l.print, 0.55 * across * std.num.max(cover(std.f32.abs(y - 10.6) - 0.09), cover(std.f32.abs(y - 14.6) - 0.09)))
+                d.lay(l.print, 0.55 * cover(std.f32.abs(box_edge(x, y, 8.8, 6.0, 6.6, 8.6, 0.6)) - 0.09))
+            }
+            // the window: cut out, framed, with glare on the glass and a scale printed on it
+            let win = box_edge(x, y, 19.5, 16.5, 61.4, 19.0, 3.0)
+            let hole = cover(win)
+            if hole > 0.0 {
+                d.a *= 1.0 - hole
+                let (u, w) = ((x - 19.5) / 61.4, (y - 16.5) / 19.0)
+                let slope = u * 1.45 + w * 0.42
+                let glare = if slope < 0.45 { 0.13 - slope * 0.21 } else { 0.012 }
+                let slim = x - 55.5 + (y - 16.5) * 0.316
+                if slim > 0.0 && slim < 3.0 { glare += 0.04 }
+                d.lay(white, hole * glare)
+                for i in 0..7u64 {
+                    let long: f32 = if i % 3 == 0 { 1.8 } else { 1.1 }
+                    d.lay(white, 0.4 * hole * cover(std.num.max(std.f32.abs(x - 41.0 - i.to_f32() * 3.4) - 0.07, 35.5 - long - y)))
+                }
+            }
+            d.lay(black, 0.55 * cover(std.f32.abs(win) - 0.25))
+            d.lay(white, 0.12 * cover(std.f32.abs(win + 0.35) - 0.12))
+            // light from above inside the deck, fading downwards
+            let f = yi.to_f32() / SHELL_H.to_f32()
+            let c = if f < 0.6 { blend([d.r, d.g, d.b], white, 0.05 * (1.0 - f / 0.6)) } else { blend([d.r, d.g, d.b], black, 0.35 * (f - 0.6) / 0.4) }
+            out.push(c[0].to_u8()); out.push(c[1].to_u8()); out.push(c[2].to_u8()); out.push((d.a * 255.0).to_u8())
+        }
+    }
+    out
+}
+
+/// Size of the picture of a disc lying in the tray, three times its size (160 x 40).
+pub const DISC_W: u64 = 480
+pub const DISC_H: u64 = 120
+
+/// A compact disc seen almost from the side, with its coloured shimmer.
+pub fn disc_picture() -> Vec<u8> {
+    let tint: [[f32; 3]; 5] = [[184.0, 196.0, 214.0], [241.0, 224.0, 255.0], [191.0, 233.0, 255.0], [255.0, 233.0, 181.0], [154.0, 166.0, 181.0]]
+    let stop: [f32; 5] = [0.0, 0.3, 0.5, 0.7, 1.0]
+    let out: Vec<u8> = []
+    for yi in 0..DISC_H {
+        for xi in 0..DISC_W {
+            let (x, y) = ((xi.to_f32() + 0.5) / 3.0 - 80.0, (yi.to_f32() + 0.5) / 3.0 - 20.0)
+            let r = std.f32.sqrt(x * x / 6084.0 + y * y / 324.0)
+            let hole = std.f32.sqrt(x * x / 144.0 + y * y / 9.0)
+            let u = std.num.clamp((x + 78.0) / 156.0, 0.0, 1.0)
+            let c = tint[4]
+            for i in 1..5u64 {
+                if u <= stop[i] { c = blend(tint[i - 1], tint[i], (u - stop[i - 1]) / (stop[i] - stop[i - 1])); break }
+            }
+            c = blend(c, [34.0, 34.0, 34.0], (1.0 - hole) * 9.0 + 0.5)
+            out.push(c[0].to_u8()); out.push(c[1].to_u8()); out.push(c[2].to_u8())
+            out.push((std.num.clamp((1.0 - r) * 54.0, 0.0, 1.0) * 255.0).to_u8())
+        }
+    }
+    out
+}

@@ -1,0 +1,23 @@
+namespace pod
+
+priv fn Pod.run(mut p: Pod, secs: f32) { let left = secs; while left > 0.0 { p.step(0.05); left -= 0.05 } }
+
+test "steps go out together, with one more to wake the display" {
+    let p = Pod { ready: true }
+    for _ in 0..3u64 { p.press("zsVolUp") }
+    p.run(0.5)
+    assert p.sends.len() == 1 && p.sends[0].command == "vol_up" && p.sends[0].n == 4 && p.m.count[3] == 3
+    p.press("zsVolDn"); p.run(0.5)
+    assert p.sends.len() == 2 && p.sends[1].command == "vol_down" && p.sends[1].n == 1
+    p.press("zsSubUp"); p.run(0.5)
+    assert p.sends[2].command == "sub_up" && p.sends[2].n == 2
+    p.run(5.0); p.press("zsSubUp"); p.run(0.5)
+    assert p.sends[3].n == 2
+    p.take(); p.drag(30.0); p.drag(5.0); p.run(0.5)
+    assert p.m.count[3] == 2 && p.sends.len() == 4
+}
+test "without Home Assistant nothing is sent" {
+    let p = Pod {}
+    p.press("zsPower"); p.press("zsCenUp"); p.run(0.5)
+    assert p.sends.is_empty() && p.note == "NO HA"
+}

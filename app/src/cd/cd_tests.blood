@@ -1,0 +1,37 @@
+namespace cd
+
+priv fn loaded(secs: Vec<f64>) -> Cd {
+    let c = Cd.new()
+    c.press("cdPower"); c.press("cdOpen")
+    let t: Vec<sound.Track> = []
+    for i in 0..secs.len() { t.push(sound.Track { title: "T${i + 1}", secs: secs[i] }) }
+    c.put(move t); c.close()
+    for _ in 0..60u64 { c.step(0.05) }
+    c
+}
+test "EDIT fills the two sides of a cassette without cutting a title" {
+    let c = loaded([900.0, 800.0, 500.0, 390.0, 880.0])
+    c.press("cdEdit") // COMPU
+    assert c.pgm == [1, 2] && c.side_b == [3, 4, 5]
+    c.press("cdEdit") // AUTO: 900 + 880 fill a side best
+    assert c.pgm == [1, 5] && c.side_b == [2, 3, 4]
+    c.press("cdPlay"); c.next(true); c.next(true)
+    assert c.mode == .Stop && c.pgm == [2, 3, 4]
+    c.press("cdEdit"); assert c.pgm.is_empty()
+}
+test "more than 99 titles take three digits after >20" {
+    let c = loaded(Vec.filled(120, 60.0f64))
+    c.press("cdK>20"); c.press("cdK1"); c.press("cdK10"); assert c.track == 1 && c.mode == .Stop
+    c.press("cdK7"); assert c.track == 107 && c.mode == .Play
+}
+test "RESERVE plays by itself, and infrared sends instead of playing" {
+    let c = loaded([60.0, 60.0])
+    for _ in 0..3u64 { c.press("cdReserve") }
+    c.press("cdPower"); c.press("cdPower")
+    for _ in 0..60u64 { c.step(0.05) }
+    assert c.mode == .Play && c.repeat == .One
+    c.beam_ready = true
+    c.press("cdIr"); assert c.mode == .Stop
+    c.press("cdPlay"); c.press("cdK17"); c.press("cdScan")
+    assert c.sends == ["play", "num_gt10", "num_1", "num_7"] && c.mode == .Stop
+}

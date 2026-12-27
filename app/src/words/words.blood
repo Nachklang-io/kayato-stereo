@@ -1,0 +1,21 @@
+/// Two languages for everything around the units: menus, hints and settings. The printing on the fronts stays
+/// English in both. The code holds the English text; `german.blood` maps it to German.
+namespace words
+
+@derive(Copy, Eq, Show)
+pub enum Choice { Auto, English, German }
+pub fn Choice.word(c: Choice) -> str { match c { .Auto => "auto", .English => "en", .German => "de" } }
+pub fn Choice.of(s: str) -> Choice { match s { "en" => .English, "de" => .German, _ => .Auto } }
+
+pub struct Words { german: bool = false, priv map: Map<str, str> = Map.new() }
+pub fn Words.new(german: bool) -> Words {
+    let w = Words { german }
+    if german { for p in GERMAN { w.map.insert(p.0.clone(), p.1.clone()) } }
+    w
+}
+/// The text in the chosen language; a text without a translation stays as it is.
+pub fn Words.t(w: Words, s: str) -> str { if w.map.get_view(s) is .Some(g) { "${g}" } else { s.clone() } }
+/// The same with `{name}` replaced by `value`.
+pub fn Words.fill(w: Words, s: str, name: str, value: str) -> str { std.text.replace(w.t(s), "{${name}}", value) }
+/// Seconds or factors with a decimal comma in German.
+pub fn Words.number(w: Words, s: str) -> str { if w.german { std.text.replace(s, ".", ",") } else { s.clone() } }

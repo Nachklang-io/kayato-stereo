@@ -1,0 +1,30 @@
+/// KAYATO Stereo System: a native hi-fi stack for macOS.
+Package {
+    name: "kayato"
+    version: "0.9.0"
+    src: "src"
+    entry: "kayato.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true },
+        Dep { name: "ui.desktop", source: .Blood, allow_ffi: true },
+        Dep { name: "image", source: .Blood },
+        Dep { name: "audio", source: .Blood, caps: [.Fs] },
+    ]
+    // sound output, decoding and the video window: see host/kayato_host.h
+    ffi: Ffi {
+        symbols: ["kayato_*"]
+        macos: Link {
+            c_sources: ["host/mac/kayato_mac.m", "host/mac/kayato_setup.m", "host/mac/kayato_stage.m", "host/mac/kayato_wall.m"]
+            include_dirs: ["host"]
+            c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra"]
+            frameworks: ["AVFoundation", "AppKit", "AudioToolbox", "CoreAudio", "CoreFoundation", "CoreText", "Metal", "QuartzCore", "Security", "WebKit"]
+        }
+        linux: Link {
+            c_sources: ["host/linux/kayato_linux.c"]
+            include_dirs: ["host"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra"]
+        }
+    }
+}

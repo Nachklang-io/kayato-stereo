@@ -1,0 +1,59 @@
+namespace spotify
+
+priv fn wish(uri: str, ms: f64) -> Wish { Wish { uri: uri.clone(), name: "Song", secs: 200.0, ms, volume: 0.5 } }
+
+test "a unit's song is sent once, followed, and paused with the unit" {
+    let p = Pilot {}
+    let (plays, volumes): (u64, u64) = (0, 0)
+    for i in 0..600u64 { // one minute
+        let t = i.to_f64() * 0.1
+        match p.next(t, .Some(wish("spotify:track:a", t * 1000.0))) { .Play { .. } => { plays += 1 }, .Volume { percent } => { volumes += 1; assert percent == 50 }, .Seek { .. } | .Pause | .Resume => { assert false }, _ => {} }
+    }
+    assert plays == 1 && volumes == 1
+    assert p.next(60.0, .Some(wish("spotify:track:a", 120000.0))) == .Seek { ms: 120000 }
+    assert p.next(62.0, .None) == .Pause
+    assert p.next(64.0, .None) == .Nothing
+}
+
+test "another release of the song is not sent again, and somebody else's music is left alone" {
+    let p = Pilot {}
+    let _ = p.next(0.0, .Some(wish("spotify:track:a", 0.0)))
+    p.heard(1.0, Heard { uri: "spotify:track:b", name: "Song - 2011 Remaster", secs: 240.0, paused: false, ms: 1000.0 })
+    for i in 0..30u64 { let t = 2.0 + i.to_f64() * 0.1; let o = p.next(t, .Some(wish("spotify:track:a", t * 1000.0))); assert !(o is .Play { .. }) }
+    p.heard(6.0, Heard { uri: "spotify:track:x", name: "Other", secs: 99.0, paused: false, ms: 0.0 })
+    assert p.next(9.0, .None) == .Nothing
+}
+
+test "lists from Spotify are read" {
+    let out: Vec<Entry> = []
+    let next = read_entries(b"{\"items\":[{\"album\":{\"id\":\"1\",\"name\":\"First\",\"release_date\":\"1984-05-01\",\"artists\":[{\"name\":\"A\"},{\"name\":\"B\"}]}}],\"next\":\"https://api.spotify.com/v1/me/albums?offset=50\"}", .Album, mut out)?
+    assert next == "/me/albums?offset=50"
+    assert out.len() == 1 && out[0].name == "First" && out[0].sub == "A, B · 1984"
+    let _ = read_entries(b"{\"playlists\":{\"items\":[null,{\"id\":\"2\",\"name\":\"Mix\",\"owner\":{\"display_name\":\"C\"}}],\"next\":null}}", .Playlist, mut out)?
+    assert out.len() == 2 && out[1].sub == "by C"
+    let _ = read_entries(b"{\"tracks\":{\"items\":[{\"id\":\"3\",\"uri\":\"spotify:track:3\",\"name\":\"Hit\",\"duration_ms\":185000,\"artists\":[{\"name\":\"D\"}],\"album\":{\"images\":[{\"url\":\"u\",\"width\":300}]}}]}}", .Track, mut out)?
+    assert out.len() == 3 && out[2].sub == "D · 3:05"
+    let m = Media { name: "x" }
+    let _ = read_songs(b"{\"name\":\"x\",\"artists\":[{\"name\":\"A\"}],\"images\":[],\"tracks\":{\"items\":[{\"uri\":\"spotify:track:1\",\"name\":\"One\",\"duration_ms\":1000,\"artists\":[{\"name\":\"A\"}]},{\"uri\":\"spotify:track:2\",\"name\":\"Two\",\"duration_ms\":1000,\"is_playable\":false}],\"next\":null}}", mut m)?
+    assert m.songs.len() == 1 && m.songs[0].title == "One – A" && m.artist == "A"
+    let (dev, h) = read_player(b"{\"device\":{\"id\":\"d\"},\"is_playing\":true,\"progress_ms\":1500,\"item\":{\"uri\":\"spotify:track:1\",\"name\":\"One\",\"duration_ms\":9000}}")? ?? return
+    assert dev == "d" && !h.paused && h.ms == 1500.0
+}
+
+test "a song's facts are read" {
+    let f = read_facts(b"{\"name\":\"Blau\",\"track_number\":3,\"explicit\":true,\"artists\":[{\"id\":\"a\",\"name\":\"X\"},{\"id\":\"b\",\"name\":\"Y\"}],\"album\":{\"id\":\"k\",\"name\":\"Farben\",\"release_date\":\"1999-05-01\",\"total_tracks\":9,\"images\":[{\"url\":\"https://i.scdn.co/1\",\"width\":640}]}}", "spotify:track:1") catch { _ => { assert false; return } }
+    assert f.name == "Blau" && f.who() == "X, Y" && f.no == 3 && f.of == 9 && f.explicit && f.album_id == "k" && f.cover == "https://i.scdn.co/1"
+    assert read_liked(b"[true]") == .Some(true) && read_liked(b"[ false ]") == .Some(false) && read_liked(b"{}").is_none()
+    assert number("spotify:track:4uLU6h") == "4uLU6h"
+}
+
+test "a pause that did not arrive is sent again" {
+    let p = Pilot {}
+    let _ = p.next(0.0, .Some(wish("spotify:track:a", 0.0)))
+    assert p.next(5.0, .None) == .Pause && p.rests()
+    p.failed(5.1)
+    assert !p.rests() && p.next(5.2, .None) == .Nothing
+    assert p.next(5.7, .None) == .Pause && p.rests()
+    p.refused(5.8)
+    assert p.rests() && p.next(9.0, .None) == .Nothing
+}

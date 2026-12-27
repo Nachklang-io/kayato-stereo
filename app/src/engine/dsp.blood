@@ -1,0 +1,371 @@
+/// The sound engine's parts: smoothed gains, filters, noise, clicks, the clip player and the pitch
+/// shifter. Every buffer holds interleaved stereo (left, right) at [[RATE]].
+namespace engine
+
+pub const RATE: u64 = 48000
+/// Frames per block.
+pub const BLOCK: u64 = 256
+const R32: f32 = 48000.0
+
+/// A gain that glides to its target without clicks.
+pub struct Gain { cur: f32 = 0.0, to: f32 = 0.0, k: f32 = 0.3 }
+
+/// Heads for `v` with the time constant `tc` in seconds.
+pub fn Gain.go(mut g: Gain, v: f32, tc: f32 = 0.015) {
+    g.to = v
+    g.k = 1.0 - std.f32.exp(0.0 - BLOCK.to_f32() / (R32 * tc))
+}
+/// Takes a value at once.
+pub fn Gain.set(mut g: Gain, v: f32) { g.cur = v; g.to = v }
+/// The gain at the start of this block and its change per frame; moves on by one block.
+pub fn Gain.block(mut g: Gain) -> (f32, f32) {
+    let from = g.cur
+    g.cur += (g.to - g.cur) * g.k
+    if std.f32.abs(g.to - g.cur) < 0.00001 { g.cur = g.to }
+    (from, (g.cur - from) / BLOCK.to_f32())
+}
+
+/// Adds `src` times the gain to `dst`.
+pub fn mix(mut dst: [f32], src: [f32], mut g: Gain) {
+    let (v, d) = g.block()
+    if v == 0.0 && d == 0.0 { return }
+    for i in 0..dst.len / 2 {
+        dst[i * 2] += src[i * 2] * v
+        dst[i * 2 + 1] += src[i * 2 + 1] * v
+        v += d
+    }
+}
+/// Multiplies a buffer by a gain.
+pub fn scale(mut b: [f32], mut g: Gain) {
+    let (v, d) = g.block()
+    if v == 1.0 && d == 0.0 { return }
+    for i in 0..b.len / 2 {
+        b[i * 2] *= v
+        b[i * 2 + 1] *= v
+        v += d
+    }
+}
+pub fn zeros(n: u64) -> Vec<f32> {
+    let v: Vec<f32> = []
+    for _ in 0..n { v.push(0.0) }
+    v
+}
+pub fn clear(mut b: [f32]) { for i in 0..b.len { b[i] = 0.0 } }
+pub fn copy(mut dst: [f32], src: [f32]) { for i in 0..dst.len { dst[i] = src[i] } }
+
+@derive(Copy, Eq)
+pub enum Shape { Low, High, Band, LowShelf, HighShelf, Peak }
+
+/// A second-order filter with the formulas browsers use, so the curves match the original app.
+pub struct Filter {
+    priv b0: f32 = 1.0, priv b1: f32 = 0.0, priv b2: f32 = 0.0, priv a1: f32 = 0.0, priv a2: f32 = 0.0,
+    priv z: [f32; 4] = [0.0, 0.0, 0.0, 0.0],
+    priv key: [f32; 3] = [0.0, 0.0, 0.0],
+    priv flat: bool = true,
+}
+
+/// Sets the curve. `q` is in dB for the low and high pass and unused for the shelves.
+pub fn Filter.tune(mut f: Filter, shape: Shape, hz: f32, q: f32, gain_db: f32 = 0.0) {
+    if f.key[0] == hz && f.key[1] == q && f.key[2] == gain_db { return }
+    f.key = [hz, q, gain_db]
+    let w = 2.0 * 3.14159265 * std.num.min(hz, 23900.0) / R32
+    let (s, c) = (std.f32.sin(w), std.f32.cos(w))
+    let a = std.f32.pow(10.0, gain_db / 40.0)
+    let (b0, b1, b2, a0, a1, a2): (f32, f32, f32, f32, f32, f32) = match shape {
+        .Low => {
+            let al = s / (2.0 * std.f32.pow(10.0, q / 20.0))
+            ((1.0 - c) / 2.0, 1.0 - c, (1.0 - c) / 2.0, 1.0 + al, 0.0 - 2.0 * c, 1.0 - al)
+        },
+        .High => {
+            let al = s / (2.0 * std.f32.pow(10.0, q / 20.0))
+            ((1.0 + c) / 2.0, 0.0 - 1.0 - c, (1.0 + c) / 2.0, 1.0 + al, 0.0 - 2.0 * c, 1.0 - al)
+        },
+        .Band => {
+            let al = s / (2.0 * q)
+            (al, 0.0, 0.0 - al, 1.0 + al, 0.0 - 2.0 * c, 1.0 - al)
+        },
+        .Peak => {
+            let al = s / (2.0 * q)
+            (1.0 + al * a, 0.0 - 2.0 * c, 1.0 - al * a, 1.0 + al / a, 0.0 - 2.0 * c, 1.0 - al / a)
+        },
+        .LowShelf => {
+            let al = s / 2.0 * std.f32.sqrt(2.0)
+            let k = 2.0 * std.f32.sqrt(a) * al
+            (a * ((a + 1.0) - (a - 1.0) * c + k), 2.0 * a * ((a - 1.0) - (a + 1.0) * c), a * ((a + 1.0) - (a - 1.0) * c - k),
+             (a + 1.0) + (a - 1.0) * c + k, 0.0 - 2.0 * ((a - 1.0) + (a + 1.0) * c), (a + 1.0) + (a - 1.0) * c - k)
+        },
+        .HighShelf => {
+            let al = s / 2.0 * std.f32.sqrt(2.0)
+            let k = 2.0 * std.f32.sqrt(a) * al
+            (a * ((a + 1.0) + (a - 1.0) * c + k), 0.0 - 2.0 * a * ((a - 1.0) + (a + 1.0) * c), a * ((a + 1.0) + (a - 1.0) * c - k),
+             (a + 1.0) - (a - 1.0) * c + k, 2.0 * ((a - 1.0) - (a + 1.0) * c), (a + 1.0) - (a - 1.0) * c - k)
+        },
+    }
+    f.b0 = b0 / a0; f.b1 = b1 / a0; f.b2 = b2 / a0; f.a1 = a1 / a0; f.a2 = a2 / a0
+    f.flat = gain_db == 0.0 && (shape == .LowShelf || shape == .HighShelf || shape == .Peak)
+}
+
+/// Filters a stereo buffer in place.
+pub fn Filter.run(mut f: Filter, mut b: [f32]) { f.channel(mut b, 0); f.channel(mut b, 1) }
+
+/// Filters one channel of a stereo buffer.
+pub fn Filter.channel(mut f: Filter, mut b: [f32], ch: u64) {
+    if f.flat { f.z[ch * 2] = 0.0; f.z[ch * 2 + 1] = 0.0; return }
+    let (z1, z2) = (f.z[ch * 2], f.z[ch * 2 + 1])
+    for i in 0..b.len / 2 {
+        let x = b[i * 2 + ch]
+        let y = f.b0 * x + z1
+        z1 = f.b1 * x - f.a1 * y + z2
+        z2 = f.b2 * x - f.a2 * y
+        b[i * 2 + ch] = y
+    }
+    if std.f32.abs(z1) < 1.0e-18 { z1 = 0.0 }
+    if std.f32.abs(z2) < 1.0e-18 { z2 = 0.0 }
+    f.z[ch * 2] = z1; f.z[ch * 2 + 1] = z2
+}
+
+/// How strongly the filter passes a tone, as a factor. For tests and drawings.
+pub fn Filter.response(f: Filter, hz: f32) -> f32 {
+    if f.flat { return 1.0 }
+    let w = 2.0 * 3.14159265 * hz / R32
+    let (c1, s1, c2, s2) = (std.f32.cos(w), std.f32.sin(w), std.f32.cos(2.0 * w), std.f32.sin(2.0 * w))
+    let (nr, ni) = (f.b0 + f.b1 * c1 + f.b2 * c2, f.b1 * s1 + f.b2 * s2)
+    let (dr, di) = (1.0 + f.a1 * c1 + f.a2 * c2, f.a1 * s1 + f.a2 * s2)
+    std.f32.sqrt((nr * nr + ni * ni) / (dr * dr + di * di))
+}
+
+/// Soft overload: tanh, scaled so that full level stays full level.
+pub fn soften(mut b: [f32], drive: f32) {
+    let k = 1.0 / std.f32.tanh(drive)
+    for i in 0..b.len { b[i] = std.f32.tanh(std.num.clamp(b[i], -1.0, 1.0) * drive) * k }
+}
+
+/// The same bend for an amplifier's input: quiet sound passes at its own level, loud sound is held back.
+pub fn overload(mut b: [f32], drive: f32) { for i in 0..b.len { b[i] = std.f32.tanh(b[i] * drive) / drive } }
+
+/// White noise, repeatable.
+pub struct Noise { priv s: u32 = 2463534242 }
+pub fn Noise.next(mut n: Noise) -> f32 {
+    n.s = n.s ^ (n.s << 13); n.s = n.s ^ (n.s >> 17); n.s = n.s ^ (n.s << 5)
+    n.s.to_f32() / 2147483648.0 - 1.0
+}
+pub fn Noise.unit(mut n: Noise) -> f32 { n.next() * 0.5 + 0.5 }
+pub fn Noise.fill(mut n: Noise, mut b: [f32]) { for i in 0..b.len { b[i] = n.next() } }
+
+/// The surface of a record: a faint rustle with a few pops, four seconds long, repeated.
+pub fn crackle(mut n: Noise) -> Vec<f32> {
+    let len = RATE * 4
+    let d: Vec<f32> = []
+    for _ in 0..len * 2 { d.push(n.next() * 0.03) }
+    for c in 0..2u64 {
+        for _ in 0..90u64 {
+            let p = (n.unit() * (len - 200).to_f32()).to_u64()
+            let a: f32 = (if n.unit() < 0.1 { 0.25 } else { 0.07 }) * (if n.unit() < 0.5 { -1.0 } else { 1.0 })
+            for j in 0..40u64 { d[(p + j) * 2 + c] += a * std.f32.exp(0.0 - j.to_f32() / 6.0) * (if j % 2 == 1 { -0.6 } else { 1.0 }) }
+        }
+    }
+    d
+}
+
+/// A short sound of the mechanism: a click (a burst of noise in a narrow band) or a thud (a falling low tone).
+pub struct Knock { thud: bool, wait: u64, hz: f32, vol: f32, len: f32, priv at: u64 = 0, priv phase: f32 = 0.0, priv f: Filter = Filter {} }
+pub fn Knock.click(after: f32, hz: f32, vol: f32, len: f32) -> Knock { Knock { thud: false, wait: (after * R32).to_u64(), hz, vol, len } }
+pub fn Knock.thud(after: f32, hz: f32, vol: f32, len: f32) -> Knock { Knock { thud: true, wait: (after * R32).to_u64(), hz, vol, len } }
+
+/// Adds this knock to a buffer; false once it has died away.
+pub fn Knock.run(mut k: Knock, mut out: [f32], mut n: Noise) -> bool {
+    if k.at == 0 { if k.thud { k.f.tune(.Low, 600.0, 0.0) } else { k.f.tune(.Band, k.hz, 1.4) } }
+    let end = (k.len * R32).to_u64()
+    for i in 0..out.len / 2 {
+        if k.wait > 0 { k.wait -= 1; continue }
+        if k.at >= end { return false }
+        let t = k.at.to_f32() / R32
+        let rise: f32 = if k.thud { 0.002 } else { 0.0008 }
+        let env = if t < rise { k.vol * t / rise } else { k.vol * std.f32.pow(0.0001 / k.vol, (t - rise) / (k.len - rise)) }
+        let x: [f32; 2] = [n.next(), 0.0]
+        k.f.run(mut x)
+        let y = if k.thud {
+            let hz = k.hz * 1.6 * std.f32.pow(0.7 / 1.6, t / k.len)
+            k.phase += hz / R32
+            std.f32.sin(k.phase * 6.2831853) + x[0] * 0.5
+        } else { x[0] }
+        out[i * 2] += y * env
+        out[i * 2 + 1] += y * env
+        k.at += 1
+    }
+    true
+}
+
+/// Decoded sound in memory: stereo, 48 kHz, 16 bit.
+pub struct Clip { id: u64, pcm: Vec<i16> }
+pub fn Clip.secs(c: Clip) -> f64 { (c.pcm.len() / 2).to_f64() / 48000.0 }
+
+/// A stretch of a clip on a time line (a side of a record, a side of a tape, a track). In seconds.
+@derive(Copy)
+pub struct Piece { start: f64, dur: f64, off: f64, clip: u64 }
+
+/// Plays pieces along a time line, at any speed.
+pub struct Player {
+    pieces: Vec<Piece> = [],
+    playing: bool = false,
+    pos: f64 = 0.0,
+    rate: f64 = 1.0,
+    /// Loop from `a` to `b` while playing before `b`.
+    around: Option<(f64, f64)> = .None,
+    /// Seconds until a motor that was switched off has stopped; 0 = running normally.
+    down: f64 = 0.0,
+    priv speed: f64 = 1.0,
+}
+
+pub fn Player.play(mut p: Player, at: f64, rate: f64 = 1.0) { p.pos = at; p.rate = rate; p.speed = rate; p.down = 0.0; p.playing = true }
+pub fn Player.stop(mut p: Player) { p.playing = false; p.down = 0.0 }
+/// The motor is off: slower and lower until it stands still.
+pub fn Player.wind_down(mut p: Player, secs: f64) { if p.playing { p.down = secs; p.rate = 0.05 } }
+
+priv fn sample(c: [i16], k: i64, ch: u64) -> f32 {
+    let i = k * 2 + ch.to_i64()
+    if i < 0 || i >= c.len.to_i64() { 0.0 } else { c[i.to_u64()].to_f32() / 32768.0 }
+}
+
+/// Adds what sounds now to `out`.
+pub fn Player.run(mut p: Player, clips: Vec<Clip>, mut out: [f32]) {
+    if !p.playing { return }
+    let frames = out.len / 2
+    let glide = 1.0 / (48000.0 * (if p.down > 0.0 { p.down } else { 0.02 }))
+    let hit = 0u64
+    let slot = 0u64
+    let have = false
+    let (cur0, cur1): (f64, f64) = (0.0, 0.0)
+    for i in 0..frames {
+        if !have || p.pos < cur0 || p.pos >= cur1 {
+            // which piece is under the head, and until when
+            have = true
+            cur0 = p.pos; cur1 = 1.0e18
+            let found = false
+            for k in 0..p.pieces.len() {
+                let q = p.pieces[k]
+                if p.pos >= q.start && p.pos < q.start + q.dur { hit = k; found = true; cur0 = q.start; cur1 = q.start + q.dur; break }
+                if q.start > p.pos && q.start < cur1 { cur1 = q.start }
+            }
+            slot = clips.len()
+            if found { for c in 0..clips.len() { if clips[c].id == p.pieces[hit].clip { slot = c; break } } }
+        }
+        if slot < clips.len() {
+            let q = p.pieces[hit]
+            let x = (p.pos - q.start + q.off) * 48000.0
+            let k = std.f64.floor(x)
+            let t = (x - k).to_f32()
+            let ki = k.to_i64()
+            let pcm = clips[slot].pcm.view_of()
+            for ch in 0..2u64 {
+                let y1 = sample(pcm, ki, ch)
+                let y = if t < 0.0005 { y1 } else {
+                    let (y0, y2, y3) = (sample(pcm, ki - 1, ch), sample(pcm, ki + 1, ch), sample(pcm, ki + 2, ch))
+                    y1 + 0.5 * t * (y2 - y0 + t * (2.0 * y0 - 5.0 * y1 + 4.0 * y2 - y3 + t * (3.0 * (y1 - y2) + y3 - y0)))
+                }
+                out[i * 2 + ch] += y
+            }
+        }
+        if p.down > 0.0 {
+            p.speed -= glide
+            if p.speed <= 0.05 { p.playing = false; p.down = 0.0; return }
+        } else if p.speed != p.rate {
+            let d = p.rate - p.speed
+            p.speed = if std.f64.abs(d) <= glide { p.rate } else if d > 0.0 { p.speed + glide } else { p.speed - glide }
+        }
+        let before = p.pos
+        p.pos += p.speed / 48000.0
+        if p.around is .Some((a, b)) && before < b && p.pos >= b { p.pos = a + (p.pos - b) }
+    }
+}
+
+/// Changes the pitch and keeps the tempo (synchronised overlap-add, as in the original's worklet): a read
+/// head glides through a delay line; when it runs out of room it jumps to the spot that matches best.
+pub struct Shifter {
+    priv buf: Vec<f32> = [], priv mono: Vec<f32> = [], priv ref_: Vec<f32> = [],
+    priv w: i64 = 0, priv d: f64 = -1.0, priv d2: f64 = 0.0, priv fk: i64 = -1,
+}
+const S_N: i64 = 32768
+const S_M: i64 = 32767
+const S_X: i64 = 960
+const S_L: f64 = 2400.0
+const S_S: f64 = 576.0
+
+priv fn Shifter.floor(r: f64) -> f64 { std.f64.ceil(r * 960.0) + 8.0 }
+priv fn Shifter.read(s: Shifter, pos: f64, ch: i64) -> f32 {
+    let f = std.f64.floor(pos)
+    let k = f.to_i64()
+    let t = (pos - f).to_f32()
+    let y0 = s.buf[(((k - 1) & S_M) * 2 + ch).to_u64()]
+    let y1 = s.buf[((k & S_M) * 2 + ch).to_u64()]
+    let y2 = s.buf[(((k + 1) & S_M) * 2 + ch).to_u64()]
+    let y3 = s.buf[(((k + 2) & S_M) * 2 + ch).to_u64()]
+    y1 + 0.5 * t * (y2 - y0 + t * (2.0 * y0 - 5.0 * y1 + 4.0 * y2 - y3 + t * (3.0 * (y1 - y2) + y3 - y0)))
+}
+priv fn Shifter.score(s: Shifter, c: f64, r: f64) -> f32 {
+    let (xy, yy): (f32, f32) = (0.0, 1.0e-9)
+    let p = s.w.to_f64() - c
+    let k: i64 = 0
+    while k < S_X {
+        let y = s.mono[(std.f64.floor(p + k.to_f64() * r + 0.5).to_i64() & S_M).to_u64()]
+        xy += s.ref_[k.to_u64()] * y; yy += y * y
+        k += 2
+    }
+    xy / std.f32.sqrt(yy)
+}
+priv fn Shifter.seek(mut s: Shifter, centre: f64, r: f64) -> f64 {
+    let p0 = s.w.to_f64() - s.d
+    let k: i64 = 0
+    while k < S_X { s.ref_[k.to_u64()] = s.mono[(std.f64.floor(p0 + k.to_f64() * r + 0.5).to_i64() & S_M).to_u64()]; k += 2 }
+    let lo = std.num.max(Shifter.floor(r), std.f64.floor(centre - S_S + 0.5))
+    let hi = std.num.min((S_N - S_X * 4 - 16).to_f64(), std.f64.floor(centre + S_S + 0.5))
+    let best = std.f64.floor(centre + 0.5)
+    let top: f32 = -1.0e30
+    let c = lo
+    while c <= hi { let v = s.score(c, r); if v > top { top = v; best = c }; c += 4.0 }
+    let (a, b) = (std.num.max(lo, best - 3.0), std.num.min(hi, best + 3.0))
+    c = a
+    while c <= b { let v = s.score(c, r); if v > top { top = v; best = c }; c += 1.0 }
+    best + (s.d - std.f64.floor(s.d))
+}
+
+/// Shifts a stereo buffer in place; `r` is the pitch factor (2 = an octave up).
+pub fn Shifter.run(mut s: Shifter, mut io: [f32], r: f64) {
+    if s.buf.is_empty() {
+        s.buf = zeros(S_N.to_u64() * 2); s.mono = zeros(S_N.to_u64()); s.ref_ = zeros(S_X.to_u64())
+    }
+    let step = 1.0 - r
+    let base = Shifter.floor(r) + S_S
+    if s.d < 0.0 { s.d = base + S_L / 2.0 }
+    for i in 0..io.len / 2 {
+        s.w += 1
+        let at = (s.w & S_M).to_u64()
+        s.buf[at * 2] = io[i * 2]; s.buf[at * 2 + 1] = io[i * 2 + 1]
+        s.mono[at] = io[i * 2] + io[i * 2 + 1]
+        if s.fk < 0 {
+            if r > 1.0 && s.d <= base - S_S { s.d2 = s.seek(base + S_L, r); s.fk = 0 }
+            else if r < 1.0 && s.d >= base + S_L + S_S { s.d2 = s.seek(base, r); s.fk = 0 }
+            else if s.d < Shifter.floor(r) || s.d > (S_N - S_X * 4).to_f64() { s.d = base + S_L / 2.0 }
+        }
+        let p1 = s.w.to_f64() - s.d
+        let (l, rr) = (s.read(p1, 0), s.read(p1, 1))
+        if s.fk >= 0 {
+            let q = std.f32.sin(1.5707963 * (s.fk.to_f32() + 0.5) / 960.0)
+            let g = q * q
+            let p2 = s.w.to_f64() - s.d2
+            l += g * (s.read(p2, 0) - l); rr += g * (s.read(p2, 1) - rr)
+            s.d2 += step
+            s.fk += 1
+            if s.fk >= S_X { s.d = s.d2; s.fk = -1 }
+        }
+        io[i * 2] = l; io[i * 2 + 1] = rr
+        s.d += step
+    }
+}
+
+/// Runs all knocks into a buffer and forgets the ones that have died away.
+pub fn ring(mut list: Vec<Knock>, mut out: [f32], mut n: Noise) {
+    let i: u64 = 0
+    while i < list.len() { if list[i].run(mut out, mut n) { i += 1 } else { drop_at(mut list, i) } }
+}
+pub fn drop_at<T>(mut v: Vec<T>, i: u64) { let _ = v.remove(i) catch { _ => return } }

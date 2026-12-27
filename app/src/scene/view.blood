@@ -1,0 +1,463 @@
+/// Looking at a model: projection, hidden surfaces, light and shadow, the dust cover's glass.
+namespace scene
+
+/// Points on the rack per millimetre: the unit is 1140 points wide.
+pub const PT: f32 = 1140.0 / WIDE
+/// How far the eye stands from the front edge, in millimetres.
+pub const FAR: f32 = 1500.0
+
+/// The eye looks at the middle of the plinth's upper front edge, from `up` degrees above.
+@derive(Copy, Eq)
+pub struct Eye { up: f32 }
+
+/// A picture's size in points, where the front edge lies in it, and its pixels per point.
+@derive(Copy, Eq)
+pub struct Frame { w: f32, h: f32, edge: f32, res: f32 }
+
+/// A part of a picture in pixels.
+@derive(Copy, Eq)
+pub struct Cut { x: u64, y: u64, w: u64, h: u64 }
+
+/// What moves.
+@derive(Copy, Eq)
+pub struct Pose {
+    /// Turn of the platter in radians.
+    spin: f32 = 0.0,
+    /// 0 shut to 90 upright, in degrees; past 90 it leans back.
+    lid: f32 = 0.0,
+}
+
+/// A picture that lies on a surface: straight RGBA, `w` by `h`.
+pub struct Photo { px: Vec<u8> = [], w: u64 = 0, h: u64 = 0 }
+
+/// The pictures on the turntable: the badge on the cover, the sticker, the gold print of the control strip.
+pub struct Prints { badge: Photo = Photo {}, sticker: Photo = Photo {}, strip: Photo = Photo {}, label: Photo = Photo {}, label_r: f32 = 50.0, paint: Paint = Paint.Black, bright: f32 = 1.0 }
+
+/// The colour of the plinth and its control strip.
+@derive(Copy, Eq)
+pub enum Paint { Black, Silver, Gold }
+
+/// The colour of a photo at `u`, `v` (0 to 1), as linear light, with its cover in the fourth lane.
+priv fn Photo.at(o: Photo, u: f32, v: f32) -> simd<f32, 4> {
+    if o.w < 2 || o.h < 2 || u < 0.0 || v < 0.0 || u >= 1.0 || v >= 1.0 { return all(0.0) }
+    // four looks a third of a millimetre apart smooth the print
+    let x = u * o.w.to_f32() - 0.5
+    let y = v * o.h.to_f32() - 0.5
+    let (x0, y0) = (std.num.max(x, 0.0).to_u64(), std.num.max(y, 0.0).to_u64())
+    let (x1, y1) = (std.num.min(x0 + 1, o.w - 1), std.num.min(y0 + 1, o.h - 1))
+    let (fx, fy) = (std.num.clamp(x - x0.to_f32(), 0.0, 1.0), std.num.clamp(y - y0.to_f32(), 0.0, 1.0))
+    let top = o.dot_at(x0, y0) * all(1.0 - fx) + o.dot_at(x1, y0) * all(fx)
+    let low = o.dot_at(x0, y1) * all(1.0 - fx) + o.dot_at(x1, y1) * all(fx)
+    top * all(1.0 - fy) + low * all(fy)
+}
+priv fn Photo.dot_at(o: Photo, x: u64, y: u64) -> simd<f32, 4> {
+    let i = (y * o.w + x) * 4
+    let c = std.simd.f32x4.from_array([o.px[i].to_f32(), o.px[i + 1].to_f32(), o.px[i + 2].to_f32(), 0.0]) * all(1.0 / 255.0)
+    let l = c * c * (c * all(0.305306011) + all(0.682171111)) + c * all(0.012522878)
+    l + std.simd.f32x4.from_array([0.0, 0.0, 0.0, o.px[i + 3].to_f32() / 255.0])
+}
+
+pub struct Lens { eye: simd<f32, 4>, right: simd<f32, 4>, up: simd<f32, 4>, ahead: simd<f32, 4>, cx: f32, cy: f32, k: f32 }
+
+pub fn lens(e: Eye, f: Frame) -> Lens {
+    let (s, c) = std.f32.sin_cos(e.up * 0.017453293)
+    let ahead = v3(0.0, 0.0 - s, 0.0 - c)
+    Lens { eye: v3(WIDE * 0.5, 0.0, DEEP) - ahead * all(FAR), right: v3(1.0, 0.0, 0.0), up: v3(0.0, c, 0.0 - s), ahead,
+        cx: f.w * 0.5 * f.res, cy: f.edge * f.res, k: PT * f.res }
+}
+
+/// Where a point of the model lies in the picture, in points.
+pub fn spot(e: Eye, f: Frame, at: simd<f32, 4>) -> (f32, f32) {
+    let l = lens(e, f)
+    let r = at - l.eye
+    let q = FAR / dot(r, l.ahead) * l.k
+    ((l.cx + dot(r, l.right) * q) / f.res, (l.cy - dot(r, l.up) * q) / f.res)
+}
+
+/// Where a place in the picture lies on the level plane `y`; for a hand that points at the platter.
+pub fn ground(e: Eye, f: Frame, x: f32, y: f32, high: f32) -> simd<f32, 4> {
+    let l = lens(e, f)
+    let d = l.ahead * all(FAR) + l.right * all((x * f.res - l.cx) / l.k) + l.up * all((l.cy - y * f.res) / l.k)
+    l.eye + d * all((high - y_of(l.eye)) / y_of(d))
+}
+
+/// A triangle on the picture: corners, and one over the distance at each.
+@derive(Copy)
+struct Flat { x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32, q0: f32, q1: f32, q2: f32, top: f32, low: f32, side: f32, last: f32, turn: f32 }
+
+priv fn flat(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> Flat {
+    Flat { x0: a[0], y0: a[1], x1: b[0], y1: b[1], x2: c[0], y2: c[1], q0: a[2], q1: b[2], q2: c[2],
+        top: std.num.min(a[1], std.num.min(b[1], c[1])), low: std.num.max(a[1], std.num.max(b[1], c[1])),
+        side: std.num.min(a[0], std.num.min(b[0], c[0])), last: std.num.max(a[0], std.num.max(b[0], c[0])),
+        turn: (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) }
+}
+
+const NONE: u32 = 4294967295
+
+/// Marks the nearest triangle for each pixel of a field that starts at (ox, oy).
+priv fn mark(list: [Flat], ox: f32, oy: f32, w: u64, h: u64, mut near: [f32], mut who: [u32]) {
+    for i in 0..list.len {
+        let t = list[i]
+        if t.low < oy || t.top > oy + h.to_f32() || t.last < ox || t.side > ox + w.to_f32() || std.f32.abs(t.turn) < 0.0000001 { continue }
+        let y0 = std.num.max(t.top - oy - 0.5, 0.0).to_u64()
+        let y1 = std.num.min((t.low - oy + 0.5).to_u64() + 1, h)
+        let x0 = std.num.max(t.side - ox - 0.5, 0.0).to_u64()
+        let x1 = std.num.min((t.last - ox + 0.5).to_u64() + 1, w)
+        let inv = 1.0 / t.turn
+        // the share of the second and third corner, and their change from pixel to pixel
+        let (bx, by) = ((t.y2 - t.y0) * inv, (t.x0 - t.x2) * inv)
+        let (cx, cy) = ((t.y0 - t.y1) * inv, (t.x1 - t.x0) * inv)
+        let (dq1, dq2) = (t.q1 - t.q0, t.q2 - t.q0)
+        for y in y0..y1 {
+            let py = oy + y.to_f32() + 0.5 - t.y0
+            let px = ox + x0.to_f32() + 0.5 - t.x0
+            let b = px * bx + py * by
+            let c = px * cx + py * cy
+            let at = y * w + x0
+            for _x in x0..x1 {
+                if b >= 0.0 && c >= 0.0 && b + c <= 1.0 {
+                    let q = t.q0 + b * dq1 + c * dq2
+                    if q > near[at] { near[at] = q; who[at] = i.to_u32() }
+                }
+                b += bx; c += cx; at += 1
+            }
+        }
+    }
+}
+
+/// The main light, high on the left in front, and the smaller one on the right.
+const SUN: [f32; 3] = [-0.42, 0.82, 0.39]
+const SHADE: u64 = 1024
+const SHADE_MM: f32 = 1.9 // map cells per millimetre
+
+/// Across, upwards and towards the main light, as its shadow map lies.
+pub fn sun_axes() -> (simd<f32, 4>, simd<f32, 4>, simd<f32, 4>) {
+    let sun = unit(v3(SUN[0], SUN[1], SUN[2]))
+    let side = unit(cross(v3(0.0, 0.0, 1.0), sun))
+    (side, cross(sun, side), sun)
+}
+/// The plinth's colour for the graphics card.
+pub fn paint_colour(p: Paint, bright: f32) -> simd<f32, 4> { paint_of(Prints { paint: p, bright }, 0.0085) }
+
+/// What the main light sees: anything behind it lies in shadow.
+struct Shade { near: Vec<f32>, side: simd<f32, 4>, over: simd<f32, 4>, sun: simd<f32, 4> }
+
+priv fn shade_map(m: Mesh) -> Shade {
+    let (side, over, sun) = sun_axes()
+    let o = v3(WIDE * 0.5, 0.0, DEEP * 0.5)
+    let half = SHADE.to_f32() * 0.5
+    let list: Vec<Flat> = []
+    for t in m.tris {
+        list.push(flat(on_shade(t.a - o, side, over, sun, half), on_shade(t.b - o, side, over, sun, half), on_shade(t.c - o, side, over, sun, half)))
+    }
+    let near: Vec<f32> = Vec.filled(SHADE * SHADE, 0.0f32)
+    let who: Vec<u32> = Vec.filled(SHADE * SHADE, 0u32)
+    mark(list, 0.0, 0.0, SHADE, SHADE, mut near.view_of_mut(), mut who.view_of_mut())
+    Shade { near: move near, side, over, sun }
+}
+priv fn on_shade(p: simd<f32, 4>, side: simd<f32, 4>, over: simd<f32, 4>, sun: simd<f32, 4>, half: f32) -> [f32; 3] {
+    [dot(p, side) * SHADE_MM + half, dot(p, over) * SHADE_MM + half, dot(p, sun) + 1000.0]
+}
+
+/// How much of the main light reaches a point, 0 to 1, with a soft border.
+priv fn lit(s: Shade, p: simd<f32, 4>) -> f32 {
+    let c = on_shade(p - v3(WIDE * 0.5, 0.0, DEEP * 0.5), s.side, s.over, s.sun, SHADE.to_f32() * 0.5)
+    if c[0] < 4.0 || c[1] < 4.0 || c[0] > SHADE.to_f32() - 5.0 || c[1] > SHADE.to_f32() - 5.0 { return 1.0 }
+    let sum = 0.0f32
+    for j in 0..4u64 {
+        for i in 0..4u64 {
+            let x = (c[0] + i.to_f32() * 1.3 - 1.95).to_u64()
+            let y = (c[1] + j.to_f32() * 1.3 - 1.95).to_u64()
+            if s.near[y * SHADE + x] < c[2] + 0.9 { sum += 1.0 }
+        }
+    }
+    sum / 16.0
+}
+
+/// The room as a surface mirrors it: a dim wall, two soft lights. `soft` 0 is a mirror, 1 nearly dull.
+priv fn room(d: simd<f32, 4>, soft: f32) -> simd<f32, 4> {
+    let y = y_of(d)
+    let wall = 0.030 + 0.045 * std.num.max(0.0, y) + 0.05 * std.f32.smoothstep(-0.25 - soft, 0.1 + soft, y) * std.f32.smoothstep(0.5 + soft, 0.0 - soft * 0.5, y)
+    let edge = 0.012 + soft * 0.42
+    let big = std.f32.smoothstep(0.93 - edge, 0.93 + edge * 0.5, dot(d, v3(-0.421, 0.822, 0.391)))
+    let slim = std.f32.smoothstep(0.965 - edge * 0.8, 0.965 + edge * 0.4, dot(d, v3(0.60, 0.70, -0.387)))
+    let bar = std.f32.smoothstep(0.045 + edge, 0.02, std.f32.abs(dot(d, v3(0.0, 0.707, 0.707)) - 0.20)) * std.f32.smoothstep(-0.2, 0.3, y)
+    let k = 1.0 / (1.0 + soft * 2.2)
+    v3(1.0, 0.985, 0.95) * all(wall + big * 2.3 * k + bar * 0.35 * k) + v3(0.86, 0.93, 1.0) * all(slim * 1.3 * k)
+}
+
+/// Fine random grain that stays with the surface.
+priv fn speck(x: f32, z: f32) -> f32 {
+    let i = (x * 5.0 + 4000.0).to_u32()
+    let j = (z * 5.0 + 4000.0).to_u32()
+    let h = i.wrapping_mul(374761393).wrapping_add(j.wrapping_mul(668265263))
+    h = (h ^ (h >> 13)).wrapping_mul(1274126177)
+    ((h ^ (h >> 16)) & 255).to_f32() / 255.0
+}
+
+/// The rings of the mat: height of the ribs near `r` millimetres from the spindle, as a slope.
+const RIBS: [f32; 8] = [140.0, 135.5, 124.0, 111.0, 97.0, 80.0, 66.0, 54.0]
+priv fn rib(r: f32) -> f32 {
+    for x in RIBS {
+        let d = r - x
+        if std.f32.abs(d) < 1.6 { return 0.0 - d * 0.75 * (1.0 - std.f32.abs(d) / 1.6) }
+    }
+    0.0
+}
+
+/// The plinth's colour: `black` when it is black.
+priv fn paint_of(o: Prints, black: f32) -> simd<f32, 4> {
+    let c = match o.paint { .Black => all(black), .Silver => v3(0.42, 0.42, 0.41), .Gold => v3(0.46, 0.36, 0.19) }
+    c * all(o.bright)
+}
+
+/// The colour of a point. `see` runs from the eye to it.
+priv fn colour(p: simd<f32, 4>, n0: simd<f32, 4>, see: simd<f32, 4>, skin: Skin, s: Shade, spin: f32, prints: Prints) -> simd<f32, 4> {
+    let n = n0
+    let (base, metal, soft): (simd<f32, 4>, f32, f32) = match skin {
+        .Plinth => (paint_of(prints, 0.0080 + 0.003 * speck(x_of(p), z_of(p))), 0.0, 0.30),
+        .Black => (all(0.006), 0.0, 0.55),
+        .Satin => (all(0.013), 0.0, 0.30),
+        .Gloss => (all(0.008), 0.0, 0.10),
+        .Alu => (v3(0.76, 0.77, 0.78), 1.0, 0.13),
+        .Brushed => (v3(0.60, 0.61, 0.62), 1.0, 0.34),
+        .Chrome => (v3(0.84, 0.85, 0.87), 1.0, 0.02),
+        .Mat => (all(0.0095), 0.0, 0.62),
+        .Vinyl | .VinylUnder => (all(0.0045), 0.0, 0.03),
+        .Gap => return all(0.001),
+        .Label | .LabelUnder => (v3(0.13, 0.012, 0.010), 0.0, 0.5),
+        .Sticker => (v3(0.040, 0.041, 0.043), 0.0, 0.4),
+        .Cream => (v3(0.46, 0.44, 0.35), 0.0, 0.35),
+        .Rubber => (all(0.011), 0.0, 0.45),
+        .Strip => (paint_of(prints, 0.0085), 0.0, 0.34),
+        .Gun => (v3(0.070, 0.072, 0.075), 0.7, 0.30),
+        .Gold => (v3(0.40, 0.27, 0.09), 0.3, 0.4),
+        .Bronze => (v3(0.115, 0.062, 0.036), 0.2, 0.35),
+        .White => (all(0.36), 0.0, 0.4),
+        .Red => (v3(0.26, 0.02, 0.02), 0.0, 0.4),
+        .Green => (v3(0.03, 0.15, 0.04), 0.0, 0.4),
+        .Blue => (v3(0.02, 0.05, 0.20), 0.0, 0.4),
+    }
+    let extra = all(0.0)
+    let light = lit(s, p + n * all(0.4))
+    if skin == .Mat || skin == .Vinyl || skin == .Label {
+        let d = p - v3(HUB_X, y_of(p), HUB_Z)
+        let r = std.f32.sqrt(dot(d, d))
+        let out = unit(d)
+        let round = v3(0.0 - z_of(out), 0.0, x_of(out))
+        if skin == .Mat { n = unit(n + out * all(rib(r))) }
+        if skin == .Vinyl && r > 50.5 {
+            // every groove mirrors the lights along its flanks: they shine as fans towards the spindle
+            let fine = 0.72 + 0.28 * std.f32.sin(r * 5.1) * std.f32.sin(r * 1.7 + 0.6)
+            let gap: f32 = if std.f32.abs(std.f32.rem_euclid(r, 19.7) - 9.0) < 0.42 || r > LP_R - 4.0 || r < 57.0 { 0.18 } else { 1.0 }
+            let h1 = unit(s.sun - see)
+            let h2 = unit(v3(0.60, 0.70, -0.387) - see)
+            let (t1, t2) = (dot(h1, round), dot(h2, round))
+            let fan = std.f32.exp(0.0 - t1 * t1 * 170.0) * 0.15 * light + std.f32.exp(0.0 - t2 * t2 * 260.0) * 0.07
+            extra = v3(1.0, 0.98, 0.95) * all((fan * fine + 0.004) * gap)
+        }
+        if skin == .Label {
+            let a = std.f32.atan2(z_of(d), x_of(d)) - spin
+            let (sn, cs) = std.f32.sin_cos(a)
+            let (lx, lz) = (r * cs, r * sn)
+            let size = prints.label_r
+            if prints.label.w > 0 { base = prints.label.at(lx / size * 0.5 + 0.5, lz / size * 0.5 + 0.5) * all(0.62) }
+        }
+    }
+    if skin == .Sticker && y_of(n) > 0.9 {
+        base = prints.sticker.at((x_of(p) - ARM_X + 20.5) / 41.0, (z_of(p) - ARM_Z - STICK_Z + 12.0) / 24.0) * all(0.8)
+    }
+    if skin == .Strip && y_of(n) > 0.9 {
+        // the picture holds the strip and, below it, the keys beside the arm at ten pixels a millimetre
+        let c = if z_of(p) > DEEP - STRIP { prints.strip.at(x_of(p) / WIDE, (z_of(p) - DEEP + STRIP) * PT / 432.0) } else { prints.strip.at((x_of(p) - 382.0) / 228.0, (z_of(p) - 120.0 + 14.4) / 86.4) }
+        let g = std.simd.f32x4.lane(c, 3)
+        base = base * all(1.0 - g) + (if prints.paint == .Black { v3(0.47, 0.32, 0.12) } else { all(0.007) }) * all(g)
+    }
+    if skin == .Brushed { n = unit(n + v3(0.0, (speck(y_of(p) * 1.3, 7.0) - 0.5) * 0.12, 0.0)) }
+    if skin == .Rubber { // knurling
+        base = base * all(0.5 + speck(std.f32.atan2(y_of(n), z_of(n)) * 14.0, 0.0))
+    }
+    let face = std.num.max(0.0, 0.0 - dot(n, see))
+    let back = 1.0 - face
+    let rise = back * back * back * back * back
+    let away = see + n * all(2.0 * face)
+    // bare metal also mirrors the bright room behind the listener, which black surfaces swallow
+    let to = unit(away)
+    // with windows and dark walls taking turns along the horizon
+    let tall = std.f32.smoothstep(0.5, 0.2, std.f32.abs(y_of(to)))
+    let sweep = x_of(to)
+    let windows = std.f32.smoothstep(-0.72, -0.66, sweep) * std.f32.smoothstep(-0.46, -0.52, sweep) + 0.8 * std.f32.smoothstep(0.30, 0.34, sweep) * std.f32.smoothstep(0.52, 0.47, sweep) + 0.35 * std.f32.smoothstep(-0.16, -0.10, sweep) * std.f32.smoothstep(0.05, 0.0, sweep)
+    let mirror = room(to, soft) + all(metal * (tall * windows * 0.55 * (1.0 - soft) + 0.10 + 0.16 * std.num.max(0.0, z_of(to)) + 0.10 * std.num.max(0.0, y_of(to))))
+    let sky = 0.55 + 0.45 * y_of(n)
+    let sun = std.num.max(0.0, dot(n, s.sun)) * light
+    let dull = base * all((1.0 - metal) * (sky * 0.42 + sun * 2.1))
+    let strong = (0.045 + (1.0 - 0.045) * rise * (1.0 - soft * 0.75)) * (1.0 - metal)
+    let shine = base * all(metal) + all(strong)
+    // in the shadow of a part the big light does not mirror either
+    dull + mirror * shine * all(0.45 + 0.55 * light) + extra
+}
+
+/// One pane of the dust cover: a corner, two sides, and which way it faces.
+@derive(Copy)
+pub struct Pane { at: simd<f32, 4>, u: simd<f32, 4>, w: simd<f32, 4>, long: f32, wide: f32, n: simd<f32, 4> }
+
+pub fn panes(lid: f32) -> [Pane; 5] {
+    let (s, c) = std.f32.sin_cos(lid * 0.017453293)
+    // the cover's own axes: right, from the hinge to its front edge, and up out of its top
+    let ex = v3(1.0, 0.0, 0.0)
+    let run = v3(0.0, s, c)
+    let up = v3(0.0, c, 0.0 - s)
+    let o = v3(0.6, 0.3, 0.6)
+    let (long, deep) = (WIDE - 1.2, DEEP - STRIP - 1.6)
+    [
+        Pane { at: o + up * all(LID), u: ex, w: run, long, wide: deep, n: up },
+        Pane { at: o + run * all(deep), u: ex, w: up, long, wide: LID, n: run },
+        Pane { at: o, u: ex, w: up, long, wide: LID, n: run },
+        Pane { at: o, u: run, w: up, long: deep, wide: LID, n: ex },
+        Pane { at: o + ex * all(long), u: run, w: up, long: deep, wide: LID, n: ex },
+    ]
+}
+
+/// How far the cover reaches above the plinth's front edge in a picture, in points.
+pub fn cover_top(e: Eye, lid: f32) -> f32 {
+    let f = Frame { w: 1300.0, h: 0.0, edge: 0.0, res: 1.0 }
+    let top: f32 = 0.0
+    for p in panes(lid) {
+        for q in [p.at, p.at + p.u * all(p.long), p.at + p.w * all(p.wide), p.at + p.u * all(p.long) + p.w * all(p.wide)] {
+            let (_, y) = spot(e, f, q)
+            top = std.num.max(top, 0.0 - y)
+        }
+    }
+    top
+}
+
+/// Lays the cover's panes over the colour seen behind them; `far` is that point's distance.
+priv fn cover(back: simd<f32, 4>, solid: f32, eye: simd<f32, 4>, see: simd<f32, 4>, far: f32, five: [Pane; 5], badge: Photo) -> (simd<f32, 4>, f32) {
+    let hits: [f32; 5] = [0.0; 5]
+    let (c, a) = (back, solid)
+    for i in 0..5u64 {
+        let f = five[i]
+        let d = dot(see, f.n)
+        if std.f32.abs(d) < 0.0005 { continue }
+        let t = dot(f.at - eye, f.n) / d
+        if t <= 0.0 || t >= far { continue }
+        let q = eye + see * all(t) - f.at
+        let (u, w) = (dot(q, f.u), dot(q, f.w))
+        if u >= 0.0 && u <= f.long && w >= 0.0 && w <= f.wide { hits[i] = t }
+    }
+    for _ in 0..5u64 { // from the farthest pane to the nearest
+        let best: u64 = 9
+        for i in 0..5u64 { if hits[i] > 0.0 && (best == 9 || hits[i] > hits[best]) { best = i } }
+        if best == 9 { break }
+        let f = five[best]
+        let p = eye + see * all(hits[best])
+        let q = p - f.at
+        let (u, w) = (dot(q, f.u), dot(q, f.w))
+        hits[best] = 0.0
+        let n = if dot(see, f.n) > 0.0 { f.n * all(-1.0) } else { f.n }
+        let face = 0.0 - dot(see, n)
+        let x = 1.0 - face
+        let bounce = 0.04 + 0.96 * x * x * x * x * x
+        let glare = room(unit(see + n * all(2.0 * face)), 0.015) * all(bounce * 0.8)
+        // smoked acrylic: it takes away light, more of it the flatter one looks through it
+        let keep = 1.0 - 0.16 / std.num.max(0.35, face) * 0.9
+        let rim = std.num.min(std.num.min(u, f.long - u), std.num.min(w, f.wide - w))
+        let edge = std.f32.smoothstep(1.5, 0.3, rim)
+        let own = v3(0.020, 0.0185, 0.017) * all(1.0 - keep) * all(2.0) + glare + v3(0.62, 0.65, 0.70) * all(edge * 0.16)
+        let block = std.num.clamp(1.0 - keep + edge * 0.25, 0.0, 1.0)
+        if best == 0 { // the badge: gold on a black plate in a thin silver frame, near the hinges
+            let (bx, bz) = ((u - f.long * 0.5) / 19.0, (w - 34.0) / 5.4)
+            if std.f32.abs(bx) < 1.0 && std.f32.abs(bz) < 1.0 {
+                let frame = std.f32.abs(bx) > 0.965 || std.f32.abs(bz) > 0.88
+                let gold = badge.at(bx * 0.58 + 0.5, bz * 1.12 * 0.62 + 0.5)
+                let seen = dot(see, f.n) < 0.0 // from behind only the black plate shows
+                let g = std.simd.f32x4.lane(gold, 3)
+                c = if frame && seen { all(0.42) } else if seen { all(0.004) * all(1.0 - g) + gold * all(g * 0.9) } else { all(0.004) }
+                own = glare
+                block = 0.0
+                a = 1.0
+            }
+        }
+        c = c * all(1.0 - block) + own
+        a = 1.0 - (1.0 - a) * (1.0 - block) * (1.0 - std.num.min(0.9, y_of(glare) * 1.5))
+    }
+    (c, a)
+}
+
+/// Linear light to a screen value.
+priv fn tone(x: f32) -> f32 {
+    let v = std.num.max(0.0, x * 1.25)
+    let c = v * (2.51 * v + 0.03) / (v * (2.43 * v + 0.59) + 0.14)
+    if c < 0.0031308 { c * 12.92 } else { 1.055 * std.f32.pow(std.num.min(c, 1.0), 0.41666) - 0.055 }
+}
+
+/// Where inside a pixel each look through it goes.
+const SPOTS: [[f32; 2]; 8] = [[0.0, 0.0], [0.25, 0.25], [-0.25, 0.25], [0.25, -0.25], [-0.25, -0.25], [0.44, 0.06], [-0.06, 0.44], [-0.44, -0.06]]
+
+/// A model with the shadows it throws, ready to be drawn from any side.
+pub struct Stage { mesh: Mesh, priv shade: Shade }
+pub fn Stage.new(move mesh: Mesh) -> Stage {
+    let shade = shade_map(mesh)
+    Stage { mesh: move mesh, shade: move shade }
+}
+
+/// Draws a part of the picture as RGBA, `fine` looks (1, 2, 4 or 7) through each pixel.
+pub fn draw(stage: Stage, prints: Prints, e: Eye, f: Frame, cut: Cut, pose: Pose, fine: u64) -> Vec<u8> needs { std.tasks.Tasks } {
+    let l = lens(e, f)
+    let list: Vec<Flat> = []
+    for t in stage.mesh.tris { list.push(flat(on_view(l, t.a), on_view(l, t.b), on_view(l, t.c))) }
+    let out: Vec<u8> = Vec.filled(cut.w * cut.h * 4, 0u8)
+    let five = panes(pose.lid)
+    let rows: u64 = 24
+    let first: u64 = if fine > 1 { 1 } else { 0 }
+    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), cut.w * 4 * rows) { band, mut part =>
+        let h = part.len() / (cut.w * 4)
+        let near: Vec<f32> = Vec.filled(cut.w * h, 0.0f32)
+        let who: Vec<u32> = Vec.filled(cut.w * h, NONE)
+        let sum: Vec<simd<f32, 4>> = Vec.filled(cut.w * h, all(0.0))
+        for k in first..first + fine {
+            let ox = cut.x.to_f32() + SPOTS[k][0]
+            let oy = (cut.y + band * rows).to_f32() + SPOTS[k][1]
+            if k > first { for i in 0..near.len() { near[i] = 0.0; who[i] = NONE } }
+            mark(list, ox, oy, cut.w, h, mut near.view_of_mut(), mut who.view_of_mut())
+            for y in 0..h {
+                for x in 0..cut.w {
+                    let at = y * cut.w + x
+                    let (px, py) = (ox + x.to_f32() + 0.5, oy + y.to_f32() + 0.5)
+                    let ray = l.ahead * all(FAR) + l.right * all((px - l.cx) / l.k) + l.up * all((l.cy - py) / l.k)
+                    let see = unit(ray)
+                    let (c, a, far): (simd<f32, 4>, f32, f32) = (all(0.0), 0.0, 1000000.0)
+                    if who[at] != NONE {
+                        let t = stage.mesh.tris[who[at].to_u64()]
+                        let g = list[who[at].to_u64()]
+                        let b1 = ((px - g.x0) * (g.y2 - g.y0) - (py - g.y0) * (g.x2 - g.x0)) / g.turn * g.q1
+                        let b2 = ((g.x1 - g.x0) * (py - g.y0) - (g.y1 - g.y0) * (px - g.x0)) / g.turn * g.q2
+                        let b0 = near[at] - b1 - b2
+                        let n = unit(t.na * all(b0) + t.nb * all(b1) + t.nc * all(b2))
+                        let p = l.eye + ray * all(1.0 / near[at] / FAR)
+                        c = colour(p, n, see, t.skin, stage.shade, pose.spin, prints)
+                        a = 1.0
+                        let r = p - l.eye
+                        far = std.f32.sqrt(dot(r, r)) - 0.05
+                    }
+                    let (c2, a2) = cover(c, a, l.eye, see, far, five, prints.badge)
+                    sum[at] = sum[at] + std.simd.f32x4.from_array([x_of(c2), y_of(c2), z_of(c2), a2])
+                }
+            }
+        }
+        for i in 0..sum.len() {
+            let v = std.simd.f32x4.to_array(sum[i] * all(1.0 / fine.to_f32()))
+            let a = std.num.min(v[3], 1.0)
+            if a < 0.002 { continue }
+            for j in 0..3u64 { part[i * 4 + j] = (tone(v[j] / a) * 255.0 + 0.5).to_u8() }
+            part[i * 4 + 3] = (a * 255.0 + 0.5).to_u8()
+        }
+    }
+    out
+}
+priv fn on_view(l: Lens, p: simd<f32, 4>) -> [f32; 3] {
+    let r = p - l.eye
+    let d = dot(r, l.ahead)
+    let q = FAR / d * l.k
+    [l.cx + dot(r, l.right) * q, l.cy - dot(r, l.up) * q, 1.0 / d]
+}

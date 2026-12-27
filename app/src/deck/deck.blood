@@ -1,0 +1,581 @@
+/// The cassette deck CT-737 Mark II: three heads, Dolby B and C, real recording, music search.
+namespace deck
+
+/// A stretch of a side that holds a recording. Times in seconds from the start of the side.
+pub struct Take {
+    start: f64, dur: f64, off: f64 = 0.0, clip: u64 = 0,
+    /// Its address at Spotify, when the song comes from there.
+    uri: str = "",
+    /// The file it was read from or written to, to have it again after a restart.
+    file: str = "",
+    /// Dolby it was recorded with: 0 off, 1 B, 2 C.
+    dolby: u64 = 0,
+    title: str = "",
+    /// Titles that were noted while recording, with their places on the tape.
+    titles: Vec<(f64, str)> = [],
+    /// Pauses inside the recording, in seconds of the clip: the music search stops there.
+    marks: Vec<f64> = [],
+}
+
+/// A cassette of the shelf.
+pub struct Cassette { tape: front.Tape, title: str, side_b: bool = false, a: Vec<Take> = [], b: Vec<Take> = [], priv serial: u64 = 0 }
+pub fn Cassette.blank(tape: front.Tape) -> Cassette {
+    Cassette { tape, title: match tape { .Metal => "METAL C60", .CrO2 => "CHROME C60", .Normal => "NORMAL C60" } }
+}
+/// What is on the side that is up.
+pub fn Cassette.side(c: Cassette) -> Vec<Take> { if c.side_b { c.b.clone() } else { c.a.clone() } }
+
+/// Records over a side: what was there in the new take's time is gone.
+priv fn place(side: Vec<Take>, move t: Take) -> Vec<Take> {
+    let (a, e) = (t.start, t.start + t.dur)
+    let out: Vec<Take> = []
+    for s in side {
+        let end = s.start + s.dur
+        if end <= a || s.start >= e { out.push(s.clone()); continue }
+        if s.start < a { out.push(Take { dur: a - s.start, ..s.clone() }) }
+        if end > e { out.push(Take { start: e, off: s.off + (e - s.start), dur: end - e, ..s.clone() }) }
+    }
+    out.push(move t)
+    out.sort_by() { x, y => if x.start < y.start { std.Ordering.Less } else { std.Ordering.Greater } }
+    out
+}
+
+@derive(Copy, Eq, Show)
+pub enum Mode { Stop, Play, Pause, Rec, RecPause, Wind }
+/// How the mechanism stands, for its noises.
+@derive(Copy, Eq)
+priv enum Mech { Off, Idle, Hold, Run, Wind }
+@derive(Copy, Eq)
+priv enum Then { Nothing, Play, Rec }
+
+/// A recording on its way from the record head into the cassette.
+priv struct Pending { id: u64, serial: u64, side_b: bool, start: f64, dolby: u64, titles: Vec<(f64, str)> }
+
+pub struct Deck {
+    power: bool = false,
+    /// The door is open, or on its way there.
+    door: bool = false,
+    /// 0 shut to 1 open.
+    lean: f32 = 0.0,
+    cass: Option<Cassette> = .None,
+    mode: Mode = .Stop,
+    /// Tape position in seconds, and the length of one side.
+    pos: f32 = 0.0,
+    long: f32 = 1800.0,
+    /// REC, OFF, PLAY: what the timer switch starts at power on.
+    timer: u64 = 1,
+    dolby: u64 = 1,
+    priv dolby_last: u64 = 1,
+    mpx: bool = false,
+    /// The monitor listens to the source instead of the tape.
+    source: bool = false,
+    /// Fine meters around 0 dB.
+    fine: bool = false,
+    phones: bool = false,
+    /// The counter shows minutes.
+    time: bool = false,
+    memory: bool = false,
+    rec_level: f32 = 0.5, rec_bal: f32 = 0.0, bias: f32 = 0.0, cal: f32 = 0.0, ph_level: f32 = 0.6,
+    /// The tape has run to its end.
+    ended: bool = false,
+    /// Levels in dB on the meters' scale, with the marks that stay at the peaks.
+    priv db: [f32; 2] = [-60.0, -60.0],
+    priv peak: [f32; 2] = [-60.0, -60.0],
+    priv rest: [f32; 2] = [0.0, 0.0],
+    /// Winding speed, positive forwards, in multiples of the playing speed.
+    priv wind: f32 = 0.0,
+    /// The music search winds to this place and plays.
+    priv target: Option<f32> = .None,
+    priv zero: f32 = 0.0,
+    priv turn_l: f32 = 0.0,
+    priv turn_r: f32 = 0.0,
+    priv revs: f32 = 0.0,
+    priv clock: f32 = 0.0,
+    /// Last FF or REW key: its direction, when, and where the tape was.
+    priv key: Option<(f32, f32, f32)> = .None,
+    /// REC MUTE: seconds left.
+    priv mute: f32 = 0.0,
+    priv wait: f32 = 0.0,
+    priv then: Then = .Nothing,
+    /// The engine shall play from `pos`.
+    priv go: bool = false,
+    priv opening: bool = false,
+    priv closing: bool = false,
+    priv rec_start: f64 = 0.0,
+    priv ids: u64 = 1,
+    priv pending: Vec<Pending> = [],
+    priv noted: str = "",
+    priv mech: Mech = .Off,
+    priv yank: bool = false,
+    priv noises: Vec<engine.Knock> = [],
+    priv msg: f32 = 0.0,
+}
+
+pub fn Deck.new() -> Deck { Deck {} }
+
+/// Puts a cassette into the open well, wound to its beginning.
+pub fn Deck.put(mut d: Deck, move c: Cassette) {
+    d.ids += 1
+    c.serial = d.ids
+    d.long = 1800.0
+    for t in c.a { d.long = std.num.max(d.long, (t.start + t.dur + 6.0).to_f32()) }
+    d.cass = .Some(move c)
+    d.pos = 0.0; d.zero = 0.0; d.ended = false
+}
+/// Writes on the label; recordings on this cassette are called so.
+pub fn Deck.label(mut d: Deck, text: str) { if d.cass is .Some(c) { let x = c.clone(); x.title = text.clone(); d.cass = .Some(move x) } }
+/// A decoded file as a recorded cassette.
+/// The cassette that was in the deck when the program ended, wound to where it stood.
+pub fn Deck.restore(mut d: Deck, move c: Cassette, pos: f32) { d.put(move c); d.pos = pos }
+pub fn Deck.put_file(mut d: Deck, t: sound.Track) {
+    let c = Cassette.blank(.CrO2)
+    c.title = t.title.clone()
+    c.a = [Take { start: 2.0, dur: t.secs, clip: t.clip, file: t.file.clone(), dolby: d.dolby, title: t.title.clone() }]
+    d.put(move c)
+}
+/// A playlist as a cassette: every song on side A with a blank of four seconds after it for the music search.
+/// The tape is as long as the list.
+pub fn Cassette.mix(name: str, tracks: Vec<sound.Track>) -> Cassette {
+    let c = Cassette.blank(.CrO2)
+    c.title = name.clone()
+    let at = 6.0f64
+    for t in tracks { c.a.push(Take { start: at, dur: t.secs, clip: t.clip, uri: t.uri.clone(), dolby: 1, title: t.title.clone() }); at += t.secs + 4.0 }
+    c
+}
+/// The Spotify song under the head and its second.
+pub fn Deck.song(d: Deck) -> Option<(sound.Track, f64)> {
+    if d.mode != .Play { return .None }
+    let .Some(t) = d.under() else { return .None }
+    if t.uri.is_empty() { return .None }
+    .Some((sound.Track { title: t.title.clone(), secs: t.off + t.dur, uri: t.uri.clone() }, d.pos.to_f64() - t.start + t.off))
+}
+pub fn Deck.take_out(mut d: Deck) { if d.door { d.cass = .None; d.pos = 0.0; d.zero = 0.0 } }
+pub fn Deck.flip(mut d: Deck) {
+    if !d.door { return }
+    let .Some(c) = d.cass.clone() else { return }
+    c.side_b = !c.side_b
+    d.cass = .Some(move c)
+    d.pos = d.long - d.pos; d.zero = 0.0
+}
+
+/// Opens or shuts the well. Opening stops the tape.
+pub fn Deck.eject(mut d: Deck) {
+    if !d.power { return }
+    if !d.door { d.stop() }
+    d.door = !d.door
+}
+
+priv fn Deck.can(d: Deck) -> bool { d.power && d.cass.is_some() && !d.door }
+
+pub fn Deck.play(mut d: Deck) {
+    if d.power && d.door { // PLAY shuts the door, and starts once it is shut
+        d.eject()
+        if d.cass.is_some() { d.wait = 0.5; d.then = .Play }
+        return
+    }
+    if !d.can() || d.mode == .Rec { return }
+    if d.mode == .RecPause { d.start_rec(); return }
+    if d.pos >= d.long - 0.5 { return }
+    d.mode = .Play; d.go = true; d.target = .None
+    d.shift()
+}
+pub fn Deck.stop(mut d: Deck) {
+    if d.mode == .Rec { d.end_rec() }
+    d.mode = .Stop; d.target = .None; d.mute = 0.0; d.then = .Nothing
+    d.shift()
+}
+priv fn Deck.pause(mut d: Deck) {
+    if !d.can() { return }
+    match d.mode {
+        .Play => { d.mode = .Pause },
+        .Pause => { d.play(); return },
+        .Rec => { d.end_rec(); d.mode = .RecPause },
+        .RecPause => { d.start_rec(); return },
+        _ => {},
+    }
+    d.shift()
+}
+/// REC stands ready; PLAY or PAUSE starts the recording.
+priv fn Deck.rec(mut d: Deck) {
+    if !d.can() || d.mode == .Rec { return }
+    d.mode = .RecPause; d.target = .None
+    d.shift()
+}
+pub fn Deck.start_rec(mut d: Deck) {
+    if !d.can() || d.closing || d.mode == .Rec || d.pos >= d.long - 0.5 { return }
+    let .Some(c) = d.cass else { return }
+    d.ids += 1
+    d.mode = .Rec
+    d.rec_start = d.pos.to_f64()
+    d.opening = true
+    d.noted = ""
+    d.pending.push(Pending { id: d.ids, serial: c.serial, side_b: c.side_b, start: d.rec_start, dolby: d.dolby, titles: [] })
+    d.shift()
+}
+priv fn Deck.end_rec(mut d: Deck) { d.closing = true }
+
+/// FF and REW: one press winds, two search the next or the previous title.
+priv fn Deck.wind_key(mut d: Deck, dir: f32) {
+    if d.key is .Some((way, when, from)) && way == dir && d.clock - when < 0.45 {
+        d.key = .None
+        d.search(dir, from)
+        return
+    }
+    d.key = .Some((dir, d.clock, d.pos))
+    if !d.can() || d.mode == .Rec || d.mode == .RecPause { return }
+    d.mode = .Wind; d.target = .None
+    d.wind = dir * 30.0 * d.long / 1800.0
+    d.shift()
+}
+/// Beginnings of titles: after a blank of 1.5 seconds, at pauses inside a take, and where the title changed.
+pub fn Deck.starts(d: Deck) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let .Some(c) = d.cass else { return out }
+    let end = -10.0f64
+    for t in c.side() {
+        if t.start - end > 1.5 { out.push(t.start.to_f32()) }
+        let at: Vec<f32> = []
+        for m in t.marks { if m > t.off && m < t.off + t.dur { at.push((t.start + m - t.off).to_f32()) } }
+        for x in t.titles { if x.0 > t.start && x.0 < t.start + t.dur { at.push(x.0.to_f32()) } }
+        at.sort()
+        for x in at { if out.is_empty() || x - out[out.len() - 1] > 2.0 { out.push(x) } }
+        end = t.start + t.dur
+    }
+    out
+}
+priv fn Deck.search(mut d: Deck, dir: f32, from: f32) {
+    let st = d.starts()
+    let to: f32 = if dir > 0.0 { d.long } else { 0.0 }
+    if dir > 0.0 { for x in st { if x > from + 1.0 { to = x; break } } } else {
+        let here: f32 = -1.0
+        for x in st { if x <= from + 0.5 { here = x } }
+        for x in st { if x < here - 0.5 { to = x } } // the title before this one
+    }
+    d.wind_to(to - 0.8)
+}
+/// Winds to a place at high speed and plays from there.
+pub fn Deck.wind_to(mut d: Deck, to: f32) {
+    if !d.can() || d.mode == .Rec || d.mode == .RecPause { return }
+    let t = std.num.clamp(to, 0.0, d.long)
+    if std.f32.abs(t - d.pos) < 1.0 { d.pos = t; d.play(); return }
+    d.mode = .Wind; d.target = .Some(t)
+    let fast = std.num.max(30.0, std.f32.abs(t - d.pos) / 5.0) // never longer than 5 seconds
+    d.wind = if t > d.pos { fast } else { 0.0 - fast }
+    d.shift()
+}
+
+pub fn Deck.press(mut d: Deck, id: str) {
+    match id {
+        "dkPower" => {
+            d.power = !d.power
+            d.noises.push(engine.Knock.click(0.0, 2500.0, 0.1, 0.03))
+            if !d.power { d.stop(); d.door = false } else if d.cass.is_some() && d.timer != 1 { d.wait = 0.6; d.then = if d.timer == 2 { .Play } else { .Rec } }
+            d.shift()
+        },
+        "dkTimer" => { d.timer = (d.timer + 1) % 3 },
+        "dkPhones" => { d.phones = !d.phones },
+        _ => {},
+    }
+    if !d.power { return }
+    match id {
+        "dkEject" => d.eject(),
+        "dkPlay" => d.play(),
+        "dkStop" => d.stop(),
+        "dkPause" => d.pause(),
+        "dkRec" => d.rec(),
+        "dkMute" => { if d.mode == .Rec { d.mute = 4.0 } },
+        "dkFf" => d.wind_key(1.0),
+        "dkRew" => d.wind_key(-1.0),
+        "dkReset" => { d.zero = d.pos },
+        "dkMode" => { d.time = !d.time },
+        "dkReturn" => { d.memory = !d.memory },
+        "dkDolby" => { if d.dolby == 0 { d.dolby = d.dolby_last } else { d.dolby_last = d.dolby; d.dolby = 0 } },
+        "dkDolbyBC" => { if d.dolby == 0 { d.dolby_last = 3 - d.dolby_last } else { d.dolby = 3 - d.dolby } },
+        "dkRange" => { d.fine = !d.fine },
+        "dkMpx" => { d.mpx = !d.mpx },
+        "dkMon" => { d.source = !d.source },
+        _ => {},
+    }
+}
+pub fn Deck.dial(d: Deck, id: str) -> Option<front.Dial> {
+    .Some(match id {
+        "dkRecLevel" => front.Dial { at: d.rec_level, a0: -140.0, a1: 140.0 },
+        "dkRecBal" => front.Dial { at: d.rec_bal * 0.5 + 0.5, detent: true },
+        "dkBias" => front.Dial { at: d.bias * 0.5 + 0.5, detent: true },
+        "dkCal" => front.Dial { at: d.cal * 0.5 + 0.5, detent: true },
+        "dkPhLevel" => front.Dial { at: d.ph_level },
+        _ => return .None,
+    })
+}
+pub fn Deck.turn(mut d: Deck, id: str, x: f32) {
+    match id {
+        "dkRecLevel" => { d.rec_level = x },
+        "dkRecBal" => { d.rec_bal = x * 2.0 - 1.0 },
+        "dkBias" => { d.bias = x * 2.0 - 1.0 },
+        "dkCal" => { d.cal = x * 2.0 - 1.0 },
+        "dkPhLevel" => { d.ph_level = x },
+        _ => {},
+    }
+}
+
+/// The mechanism: solenoids and cams click, the head block and the pinch roller land with a dull thud,
+/// the brakes grab the reels.
+priv fn Deck.shift(mut d: Deck) {
+    let to: Mech = if !d.power { .Off } else { match d.mode { .Play | .Rec => .Run, .Pause | .RecPause => .Hold, .Wind => .Wind, .Stop => .Idle } }
+    let from = d.mech
+    d.mech = to
+    let hard = d.yank
+    d.yank = false
+    if from == to && to != .Wind || from == .Off || to == .Off { return }
+    let fast = if from == .Wind { std.num.min(1.0, std.f32.abs(d.wind) / 60.0) } else { 0.0 }
+    match (from, to) {
+        (.Idle, .Run) => d.engage(0.0, true),
+        (.Idle, .Hold) => d.engage(0.0, false),
+        (.Hold, .Run) => { d.click(0.0, 2100.0, 0.1, 0.012); d.thud(0.005, 140.0, 0.3, 0.04) },
+        (.Run, .Hold) => { d.click(0.0, 2600.0, 0.1, 0.012); d.thud(0.004, 130.0, 0.2, 0.035) },
+        (.Run, .Idle) | (.Hold, .Idle) => d.lift(),
+        (.Idle, .Wind) => d.solenoid(0.0),
+        (.Wind, .Idle) => d.brake(fast, hard),
+        (.Wind, .Run) | (.Wind, .Hold) => { d.brake(fast, hard); d.engage(0.22, true) },
+        (.Wind, .Wind) => { d.brake(fast, hard); d.solenoid(0.18) },
+        (.Run, .Wind) | (.Hold, .Wind) => { d.lift(); d.solenoid(0.12) },
+        _ => {},
+    }
+}
+priv fn Deck.click(mut d: Deck, after: f32, hz: f32, vol: f32, len: f32) { d.noises.push(engine.Knock.click(after, hz, vol * 0.8, len)) }
+priv fn Deck.thud(mut d: Deck, after: f32, hz: f32, vol: f32, len: f32) { d.noises.push(engine.Knock.thud(after, hz, vol * 0.8, len)) }
+priv fn Deck.engage(mut d: Deck, t: f32, pinch: bool) {
+    d.click(t, 3200.0, 0.16, 0.018); d.thud(t + 0.012, 95.0, 0.5, 0.06)
+    if pinch { d.click(t + 0.085, 2100.0, 0.09, 0.012); d.thud(t + 0.09, 140.0, 0.28, 0.04) }
+}
+priv fn Deck.lift(mut d: Deck) { d.click(0.0, 2800.0, 0.14, 0.018); d.thud(0.008, 120.0, 0.32, 0.05); d.click(0.05, 4200.0, 0.05, 0.008) }
+priv fn Deck.solenoid(mut d: Deck, t: f32) { d.click(t, 3600.0, 0.15, 0.018); d.thud(t + 0.01, 110.0, 0.35, 0.06); d.click(t + 0.045, 1800.0, 0.05, 0.01) }
+priv fn Deck.brake(mut d: Deck, fast: f32, hard: bool) {
+    d.click(0.0, 2400.0 + 800.0 * fast, 0.12 + 0.08 * fast, 0.018)
+    d.thud(0.005, 80.0, 0.35 + 0.25 * fast + (if hard { 0.35 } else { 0.0 }), if hard { 0.09 } else { 0.06 })
+}
+
+/// Pack radii in millimetres, supply first: the tape's area is the same however it is wound.
+priv fn packs(d: Deck) -> (f32, f32) {
+    let (h, p) = (front.HUB, front.PACK)
+    let take = std.f32.sqrt(h * h + (p * p - h * h) / d.long * std.num.clamp(d.pos, 0.0, d.long))
+    (std.f32.sqrt(std.num.max(h * h, p * p + h * h - take * take)), take)
+}
+/// Reading of the tape counter: it counts the turns of the take-up reel.
+priv fn Deck.count(d: Deck) -> f32 {
+    let c = (27.0 * 27.0 - 11.0 * 11.0) / d.long
+    0.85 * 47.6 / (3.1415927 * c) * (std.f32.sqrt(121.0 + c * d.pos) - std.f32.sqrt(121.0 + c * d.zero))
+}
+
+/// Moves the door, the tape and the meters on by `dt` seconds.
+pub fn Deck.step(mut d: Deck, dt: f32) {
+    d.clock += dt
+    d.msg = std.num.max(0.0, d.msg - dt)
+    let goal: f32 = if d.door { 1.0 } else { 0.0 }
+    let way = dt / 0.45
+    d.lean = if goal > d.lean { std.num.min(goal, d.lean + way) } else { std.num.max(goal, d.lean - way) }
+    if d.then != .Nothing {
+        d.wait -= dt
+        if d.wait <= 0.0 {
+            let t = d.then
+            d.then = .Nothing
+            if t == .Play { d.play() } else { d.rec(); d.start_rec() }
+        }
+    }
+    if d.mute > 0.0 { // four seconds of blank tape, then the deck stands ready again
+        d.mute -= dt
+        if d.mute <= 0.0 { d.mute = 0.0; if d.mode == .Rec { d.pause() } }
+    }
+    for c in 0..2u64 {
+        if d.db[c] > d.peak[c] { d.peak[c] = d.db[c]; d.rest[c] = 0.0 } else { d.rest[c] += dt; if d.rest[c] > 1.5 { d.peak[c] = std.num.max(-60.0, d.peak[c] - dt * 20.0) } }
+    }
+    if !d.power || d.cass.is_none() { return }
+    let speed: f32 = match d.mode { .Play | .Rec => 1.0, .Wind => d.wind, _ => 0.0 }
+    if speed == 0.0 { return }
+    // the reels, with 4.76 cm of tape a second; both hubs turn counter-clockwise in play
+    let (supply, take) = packs(d)
+    let run = 47.6 * speed * dt
+    d.turn_l = (d.turn_l - run / supply) % 6.2831855
+    d.turn_r = (d.turn_r - run / take) % 6.2831855
+    d.revs = 47.6 * std.f32.abs(speed) / std.num.min(supply, take) / 6.2831855
+    if d.mode != .Wind { return }
+    let before = d.count()
+    d.pos = std.num.clamp(d.pos + speed * dt, 0.0, d.long)
+    if d.target is .Some(t) {
+        if (speed > 0.0 && d.pos >= t) || (speed < 0.0 && d.pos <= t) {
+            d.pos = t; d.target = .None
+            if t >= d.long - 0.5 { d.yank = true; d.stop() } else { d.play() }
+        }
+    } else if speed < 0.0 && d.memory && before > 0.0 && d.count() <= 0.0 { d.pos = d.zero; d.stop() }
+    else if d.pos <= 0.0 || d.pos >= d.long { d.yank = true; d.stop() } // the reels are yanked to a halt
+}
+
+/// The take under the head.
+priv fn Deck.under(d: Deck) -> Option<Take> {
+    let .Some(c) = d.cass else { return .None }
+    let p = d.pos.to_f64()
+    for t in c.side() { if p >= t.start - 0.5 && p < t.start + t.dur { return .Some(t.clone()) } }
+    .None
+}
+/// Title at a place of the tape.
+pub fn Deck.title_at(d: Deck, at: f32) -> str {
+    let .Some(c) = d.cass else { return "" }
+    let p = at.to_f64()
+    for t in c.side() {
+        if p < t.start - 0.5 || p >= t.start + t.dur { continue }
+        if t.titles.is_empty() { return t.title.clone() }
+        let name = t.titles[0].1.clone()
+        for x in t.titles { if x.0 <= p + 0.5 { name = x.1.clone() } }
+        return name
+    }
+    ""
+}
+
+/// Lets the engine do what the deck does, and hands recordings over. `coming` is the title that comes in.
+pub fn Deck.apply(mut d: Deck, mut st: sound.Studio, coming: str) {
+    while !st.taken.is_empty() {
+        let t = st.taken.remove(0) catch { _ => break }
+        d.keep(move t)
+    }
+    if d.closing {
+        d.closing = false
+        // the sound since the recorder's last visit goes with the take; the tape stands where the head stopped
+        st.close_take()
+        d.pos = std.num.min(d.long, (d.rec_start + st.engine.deck.tapped.to_f64() / 48000.0).to_f32())
+    }
+    if d.opening {
+        d.opening = false
+        d.noted = ""
+        let name = if d.cass is .Some(c) { "${c.title} - Side ${if c.side_b { "B" } else { "A" }}" } else { "" }
+        st.open_take(d.ids, name)
+    }
+    if d.mode == .Rec {
+        d.pos = (d.rec_start + st.engine.deck.tapped.to_f64() / 48000.0).to_f32()
+        if coming.len() > 0 && coming != d.noted && d.pending.len() > 0 {
+            d.noted = coming.clone()
+            let last = d.pending.len() - 1
+            d.pending[last].titles.push((d.pos.to_f64(), coming.clone()))
+        }
+        if d.pos >= d.long { d.ended = true; d.yank = true; d.stop() }
+    }
+    d.drive(mut st.engine.deck)
+    while !d.noises.is_empty() { st.engine.knocks.push(d.noises.remove(0) catch { _ => break }) }
+}
+/// Sets the deck's part of the engine.
+priv fn Deck.drive(mut d: Deck, mut e: engine.TapeDeck) {
+    if d.mode == .Play {
+        if d.go || !e.play.playing {
+            let pieces: Vec<engine.Piece> = []
+            if d.cass is .Some(c) { for t in c.side() { pieces.push(engine.Piece { start: t.start, dur: t.dur, off: t.off, clip: t.clip }) } }
+            e.play.pieces = move pieces
+            e.play.play(d.pos.to_f64())
+        }
+        d.pos = e.play.pos.to_f32()
+        if d.pos >= d.long - 0.05 { d.pos = d.long; d.yank = true; d.stop() }
+    }
+    d.go = false
+    if d.mode != .Play && e.play.playing { e.play.stop() }
+    // Dolby material played without decoding sounds bright, and the other way round
+    let made: u64 = if d.mode == .Play && d.under() is .Some(t) { t.dolby } else { d.dolby }
+    e.dolby.tune(.HighShelf, 3500.0, 0.7, (made.to_f32() - d.dolby.to_f32()) * 4.0)
+    let ready = d.mode == .Rec || d.mode == .RecPause
+    e.level.go(std.f32.pow(d.rec_level * 2.2, 1.5) * std.f32.pow(10.0, d.cal * 0.2))
+    e.mute.go(if d.mute > 0.0 { 0.0 } else { 1.0 })
+    e.left = if d.rec_bal > 0.0 { 1.0 - d.rec_bal } else { 1.0 }
+    e.right = if d.rec_bal < 0.0 { 1.0 + d.rec_bal } else { 1.0 }
+    e.mpx.tune(.Low, if d.mpx { 15000.0 } else { 22000.0 }, 0.8)
+    e.bias.tune(.HighShelf, 8000.0, 0.7, 0.0 - d.bias * 4.0)
+    e.source.go(if d.power && d.source && (ready || d.mode == .Stop) { 1.0 } else { 0.0 })
+    e.tape.go(if d.power && !d.source && d.mode == .Rec { 0.95 } else { 0.0 })
+    e.playback.go(if d.power && d.mode == .Play { 1.0 } else { 0.0 })
+    let grade: f32 = if d.cass is .Some(c) { match c.tape { .Metal => 0.7, .CrO2 => 0.85, .Normal => 1.0 } } else { 1.0 }
+    let hiss: f32 = match d.dolby { 0 => 0.02, 1 => 0.0065, _ => 0.0022 }
+    e.hiss.go(if d.power && (d.mode == .Play || (d.mode == .Rec && !d.source)) { hiss * grade } else { 0.0 }, 0.05)
+    e.phones.go(if d.power && d.phones { d.ph_level * d.ph_level * 1.4 } else { 0.0 })
+    e.out.go(if d.power { 1.0 } else { 0.0 })
+    e.wind.go(if d.power && d.mode == .Wind { 0.1 } else { 0.0 }, if d.mode == .Wind { 0.08 } else { 0.04 })
+    e.revs = d.revs
+    for c in 0..2u64 { // 0 on the scale is 12 dB below full
+        d.db[c] = if !d.power { -60.0 } else { 12.0 + (if ready || (d.mode == .Stop && d.source) { e.rec_meter.db(c) } else { e.out_meter.db(c) }) }
+    }
+}
+/// A recording is ready: it lies on the tape now.
+priv fn Deck.keep(mut d: Deck, move t: sound.Taken) {
+    let i: u64 = 0
+    while i < d.pending.len() && d.pending[i].id != t.id { i += 1 }
+    let p = d.pending.remove(i) catch { _ => return }
+    if t.frames < 9600 { return }
+    let .Some(c) = d.cass.clone() else { return }
+    if c.serial != p.serial { return }
+    let sound.Taken { clip, frames, marks, title, file, .. } = move t
+    let Pending { side_b, start, dolby, titles, .. } = move p
+    let new = Take { start, dur: std.num.min(frames.to_f64() / 48000.0, d.long.to_f64() - start), clip, file: move file, dolby, title: move title, titles: move titles, marks: move marks }
+    if side_b { c.b = place(c.b, move new) } else { c.a = place(c.a, move new) }
+    d.cass = .Some(move c)
+    if d.mode == .Play { d.go = true }
+}
+/// All clips that lie on the cassette in the well.
+pub fn Deck.holds(d: Deck, mut used: Set<u64>) {
+    if d.cass is .Some(c) { for t in c.a { used.insert(t.clip) }; for t in c.b { used.insert(t.clip) } }
+}
+
+/// What can be seen through the door.
+pub fn Deck.load(d: Deck) -> Option<front.Load> {
+    if d.cass is .Some(c) {
+        let (left, right) = packs(d)
+        return .Some(front.Load { tape: c.tape, side_b: c.side_b, title: c.title.clone(), left, right, turn_l: d.turn_l, turn_r: d.turn_r, blur: if d.mode == .Wind { 1.0 } else { 0.0 } })
+    }
+    .None
+}
+
+const COARSE: [f32; 12] = [-99.0, -30.0, -20.0, -10.0, -6.0, -4.0, -2.0, 0.0, 2.0, 4.0, 6.0, 8.0]
+const FINE: [f32; 12] = [-20.0, -10.0, -7.0, -5.0, -4.0, -3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 4.0]
+/// Segments of a meter.
+pub const SEGMENTS: u64 = 24
+/// Is segment `i` of a channel's meter lit, and is it above 0 dB?
+pub fn Deck.meter(d: Deck, ch: u64, i: u64) -> (bool, bool) {
+    let k = i.to_f32() / (SEGMENTS - 1).to_f32() * 11.0
+    let lo = std.num.min(k.to_u64(), 10)
+    let s = if d.fine { FINE } else { COARSE }
+    let at = s[lo] + (s[lo + 1] - s[lo]) * (k - lo.to_f32())
+    (d.power && (d.db[ch] >= at || (std.f32.abs(d.peak[ch] - at) < 1.2 && d.peak[ch] > -30.0)), at > 0.0)
+}
+
+priv fn two(n: u64) -> str { if n < 10 { "0${n}" } else { "${n}" } }
+pub fn clock(secs: f32) -> str {
+    let s = std.f32.abs(secs).to_u64()
+    if s >= 3600 { "${s / 3600}:${two(s % 3600 / 60)}:${two(s % 60)}" } else { "${two(s / 60)}:${two(s % 60)}" }
+}
+
+/// Writes lamps and display.
+pub fn Deck.show(d: Deck, mut p: front.Panel, coming: str, sync: bool) {
+    let on = d.power
+    let m = d.mode
+    let blink = std.f32.fract(d.clock / 0.7) < 0.5
+    p.led("dkPowerLed", on)
+    p.turn("dkTimer", d.timer.to_f32() * 0.5)
+    let n = std.f32.round(d.count()).to_i64()
+    let k = (if n < 0 { 0 - n } else { n }).to_u64()
+    let pad = if k < 10 { "00" } else if k < 100 { "0" } else { "" }
+    p.write("dkCounter", if d.cass.is_none() { if d.door { "OPEN" } else { "NO CASS" } }
+        else if d.time { "${if d.pos < d.zero { "-" } else { " " }}${clock(d.pos - d.zero)}" }
+        else if n < 0 { "-${pad}${k}" } else { "${if k < 1000 { "0" } else { "" }}${pad}${k}" })
+    p.write("dkViMode", if d.time { "TAPE TIME" } else { "COUNTER" })
+    p.led("dkViMode", on)
+    p.led("dkViTape", on && d.cass.is_some())
+    p.write("dkViTape", if d.cass is .Some(c) { match c.tape { .Metal => "METAL", .CrO2 => "CrO₂", .Normal => "NORMAL" } } else { "" })
+    p.led("dkViPeak", on); p.led("dkViHx", on); p.led("dkViFine", on && d.fine)
+    p.led("dkScale", on)
+    p.write("dkScale", if d.fine { "-20   -10   -7    -5   -4   -3   -2  -1   0   +1  +2  +4 dB" } else { "-∞  -30   -20    -10   -6   -4   -2   0   +2  +4  +6 +8 dB" })
+    p.led("dkViDolby", on && d.dolby != 0); p.led("dkViB", on && d.dolby == 1); p.led("dkViC", on && d.dolby == 2)
+    p.led("dkViMpx", on && d.mpx)
+    p.led("dkViRec", on && ((m == .Rec && (d.mute == 0.0 || blink)) || (m == .RecPause && blink)))
+    p.led("dkViPlay", on && (m == .Play || m == .Rec))
+    p.led("dkViPause", on && (m == .Pause || m == .RecPause))
+    p.led("dkViMs", on && d.target.is_some())
+    p.led("dkViMem", on && d.memory)
+    p.write("dkViMon", if d.source { "SOURCE" } else { "TAPE" })
+    p.led("dkViMon", on)
+    p.led("dkViSync", on && sync)
+    p.write("dkNow", if d.door || d.cass.is_none() { "" } else if m == .Rec || m == .RecPause { coming.clone() } else { d.title_at(d.pos) })
+}

@@ -1,0 +1,191 @@
+/// MP3 at 320 kbit/s, stereo (MPEG-1 Layer III), for the tape recordings of the CT-737.
+///
+/// At this rate the frames leave no room for a bit reservoir, so every frame stands on its own. All
+/// four granule-channels of a frame share one quantiser step as long as they fit, which gives the
+/// lowest total noise; there is no psychoacoustic model and there are no short blocks.
+namespace mp3
+
+priv const FRAME: u64 = 1152
+
+pub struct Encoder {
+    priv rate: u32
+    priv tables: Tables
+    priv channels: Vec<Channel>
+    /// Samples waiting for a full frame, per channel.
+    priv left: Vec<f64> = []
+    priv right: Vec<f64> = []
+    /// Fraction of a byte owed by the padding of 44.1 kHz frames.
+    priv owed: u64 = 0
+    priv gain: u32 = 210
+}
+
+/// Whether MPEG-1 has this sampling rate.
+pub fn rate_ok(rate: u32) -> bool { rate == 44100 || rate == 48000 || rate == 32000 }
+
+pub fn Encoder.new(rate: u32) -> Encoder requires rate_ok(rate) {
+    Encoder { rate, tables: Tables.new(), channels: [Channel {}, Channel {}] }
+}
+
+priv fn clip(x: f32) -> f64 {
+    let v = x.to_f64()
+    if v.is_nan() { 0.0 } else if v > 1.0 { 1.0 } else if v < -1.0 { -1.0 } else { v }
+}
+
+/// Takes interleaved stereo samples and appends every finished frame to `out`.
+pub fn Encoder.push(mut e: Encoder, pcm: [f32], mut out: std.bytes.Bytes) {
+    for i in 0..pcm.len() / 2 {
+        e.left.push(clip(pcm[2 * i]))
+        e.right.push(clip(pcm[2 * i + 1]))
+        if e.left.len() == FRAME { e.frame(mut out) }
+    }
+}
+
+/// Codes what is left, plus the frames that hold the filters' delay.
+pub fn Encoder.finish(mut e: Encoder, mut out: std.bytes.Bytes) {
+    for _ in 0..2 {
+        while e.left.len() < FRAME {
+            e.left.push(0.0)
+            e.right.push(0.0)
+        }
+        e.frame(mut out)
+    }
+}
+
+priv struct Part {
+    lines: Vec<f64> = Vec.filled(576, 0.0)
+    power: Vec<f64> = Vec.filled(576, 0.0)
+    q: Vec<u32> = Vec.filled(576, 0)
+    plan: Plan = Plan {}
+}
+
+/// Plans every part at `gain`; the total bits, or `None` when one does not fit.
+priv fn plan_all(mut parts: Vec<Part>, gain: u32, rate: u32) -> Option<u64> {
+    let sum: u64 = 0
+    for i in 0..parts.len() {
+        let power = std.mem.take(mut parts[i].power)
+        let p = plan(power, gain, rate, mut parts[i].q)
+        parts[i].power = move power
+        let .Some(got) = p else { return .None }
+        if got.bits > MAX_PART { return .None }
+        parts[i].plan = got
+        sum += got.bits
+    }
+    .Some(sum)
+}
+
+priv fn Encoder.frame(mut e: Encoder, mut out: std.bytes.Bytes) {
+    let parts: Vec<Part> = []
+    for g in 0..2 {
+        for ch in 0..2 {
+            let part = Part {}
+            let from = g * 576
+            if ch == 0 {
+                Channel.granule(mut e.channels[0], e.tables, e.left.view_of()[from..from + 576], mut part.lines)
+            } else {
+                Channel.granule(mut e.channels[1], e.tables, e.right.view_of()[from..from + 576], mut part.lines)
+            }
+            for i in 0..576 {
+                let a = part.lines[i].abs()
+                part.power[i] = std.f64.sqrt(a * std.f64.sqrt(a))
+            }
+            parts.push(move part)
+        }
+    }
+    e.left.clear()
+    e.right.clear()
+
+    // 144 * 320000 / rate bytes, one more whenever the fraction has added up
+    let whole: u64 = 46_080_000 / e.rate.to_u64()
+    e.owed += 46_080_000 % e.rate.to_u64()
+    let pad: u64 = if e.owed >= e.rate.to_u64() { 1 } else { 0 }
+    if pad == 1 { e.owed -= e.rate.to_u64() }
+    let size = whole + pad
+    let room = (size - 36) * 8
+
+    // the finest common step that fits: more gain, fewer bits
+    let low: u32 = 0
+    let high: u32 = 255
+    while low < high {
+        let mid = (low + high) / 2
+        let fits = match plan_all(mut parts, mid, e.rate) {
+            .Some(n) => n <= room,
+            .None => false,
+        }
+        if fits { high = mid } else { low = mid + 1 }
+    }
+    let _ = plan_all(mut parts, low, e.rate)
+    e.gain = low
+
+    let w = BitWriter {}
+    let start = w.bit_len()
+    w.put(0xfffb, 16)
+    let index: u32 = match e.rate {
+        44100 => 0,
+        48000 => 1,
+        _ => 2,
+    }
+    w.put((14 << 4) | (index << 2) | (pad.to_u32() << 1), 8)
+    w.put(0, 8)
+    // side information: no reservoir, no shared scale factors
+    w.put(0, 9 + 3 + 8)
+    for i in 0..4 {
+        let p = parts[i].plan
+        w.put(p.bits.to_u32(), 12)
+        w.put(p.pairs.to_u32(), 9)
+        w.put(p.gain, 8)
+        w.put(0, 4)
+        w.put(0, 1)
+        for r in 0..3 { w.put(p.tables[r].to_u32(), 5) }
+        w.put(p.region0, 4)
+        w.put(p.region1, 3)
+        w.put(0, 2)
+        w.put(p.quad_table, 1)
+    }
+    for i in 0..4 { write(mut w, parts[i].plan, e.rate, parts[i].q, parts[i].lines) }
+    while w.bit_len() - start < size * 8 { w.put(0, 1) }
+    out.push_bytes(w.out.view_of())
+}
+
+/// An ID3v2.3 tag with title and album as UTF-16 text.
+pub fn id3(title: str, album: str) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    push_text(mut body, "TIT2", title)
+    push_text(mut body, "TALB", album)
+    let n = body.len()
+    let out = std.bytes.Bytes.new()
+    out.push_str("ID3")
+    out.push_bytes(b"\x03\x00\x00")
+    for s in 0..4 { out.push_byte(((n >> (21 - 7 * s)) & 127).to_u8()) }
+    out.push_bytes(body.view_of())
+    out
+}
+
+priv fn push_text(mut out: std.bytes.Bytes, id: str, text: str) {
+    let units = std.utf16.utf8_to_utf16(text)
+    out.push_str(id)
+    out.push_u32_be((3 + 2 * units.len()).to_u32())
+    out.push_bytes(b"\x00\x00\x01\xff\xfe")
+    for i in 0..units.len() { out.push_u16_le(units[i]) }
+}
+
+test "frames have the size 320 kbit/s asks for" {
+    let e = Encoder.new(48000)
+    let out = std.bytes.Bytes.new()
+    let pcm: Vec<f32> = Vec.filled(2304 * 2, 0.0)
+    e.push(pcm, mut out)
+    assert out.len() == 2 * 960
+    assert out.view_of()[0] == 0xff && out.view_of()[1] == 0xfb && out.view_of()[960] == 0xff
+}
+
+test "44.1 kHz frames are padded to keep the rate" {
+    let e = Encoder.new(44100)
+    let out = std.bytes.Bytes.new()
+    let pcm: Vec<f32> = Vec.filled(1152 * 2 * 49, 0.0)
+    e.push(pcm, mut out)
+    assert out.len() == 51200
+}
+
+test "the tag's size excludes its header" {
+    let t = id3("Ä", "KAYATO CT-737")
+    assert t.view_of()[9].to_u64() == t.len() - 10
+}

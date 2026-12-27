@@ -1,0 +1,302 @@
+/// The turntable PL-333 as a solid model: 420 x 95 x 340 mm. Shapes and places follow photos of a real unit.
+namespace scene
+
+/// Outer size of the plinth, the height of its front face, and of the dust cover above it.
+pub const DEEP: f32 = 340.0
+pub const WIDE: f32 = 420.0
+pub const FRONT: f32 = 28.0
+pub const LID: f32 = 52.0
+/// How far the cover opens, in degrees.
+pub const LID_OPEN: f32 = 62.0
+/// The control strip lies on top along the front edge, a little lower than the rest.
+pub const STRIP: f32 = 26.5
+const STRIP_Y: f32 = -1.2
+/// Where the spindle and the arm's pivot stand on the plinth.
+pub const HUB_X: f32 = 169.0
+pub const HUB_Z: f32 = 154.0
+pub const ARM_X: f32 = 360.0
+pub const ARM_Z: f32 = 63.0
+/// Height of the arm's axis, and of the top of a record.
+pub const ARM_Y: f32 = 36.0 - SINK
+pub const REC_Y: f32 = 18.5 - SINK
+/// How deep the platter sits in the plinth: a third of its height, as on the real unit.
+pub const SINK: f32 = 4.6
+/// Outer edge of an LP and of a single as drawn, so that the platter's silver rim still shows.
+pub const LP_R: f32 = 146.0
+/// From the pivot to the end of the neck; the needle sits in the headshell's own frame.
+const ARM_L: f32 = 226.0
+/// Height of the plastic feet.
+pub const FEET: f32 = 4.0
+/// How far the feet stand behind the front edge.
+pub const FOOT_IN: f32 = 10.5
+/// The arm rest's distance from the pivot, and the sticker's.
+const REST_Z: f32 = 97.0
+/// Radius of the arm's tube.
+const TUBE_R: f32 = 3.1
+const STICK_Z: f32 = 68.0
+
+/// What a hand can move on the control strip. Places are 0 to 1 along each way.
+@derive(Copy, Eq)
+pub struct Knobs { speed: f32 = 0.0, cue: f32 = 0.0, size: f32 = 1.0, noise: f32 = 0.5, start: f32 = 0.0, lyrics: f32 = 0.0, search: f32 = 0.0, title: f32 = 0.0 }
+
+/// Units of the measured front to millimetres on the strip.
+priv fn sx(u: f32) -> f32 { u / PT }
+priv fn sz(u: f32) -> f32 { DEEP - STRIP + u / PT }
+
+/// A place on the control strip, in the units of the measured front (0 to 1140 across, 0 to 72 deep).
+pub fn on_strip(x: f32, y: f32) -> simd<f32, 4> { v3(sx(x), STRIP_Y, sz(y)) }
+
+/// The plinth with everything that never moves.
+pub fn body(mut m: Mesh) {
+    let o = Place.flat(all(0.0))
+    let back = DEEP - STRIP - 0.8
+    m.block(o, 0.0, 0.0 - FRONT * 0.75, 0.0, WIDE, 0.0, back, 0.9, .Plinth)
+    // the strip: a groove, then the lower ledge, then the front edge
+    m.block(o, 0.0, 0.0 - FRONT * 0.75, back, WIDE, STRIP_Y - 1.4, DEEP - STRIP, 0.0, .Black)
+    m.block(o, 0.0, 0.0 - FRONT * 0.75, DEEP - STRIP, WIDE, STRIP_Y, DEEP, 0.8, .Strip)
+    // the lower front falls back, as on the real plinth
+    let beam = Place { at: all(0.0), ex: v3(0.0, 0.0, 1.0), ey: v3(1.0, 0.0, 0.0), ez: v3(0.0, 1.0, 0.0) }
+    m.plate(beam, [[0.0, 0.0 - FRONT * 0.75], [DEEP, 0.0 - FRONT * 0.75], [DEEP - 9.0, 0.0 - FRONT], [9.0, 0.0 - FRONT]], 0.0, WIDE, 0.0, .Plinth)
+    // slots of the sliders, the gold line of NOISE, the dip under PLAY/STOP
+    slot_at(mut m, 132.0, 14.0, 94.0, 17.0)
+    slot_at(mut m, 601.0, 14.0, 126.0, 17.0)
+    slot_at(mut m, 826.0, 14.0, 95.0, 17.0)
+    slot_at(mut m, 954.0, 12.0, 152.0, 21.0)
+    m.block(o, SIDE_X, 0.0, NOISE_Z - 1.0, SIDE_X + SIDE_W, 0.15, NOISE_Z + 1.0, 0.0, .Gold)
+    // LYRICS, YT SEARCH, TITLE
+    for z in KEYS {
+        m.block(o, SIDE_X - 0.6, 0.0, z - 0.6, SIDE_X + SIDE_W + 0.6, 0.08, z + 10.6, 0.0, .Black)
+    }
+    m.block(o, 382.0, 0.0, 167.5, 416.0, 0.05, 175.0, 0.0, .Strip)
+    // the dark gap round the platter, and the 45 rpm adapter in its dish
+    m.lathe(Place.flat(v3(HUB_X, 0.0, HUB_Z)), [[0.15, 154.0], [0.15, 40.0]], true, 120, .Black)
+    m.lathe(Place.flat(v3(38.0, 0.0, 27.0)), [[0.0, 23.0], [0.5, 22.5], [0.5, 20.4], [0.1, 19.6]], true, 56, .Satin)
+    // the sticker under the arm at rest
+    m.block(Place.flat(v3(ARM_X, 0.0, ARM_Z + STICK_Z)), -20.5, 0.0, -12.0, 20.5, 0.25, 12.0, 0.1, .Sticker)
+    // the arm's round base: a dark gap, a shallow dome, the flat middle; two sunk screws and the anti-skate knob
+    let arm = Place.flat(v3(ARM_X, 0.0, ARM_Z))
+    m.lathe(arm, [[0.15, 44.6], [0.2, 43.0], [0.2, 43.0], [1.0, 42.4], [3.0, 38.0], [4.2, 30.0], [4.4, 26.6], [4.4, 26.6], [3.2, 26.0], [3.2, 26.0], [3.2, 0.0]], true, 88, .Satin)
+    for s in [-1.0f32, 1.0f32] {
+        m.lathe(Place.flat(v3(ARM_X + s * 36.0, 2.6, ARM_Z + 1.0)), [[0.0, 4.4], [1.4, 4.2], [1.4, 4.2], [1.5, 3.2], [0.8, 3.0], [0.8, 0.0]], true, 28, .Black)
+    }
+    let skate = Place.flat(v3(ARM_X + 26.0, 2.6, ARM_Z + 20.0))
+    m.lathe(skate, [[0.0, 9.6], [2.0, 9.4], [2.0, 8.4], [2.0, 8.4], [8.6, 8.2], [9.6, 7.2], [9.6, 7.2], [9.6, 0.0]], true, 44, .Satin)
+    m.block(skate, -0.35, 9.6, -7.0, 0.35, 9.75, -3.4, 0.0, .Cream)
+    m.lathe(arm, [[3.2, 15.0], [18.0 - SINK, 14.0], [22.0 - SINK, 14.0]], true, 40, .Black)
+    // the arm lifter: a small ledge under the tube with its screw
+    let lift = Place.flat(v3(ARM_X, 0.0, ARM_Z))
+    m.plate(lift, [[-17.0, 34.0], [9.0, 34.0], [9.0, 46.0], [-10.0, 48.0], [-21.0, 40.0]], 3.0, 13.0 - SINK, 1.0, .Satin)
+    m.lathe(Place.flat(v3(ARM_X - 6.0, 13.0 - SINK, ARM_Z + 40.0)), [[0.0, 5.0], [1.6, 5.0], [2.0, 4.4], [2.0, 0.0]], true, 28, .Black)
+    rest(mut m)
+    // four flat feet of black plastic
+    for fx in [34.0f32, WIDE - 34.0] {
+        for fz in [30.0f32, DEEP - FOOT_IN - 13.5] {
+            m.lathe(Place.flat(v3(fx, 0.0 - FRONT - FEET, fz)), [[0.0, 0.0], [0.0, 13.0], [0.5, 13.5], [FEET, 13.5]], true, 36, .Black)
+        }
+    }
+    // the dark of the narrow gap between the plinth and what it stands on
+    m.quad(o, v3(4.0, 0.0 - FRONT - FEET, 4.0), v3(WIDE - 4.0, 0.0 - FRONT - FEET, 4.0), v3(WIDE - 4.0, 0.0 - FRONT - FEET, DEEP - 6.0), v3(4.0, 0.0 - FRONT - FEET, DEEP - 6.0), v3(0.0, 1.0, 0.0), .Gap)
+    m.quad(o, v3(3.0, 0.0 - FRONT - FEET - 0.4, DEEP - 12.0), v3(WIDE - 3.0, 0.0 - FRONT - FEET - 0.4, DEEP - 12.0), v3(WIDE - 3.0, 0.0 - FRONT, DEEP - 12.0), v3(3.0, 0.0 - FRONT, DEEP - 12.0), v3(0.0, 0.0, 1.0), .Gap)
+    // hinges of the cover behind the back edge: two cheeks, a rod with its spring
+    for hx in [57.0f32, 357.0f32] {
+        let h = Place.flat(v3(hx, 0.0, 0.0))
+        m.block(h, -12.0, -5.0, -8.5, 12.0, -0.6, 0.0, 0.3, .Chrome)
+        for s in [-11.0f32, 10.0f32] { m.lathe(h.inner(v3(s, -0.6, -4.4), 0.0), [[0.0, 0.0], [0.0, 4.4], [1.0, 4.4], [1.0, 0.0]], false, 22, .Chrome) }
+        m.lathe(h.inner(v3(-10.0, -0.6, -4.4), 0.0), [[0.0, 1.5], [20.0, 1.5]], false, 14, .Chrome)
+        for i in 0..11u64 { m.lathe(h.inner(v3(-7.0 + i.to_f32() * 1.25, -0.6, -4.4), 0.0), [[0.0, 2.3], [0.35, 2.9], [0.7, 2.9], [1.0, 2.3]], false, 16, .Bronze) }
+    }
+}
+/// LYRICS, YT SEARCH and TITLE lie under each other beside the arm, NOISE below them; in millimetres.
+const SIDE_X: f32 = 385.0
+const SIDE_W: f32 = 28.0
+const KEYS: [f32; 3] = [128.0, 141.0, 154.0]
+const NOISE_Z: f32 = 180.0
+
+priv fn slot_at(mut m: Mesh, x: f32, y: f32, w: f32, h: f32) {
+    // a dark field with a raised hem reads as a slot
+    m.block(Place.flat(all(0.0)), sx(x), STRIP_Y, sz(y), sx(x + w), STRIP_Y + 0.08, sz(y + h), 0.0, .Black)
+}
+
+/// The sliders and the PLAY/STOP bar.
+pub fn controls(mut m: Mesh, k: Knobs) {
+    let o = Place.flat(all(0.0))
+    grip_at(mut m, 132.0 + 94.0 * (0.03 + 0.48 * k.speed), 43.2, false)
+    grip_at(mut m, 601.0 + 126.0 * (0.03 + 0.36 * k.cue), 73.0, false)
+    grip_at(mut m, 826.0 + 95.0 * (0.03 + 0.48 * k.size), 43.7, true)
+    let down = 1.1 * k.start
+    m.block(o, sx(958.0), STRIP_Y, sz(15.0), sx(1102.0), STRIP_Y + 3.4 - down, sz(30.0), 0.7, .Satin)
+    let pressed: [f32; 3] = [k.lyrics, k.search, k.title]
+    for i in 0..3u64 { m.block(o, SIDE_X, 0.0, KEYS[i], SIDE_X + SIDE_W, 1.5 - 1.1 * pressed[i], KEYS[i] + 10.0, 0.4, .Strip) }
+    let nx = SIDE_X + 2.6 + (SIDE_W - 5.2) * k.noise
+    m.block(o, nx - 2.6, 0.0, NOISE_Z - 3.4, nx + 2.6, 3.0, NOISE_Z + 3.4, 0.6, .Alu)
+}
+
+/// A slider's grip: ribbed ends, a raised ridge across the middle with a gold line, or a peaked one.
+priv fn grip_at(mut m: Mesh, x: f32, w: f32, peak: bool) {
+    let o = Place.flat(all(0.0))
+    let (x0, x1, z0, z1) = (sx(x), sx(x + w), sz(16.0), sz(29.0))
+    let mid = (x0 + x1) * 0.5
+    m.block(o, x0, STRIP_Y, z0, x1, STRIP_Y + 0.9, z1, 0.2, .Black)
+    if peak {
+        let beam = Place { at: all(0.0), ex: v3(1.0, 0.0, 0.0), ey: v3(0.0, 0.0, 1.0), ez: v3(0.0, 1.0, 0.0) }
+        m.plate(beam, [[x0 + 0.6, STRIP_Y + 0.8], [mid - 1.0, STRIP_Y + 4.6], [mid + 1.0, STRIP_Y + 4.6], [x1 - 0.6, STRIP_Y + 0.8]], z0, z1, 0.0, .Satin)
+    } else {
+        let n: u64 = 5
+        for i in 0..n {
+            let a = i.to_f32() * 1.1
+            m.block(o, x0 + 0.5 + a, STRIP_Y + 0.8, z0 + 0.3, x0 + 1.1 + a, STRIP_Y + 2.0, z1 - 0.3, 0.2, .Satin)
+            m.block(o, x1 - 1.1 - a, STRIP_Y + 0.8, z0 + 0.3, x1 - 0.5 - a, STRIP_Y + 2.0, z1 - 0.3, 0.2, .Satin)
+        }
+        m.block(o, mid - 1.2, STRIP_Y + 0.8, z0, mid + 1.2, STRIP_Y + 2.8, z1, 0.4, .Satin)
+        m.block(o, mid - 0.4, STRIP_Y + 2.7, z0 + 0.3, mid + 0.4, STRIP_Y + 2.95, z1 - 0.1, 0.0, .Gold)
+    }
+}
+
+/// The platter with its bare mat and the spindle.
+pub fn platter(mut m: Mesh) {
+    let p = Place.flat(v3(HUB_X, 0.0 - SINK, HUB_Z))
+    m.lathe(p, [[1.6, 146.0], [1.6, 151.0], [2.4, 152.0]], true, 180, .Alu)
+    m.lathe(p, [[2.4, 152.0], [12.4, 152.0], [13.0, 151.7]], true, 180, .Chrome)
+    m.lathe(p, [[13.0, 151.7], [13.4, 151.2], [13.4, 151.2], [13.6, 143.6]], true, 180, .Alu)
+    m.lathe(p, [[13.4, 143.6], [15.6, 143.4], [16.0, 142.8], [16.0, 142.8], [16.2, 20.0], [16.2, 20.0], [16.2, 0.0]], true, 160, .Mat)
+    m.lathe(p, [[16.0, 3.6], [25.0, 3.6], [27.0, 3.0], [28.2, 1.8], [28.6, 0.0]], true, 28, .Chrome)
+}
+
+/// Where the middle of a record lies on the platter, and how thick it is.
+pub const DISC_Y: f32 = 17.35 - SINK
+const HALF: f32 = 1.05
+
+/// A record of `size` 30 or 17 cm round `p`, with both sides; the under side has its own label.
+pub fn disc(mut m: Mesh, p: Place, size: u64) {
+    let turned = Place { at: p.at, ex: p.ex, ey: p.ey * all(-1.0), ez: p.ez * all(-1.0) }
+    let single = size == 17
+    let (rim, last, label, hole): (f32, f32, f32, f32) = if single { (87.2, 84.0, 45.0, 19.0) } else { (LP_R, LP_R - 4.0, 50.0, 3.4) }
+    for under in [false, true] {
+        let q = if under { turned } else { p }
+        m.lathe(q, [[0.0, rim], [HALF - 0.25, rim - 0.6], [HALF, rim - 1.2], [HALF, rim - 1.2], [HALF - 0.4, last], [HALF - 0.4, label - 2.0]], true, 160, if under { .VinylUnder } else { .Vinyl })
+        m.lathe(q, [[HALF - 0.4, label], [HALF + 0.1, label - 1.0], [HALF + 0.1, hole]], true, 96, if under { .LabelUnder } else { .Label })
+    }
+}
+/// The same adapter in its dish at the back, while no single needs it.
+pub fn puck(mut m: Mesh) {
+    m.lathe(Place.flat(v3(38.0, 0.0, 27.0)), [[0.1, 18.8], [3.6, 18.8], [4.2, 18.4], [4.2, 18.4], [10.2, 10.2], [10.2, 10.2], [10.4, 9.8], [10.4, 3.8], [10.4, 3.8], [3.0, 3.6], [3.0, 0.0]], true, 64, .Alu)
+}
+/// The adapter that fills the large hole of a single; it stays on the spindle.
+pub fn adapter(mut m: Mesh) {
+    let p = Place.flat(v3(HUB_X, 0.0 - SINK, HUB_Z))
+    m.lathe(p, [[16.2, 18.6], [19.4, 18.6], [25.0, 10.2], [25.0, 10.2], [25.2, 3.8], [22.0, 3.6]], true, 60, .Alu)
+}
+
+/// The arm rest: a flared foot and post, a cradle under the tube with a low lip towards the platter, and the
+/// high upright on the outer side. The arm rises over the lip and leaves towards the platter; nothing is in its way.
+pub fn rest(mut m: Mesh) {
+    let at = v3(ARM_X, 0.0, ARM_Z + REST_Z)
+    m.lathe(Place.flat(at + v3(-3.0, 0.0, 0.0)), [[0.0, 6.6], [1.5, 6.4], [9.0, 4.6], [10.0, 4.6], [10.0, 3.0], [10.0, 3.0], [29.6 - SINK, 2.8], [29.6 - SINK, 0.0]], true, 28, .Satin)
+    let clip = Place.flat(at - v3(0.0, SINK, 0.0))
+    m.block(clip, -6.6, 29.0, -3.2, 7.2, 32.6, 3.2, 0.4, .Satin)
+    m.block(clip, -6.6, 32.0, -3.0, -4.2, 34.8, 3.0, 0.4, .Satin)
+    m.block(clip, 4.2, 32.0, -2.6, 7.2, 47.0, 2.6, 0.5, .Satin)
+    m.block(clip, 4.0, 46.4, -3.6, 8.4, 48.2, 3.6, 0.5, .Satin)
+}
+
+/// Room between the arm's tube and the arm rest, in millimetres; below zero they would run into each other.
+pub fn rest_gap(yaw: f32, lift: f32) -> f32 {
+    let m = Mesh.new()
+    rest(mut m)
+    let p = Place.turned(v3(ARM_X, ARM_Y, ARM_Z), yaw, lift)
+    let (from, along) = (p.put(v3(0.0, 0.0, 0.0)), p.spin(v3(1.0, 0.0, 0.0)))
+    let least: f32 = 1000.0
+    for t in m.tris {
+        // points spread over the whole triangle, not only its corners
+        for i in 0..9u64 {
+            for j in 0..9 - i {
+                let (u, w) = (i.to_f32() / 8.0, j.to_f32() / 8.0)
+                let d = t.a * all(1.0 - u - w) + t.b * all(u) + t.c * all(w) - from
+                let off = d - along * all(dot(d, along))
+                least = std.num.min(least, std.f32.sqrt(dot(off, off)))
+            }
+        }
+    }
+    least - TUBE_R
+}
+
+/// Where the bearing of the tonearm stands at `yaw` degrees (90 is its rest), and the arm in it, raised by `lift` degrees at the head.
+pub fn yoke_at(yaw: f32) -> Place { Place.turned(v3(ARM_X, ARM_Y, ARM_Z), yaw, 0.0) }
+pub fn wand_at(yaw: f32, lift: f32) -> Place { Place.turned(v3(ARM_X, ARM_Y, ARM_Z), yaw, lift) }
+
+/// The part of the tonearm that turns but does not tip.
+pub fn yoke(mut m: Mesh, y: Place) {
+    // the bearing carrier turns with the arm but does not tip: a black body like a roof, with brushed plates on its slopes
+    let roof = Place { at: y.at, ex: y.ez, ey: y.ex, ez: y.ey }
+    m.plate(roof, [[-9.0, 7.6], [9.0, 7.6], [26.0, -10.4], [26.0, -14.0], [-26.0, -14.0], [-26.0, -10.4]], -13.0, 17.0, 0.4, .Satin)
+    m.plate(y, [[17.0, -21.0], [38.0, -9.0], [38.0, 9.0], [17.0, 21.0]], -13.0, -6.5, 0.8, .Satin)
+    m.block(y, 34.0, -13.0, -11.0, 47.0, -5.0, 11.0, 0.8, .Satin)
+    for s in [-1.0f32, 1.0f32] {
+        // plates on the slope: own x along the arm, own z down the slope
+        let (c, d): (f32, f32) = (0.6866, 0.7270)
+        let slope = Place { at: y.put(v3(0.0, 8.4, s * 9.0)), ex: y.ex, ey: y.spin(v3(0.0, c, s * d)), ez: y.spin(v3(0.0, 0.0 - d, s * c)) }
+        m.plate(slope, [[-13.4, 0.0], [18.0, 0.0], [18.0, 17.6], [7.0, 17.6], [7.0, 10.0], [-4.3, 10.0], [-4.3, 25.4], [-13.4, 25.4]], 0.0, 1.3, 0.3, .Brushed)
+        let pin = Place { at: y.put(v3(1.4, -1.4, s * 13.0)), ex: y.ez * all(s), ey: y.ey, ez: y.ex }
+        m.lathe(pin, [[0.0, 4.6], [6.4, 4.6], [7.0, 4.0], [7.0, 1.8], [6.6, 1.6], [6.6, 0.0]], false, 28, .Chrome)
+    }
+}
+/// The part of the tonearm that also tips with the lift.
+pub fn wand(mut m: Mesh, p: Place) {
+    m.lathe(p, [[-54.0, 0.0], [-54.0, 3.8], [-53.0, 4.6], [-40.0, 4.6]], false, 28, .Gun)
+    m.lathe(p, [[-45.0, 0.0], [-45.0, 13.6], [-44.0, 14.6], [-37.0, 14.8], [-37.0, 13.8]], false, 100, .Rubber)
+    m.lathe(p, [[-37.2, 13.8], [-36.8, 15.0], [-18.6, 15.0], [-17.4, 14.0], [-17.4, 14.0], [-17.4, 0.0]], false, 64, .Satin)
+    m.lathe(p, [[-18.0, 4.3], [-13.0, 4.3]], false, 24, .Gun)
+    m.block(p, -13.0, -6.0, -9.2, 13.4, 9.4, 9.2, 0.6, .Satin)
+    m.lathe(p.inner(v3(0.0, 9.4, 0.0), 0.0), [[0.0, 4.4], [0.35, 4.4], [0.35, 3.5], [0.6, 3.3], [0.6, 0.0]], true, 28, .Alu)
+    // the collar: a long block with sloped shoulders
+    let collar = Place { at: p.at, ex: p.ez, ey: p.ex, ez: p.ey }
+    m.plate(collar, [[-4.6, 9.0], [4.6, 9.0], [9.0, 5.0], [9.0, -9.0], [-9.0, -9.0], [-9.0, 5.0]], 39.0, 52.6, 0.5, .Gun)
+    m.lathe(p, [[52.0, 6.2], [56.0, 6.2], [57.4, 4.6], [57.4, 3.0]], false, 28, .Satin)
+    // tube, cone, sleeve with its knurled lock knob
+    m.lathe(p, [[13.0, TUBE_R], [150.0, TUBE_R], [150.0, 5.0], [151.0, 5.4], [167.0, 6.3], [167.0, 6.3], [167.3, 6.0], [167.6, 6.4], [189.0, 6.8], [189.0, 6.8], [189.0, 0.0]], false, 36, .Gun)
+    m.lathe(p.inner(v3(182.0, 5.5, -1.0), 0.0), [[0.0, 2.4], [2.6, 2.4], [2.6, 4.9], [6.0, 5.0], [6.4, 4.6], [6.4, 4.6], [6.4, 0.0]], true, 48, .Rubber)
+    // the neck, wider towards the finger lift's far side
+    m.plate(p, [[188.6, 11.0], [ARM_L - 6.0, 12.0], [ARM_L - 6.0, -4.0], [188.6, -6.4]], -2.2, 4.4, 0.4, .Satin)
+    // the headshell, turned inwards by 27 degrees: plate with a step, two silver screws, the long finger lift
+    let h = p.inner(v3(ARM_L - 22.7, 0.0, 0.0), 27.0)
+    m.plate(h, [[5.6, 1.4], [25.4, 1.4], [25.4, -21.6], [5.6, -21.6]], 4.0, 6.2, 0.5, .Satin)
+    m.plate(h, [[5.2, 1.4], [9.4, 1.4], [9.4, -21.6], [8.4, -50.0], [5.6, -50.0]], 5.6, 7.2, 0.5, .Satin)
+    for z in [-3.4f32, -16.6f32] {
+        m.block(h, 11.8, 6.15, z - 1.5, 23.2, 6.3, z + 1.5, 0.0, .Black)
+        let screw = h.inner(v3(15.6, 6.2, z), 35.0)
+        m.lathe(screw, [[0.0, 2.9], [2.2, 2.9], [2.6, 2.5], [2.6, 2.5], [2.6, 0.0]], true, 26, .Alu)
+        m.block(screw, -2.5, 2.5, -0.35, 2.5, 2.66, 0.35, 0.0, .Black)
+    }
+    // the cartridge: black mount, bronze body, cream needle holder
+    m.block(h, 8.0, -4.5, -18.0, 23.0, 4.0, -2.0, 0.6, .Black)
+    m.block(h, 7.0, -12.6, -15.6, 22.0, -4.0, -4.4, 0.6, .Bronze)
+    m.plate(h, [[21.6, -16.6], [30.0, -16.0], [30.0, -4.0], [21.6, -3.4]], -14.6, -3.0, 0.8, .Cream)
+    m.block(h, 24.0, -15.4, -13.6, 29.6, -14.4, -6.4, 0.2, .Cream)
+    m.rod(h, [v3(22.0, -12.0, -10.0), v3(25.7, -17.4, -10.0)], 0.35, 6, .Chrome)
+    // the four wires loop from the sleeve to the pins at the cartridge's back
+    let skins: [Skin; 4] = [.White, .Red, .Green, .Blue]
+    for i in 0..4u64 {
+        let k = i.to_f32()
+        let (a, b) = (v3(188.0, -1.0 - k * 0.8, -4.0), v3(200.5 + k * 0.6, -5.0 - (i / 2).to_f32() * 4.0, -4.6 - (i % 2).to_f32() * 3.0))
+        m.rod(p, [a, v3(191.0, 0.5 - k, -10.5 - k * 0.8), v3(196.5, 0.0 - k, -14.0 - k * 0.6), v3(200.0, -2.5 - k, -11.0 - k * 0.5), b], 0.6, 6, skins[i])
+    }
+}
+
+/// Place of the needle with the arm at `yaw`, and its distance from the spindle.
+pub fn needle(yaw: f32) -> simd<f32, 4> {
+    let p = Place.turned(v3(ARM_X, REC_Y, ARM_Z), yaw, 0.0)
+    p.inner(v3(ARM_L - 22.7, 0.0, 0.0), 27.0).put(v3(25.7, 0.0, -10.0))
+}
+pub fn needle_radius(yaw: f32) -> f32 {
+    let d = needle(yaw) - v3(HUB_X, REC_Y, HUB_Z)
+    std.f32.sqrt(dot(d, d))
+}
+/// The arm's angle that puts the needle `r` millimetres from the spindle.
+pub fn yaw_for(r: f32) -> f32 {
+    let (a, b): (f32, f32) = (90.0, 135.0)
+    for _ in 0..24 {
+        let m = (a + b) * 0.5
+        if needle_radius(m) > r { a = m } else { b = m }
+    }
+    (a + b) * 0.5
+}

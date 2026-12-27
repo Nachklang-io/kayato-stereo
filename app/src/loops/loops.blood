@@ -1,0 +1,476 @@
+/// The practice loop player PDL-50: plays songs from Spotify, own files and YouTube videos. CUE IN and CUE OUT mark a
+/// passage that then repeats. KEY and FINE move the pitch, SLOW the tempo, each without the other. All of that is
+/// remembered for every song.
+namespace loops
+
+@derive(std.Json, Eq)
+pub struct Song { title: str = "", secs: f64 = 0.0, uri: str = "", yt: str = "", file: str = "", clip: u64 = 0 }
+/// A song's settings. A cue point below zero is not set.
+@derive(std.Json, Eq, Copy)
+pub struct Cue { semi: i64 = 0, cents: i64 = 0, a: f64 = -1.0, b: f64 = -1.0, on: bool = false, slow: bool = false, speed: f64 = 0.75 }
+pub fn Cue.whole(c: Cue) -> bool { c.a >= 0.0 && c.b > c.a }
+/// What is remembered for one song: how it was left, and what lies on MEMORY 1 to 4.
+@derive(std.Json, Eq)
+pub struct Kept { key: str = "", now: Cue = Cue {}, mem: Vec<Cue> = [], has: Vec<bool> = [] }
+/// What outlasts a restart.
+@derive(std.Json, Eq)
+pub struct Memory {
+    name: str = "", artist: str = "",
+    /// Where the list came from: playlist, album, track, files or yt.
+    kind: str = "",
+    songs: Vec<Song> = [], idx: u64 = 0, kept: Vec<Kept> = [],
+    favs: Vec<Song> = [], seen: Vec<Song> = [],
+    /// Place and size of the video window.
+    window: Vec<f64> = [],
+    /// Seconds from an order to jump until Spotify is heard at the new place.
+    lat: f64 = 0.25,
+}
+
+/// What the video window shall do.
+@derive(Eq)
+pub enum Tell { Show { id: str, from: f64, play: bool }, Pause, Play, Seek { to: f64 }, Rate { x: f64 }, Volume { x: f64 }, Close }
+/// What the video window says: `state` as YouTube counts them (0 ended, 1 plays, 2 rests, 3 loads), `age` in seconds.
+pub struct Video { open: bool = false, ready: bool = false, id: str = "", state: i64 = -1, time: f64 = 0.0, age: f64 = 0.0, secs: f64 = 0.0, rate: f64 = 1.0, fault: i64 = 0, title: str = "" }
+
+/// SLOW with Spotify: the passage is listened to once at normal speed, then it plays from here.
+@derive(Copy, Eq, Show)
+priv enum Copying { No, Listen, Ready }
+@derive(Copy)
+priv enum Order { None, Go { at: f64 }, Halt }
+
+pub struct Loops {
+    power: bool = false, m: Memory = Memory {}, cue: Cue = Cue {},
+    playing: bool = false,
+    /// Where the song is, in seconds.
+    pos: f64 = 0.0,
+    /// Counts the jumps that Spotify has to make.
+    jumps: u64 = 0,
+    tells: Vec<Tell> = [], video: Video = Video {},
+    /// Spotify's sound comes through this unit.
+    carries: bool = false,
+    /// Files from last time that are to be read again.
+    again: Vec<str> = [], priv waiting: bool = false,
+    clicks: Vec<f32> = [],
+    priv order: Order = .None,
+    priv copy: Copying = .No, priv ca: f64 = 0.0, priv cb: f64 = 0.0, priv clip: u64 = 0,
+    /// The jump lands here; until then the old place is still heard.
+    priv land: f64 = -1.0, priv learn: bool = false,
+    /// No loop is closed before this moment.
+    priv still: f32 = 0.0,
+    priv sent_rate: f64 = 0.0, priv sent_volume: f64 = -1.0,
+    priv note: str = "", priv note_left: f32 = 0.0, priv clock: f32 = 0.0,
+    priv key: Option<u64> = .None, priv held: f32 = 0.0,
+}
+pub fn Loops.new() -> Loops { Loops {} }
+
+pub fn Loops.recall(mut l: Loops, m: Memory) {
+    l.m = m.clone()
+    l.m.idx = if m.songs.is_empty() { 0 } else { std.num.min(m.idx, m.songs.len() - 1) }
+    l.m.lat = std.num.clamp(m.lat, 0.02, 0.8)
+    for i in 0..l.m.songs.len() { l.m.songs[i].clip = 0 }
+    if m.kind == "files" { l.again = []; for s in m.songs { l.again.push(s.file.clone()) }; l.waiting = !l.again.is_empty() }
+    l.fetch_cue()
+}
+/// For the settings' file: the numbers of the decoded files are good for this run only.
+pub fn Loops.keep(l: Loops) -> Memory { let m = l.m.clone(); for i in 0..m.songs.len() { m.songs[i].clip = 0 }; m }
+
+pub fn Loops.song(l: Loops) -> Option<view Song> { if l.m.idx < l.m.songs.len() { .Some(l.m.songs[l.m.idx]) } else { .None } }
+priv fn Loops.is_file(l: Loops) -> bool { if l.song() is .Some(s) { !s.file.is_empty() } else { false } }
+priv fn Loops.is_video(l: Loops) -> bool { if l.song() is .Some(s) { !s.yt.is_empty() } else { false } }
+priv fn Loops.is_spotify(l: Loops) -> bool { if l.song() is .Some(s) { !s.uri.is_empty() } else { false } }
+priv fn Loops.secs(l: Loops) -> f64 { if l.song() is .Some(s) { if s.secs > 0.0 { s.secs } else if s.yt.is_empty() { 0.0 } else { 36000.0 } } else { 0.0 } }
+pub fn key_of(s: Song) -> str { if !s.uri.is_empty() { s.uri.clone() } else if !s.yt.is_empty() { "yt:${s.yt}" } else { "file:${s.file}" } }
+/// The engine makes the sound itself.
+priv fn Loops.here(l: Loops) -> bool { l.is_file() || l.copy == .Ready }
+priv fn Loops.rate(l: Loops) -> f64 { if l.cue.slow { l.cue.speed } else { 1.0 } }
+
+priv fn Loops.say(mut l: Loops, text: str) { l.note = text.clone(); l.note_left = 2.0 }
+
+// ---- what is remembered for a song
+priv fn Loops.slot(l: Loops) -> Option<u64> {
+    let k = key_of(l.song() ?? return .None)
+    for i in 0..l.m.kept.len() { if l.m.kept[i].key == k { return .Some(i) } }
+    .None
+}
+priv fn Loops.remember(mut l: Loops) {
+    let k = if l.song() is .Some(s) { key_of(s) } else { return }
+    let plain = Cue {}
+    if l.slot() is .Some(i) {
+        l.m.kept[i].now = l.cue
+        if l.cue == plain && !l.m.kept[i].has.contains(true) { let _ = l.m.kept.remove(i) catch { _ => return } }
+    } else if l.cue != plain { l.m.kept.push(Kept { key: k, now: l.cue, mem: [Cue {}, Cue {}, Cue {}, Cue {}], has: [false, false, false, false] }) }
+}
+priv fn Loops.fetch_cue(mut l: Loops) {
+    l.cue = if l.slot() is .Some(i) { l.m.kept[i].now } else { Cue {} }
+    if !l.cue.whole() { l.cue.on = false }
+}
+priv fn Loops.has(l: Loops, i: u64) -> bool { if l.slot() is .Some(k) && i < l.m.kept[k].has.len() { l.m.kept[k].has[i] } else { false } }
+priv fn Loops.store(mut l: Loops, i: u64) {
+    if l.song().is_none() { return }
+    if l.slot().is_none() { let c = l.cue; l.cue.cents = 1; l.remember(); l.cue = c } // makes room for it
+    if l.slot() is .Some(k) { l.m.kept[k].now = l.cue; l.m.kept[k].mem[i] = l.cue; l.m.kept[k].has[i] = true }
+    l.clicks.push(0.08); l.say("MEM ${i + 1} STORED")
+}
+priv fn Loops.fetch(mut l: Loops, i: u64) {
+    if l.song().is_none() { return }
+    if !l.has(i) { l.say("MEM ${i + 1} EMPTY"); return }
+    l.drop_copy()
+    if l.slot() is .Some(k) { l.cue = l.m.kept[k].mem[i] }
+    if l.is_video() { l.cue.semi = 0; l.cue.cents = 0 }
+    l.remember()
+    if l.playing { if l.cue.on { l.seek(l.cue.a) } else if l.is_file() { l.order = .Go { at: l.pos } } }
+    l.say("MEM ${i + 1}")
+}
+
+// ---- lists
+/// A new list; it plays at once.
+pub fn Loops.use(mut l: Loops, name: str, artist: str, kind: str, move songs: Vec<Song>, idx: u64 = 0) {
+    if songs.is_empty() { return }
+    l.drop_copy()
+    l.m.name = name.clone(); l.m.artist = artist.clone(); l.m.kind = kind.clone(); l.m.songs = move songs; l.waiting = false
+    l.power = true
+    l.go(idx)
+}
+/// Files have been read. Those from last time take their old places and wait for PLAY.
+pub fn Loops.loaded(mut l: Loops, tracks: Vec<sound.Track>) {
+    if l.waiting && l.m.kind == "files" {
+        l.waiting = false
+        for t in tracks { for i in 0..l.m.songs.len() { if l.m.songs[i].file == t.file { l.m.songs[i].clip = t.clip; l.m.songs[i].secs = t.secs } } }
+        return
+    }
+    let songs: Vec<Song> = []
+    for t in tracks { songs.push(Song { title: t.title.clone(), secs: t.secs, file: t.file.clone(), clip: t.clip }) }
+    l.use("MY FILES", "", "files", move songs)
+}
+/// The decoded sounds that are still needed.
+pub fn Loops.holds(l: Loops, mut used: Set<u64>) { for s in l.m.songs { if s.clip != 0 { used.insert(s.clip) } }; if l.clip != 0 { let _ = used.insert(l.clip) } }
+/// Plays a title of the list from its beginning.
+pub fn Loops.go(mut l: Loops, i: u64) {
+    if i >= l.m.songs.len() { return }
+    l.drop_copy()
+    l.m.idx = i; l.fetch_cue()
+    l.playing = true; l.begin(0.0)
+}
+priv fn Loops.begin(mut l: Loops, at: f64) {
+    l.pos = at; l.still = l.clock + 0.8; l.land = -1.0
+    if l.is_file() { l.order = .Go { at } } else { l.order = .Halt }
+    let now: Option<Song> = if l.song() is .Some(x) { .Some(x.to_owned()) } else { .None }
+    if now is .Some(s) {
+        if s.yt.is_empty() && l.video.open { l.tells.push(.Pause) }
+        // the same video in the open window goes on where it is
+        if !s.yt.is_empty() && l.video.open && l.video.ready && l.video.id == s.yt && l.video.fault == 0 {
+            if std.f64.abs(l.video.time - at) > 0.3 { l.tells.push(.Seek { to: at }) }
+            l.tells.push(.Play)
+        } else if !s.yt.is_empty() { l.tells.push(.Show { id: s.yt.clone(), from: at, play: true }); l.sent_rate = 0.0; l.sent_volume = -1.0 }
+        if !s.uri.is_empty() { l.jumps += 1 }
+    }
+}
+priv fn Loops.step_by(mut l: Loops, back: bool, by_itself: bool) {
+    if l.m.songs.is_empty() { return }
+    if back && l.pos > 3.0 { l.seek(0.0); return } // first to the beginning of this song
+    if (back && l.m.idx == 0) || (!back && l.m.idx + 1 >= l.m.songs.len()) {
+        if by_itself { l.halt(); l.m.idx = 0; l.pos = 0.0; l.fetch_cue() }
+        return
+    }
+    let was = l.playing
+    l.go(if back { l.m.idx - 1 } else { l.m.idx + 1 })
+    if !was { l.halt(); l.pos = 0.0 }
+}
+
+// ---- transport
+priv fn Loops.halt(mut l: Loops) {
+    if l.copy == .Listen { l.drop_copy() }
+    l.playing = false; l.order = .Halt; l.land = -1.0
+    if l.is_video() { l.tells.push(.Pause) }
+}
+pub fn Loops.play(mut l: Loops) {
+    if !l.power || l.song().is_none() { return }
+    if l.playing { l.halt(); return }
+    if l.is_file() && l.song() is .Some(s) && s.clip == 0 { l.say(if l.waiting { "LOADING" } else { "FILE NOT FOUND" }); return }
+    l.playing = true
+    if l.copy == .Ready { l.order = .Go { at: l.pos }; return }
+    l.begin(l.pos)
+}
+pub fn Loops.seek(mut l: Loops, to: f64) {
+    let at = std.num.clamp(to, 0.0, std.num.max(0.0, l.secs() - 0.05))
+    if l.copy == .Ready { if at >= l.ca && at < l.cb { l.pos = at; if l.playing { l.order = .Go { at } }; return }; l.drop_copy() }
+    if l.is_video() { l.pos = at; l.tells.push(.Seek { to: at }); l.still = l.clock + 0.25; return }
+    if !l.playing || l.is_file() { l.pos = at; if l.playing { l.order = .Go { at } }; return }
+    // Spotify needs a moment: what is heard until then is still the old place
+    l.jumps += 1; l.land = at; l.learn = true; l.pos = at - l.m.lat; l.still = l.clock + 0.5
+}
+priv fn Loops.drop_copy(mut l: Loops) {
+    if l.copy == .Ready && l.playing { l.order = .Halt; l.jumps += 1 }
+    l.copy = .No
+}
+priv fn Loops.set_loop(mut l: Loops) { l.remember(); if l.playing && l.is_file() { l.order = .Go { at: l.pos } } }
+priv fn round2(x: f64) -> f64 { std.f64.round(x * 100.0) / 100.0 }
+
+pub fn Loops.press(mut l: Loops, id: str) {
+    if id == "ltPower" { l.power = !l.power; l.clicks.push(0.1); if !l.power { l.halt() }; return }
+    if !l.power { return }
+    match id {
+        "ltPrev" => l.step_by(true, false),
+        "ltNext" => l.step_by(false, false),
+        "ltPlay" => l.play(),
+        "ltIn" => { if l.song().is_none() { return }; l.cue.a = round2(std.num.max(0.0, l.pos)); if l.cue.b >= 0.0 && l.cue.b <= l.cue.a + 0.2 { l.cue.b = -1.0; l.cue.on = false }; l.set_loop() },
+        "ltOut" => {
+            if l.cue.a < 0.0 { l.say("CUE IN FIRST"); return }
+            let p = round2(l.pos)
+            if p <= l.cue.a + 0.2 { return }
+            l.cue.b = p; l.cue.on = true; l.remember()
+            if l.playing { l.seek(l.cue.a) }
+        },
+        "ltLoop" => { if !l.cue.whole() { return }; l.cue.on = !l.cue.on; l.remember(); if l.playing { if l.cue.on { l.seek(l.cue.a) } else if l.is_file() { l.order = .Go { at: l.pos } } } },
+        "ltClear" => { l.cue.a = -1.0; l.cue.b = -1.0; l.cue.on = false; l.set_loop() },
+        "ltSlow" => { l.cue.slow = !l.cue.slow; l.clicks.push(0.06); if !l.cue.slow { l.drop_copy() }; l.remember() },
+        "ltInL" => l.nudge(true, -0.05), "ltInR" => l.nudge(true, 0.05), "ltOutL" => l.nudge(false, -0.05), "ltOutR" => l.nudge(false, 0.05),
+        _ => {},
+    }
+}
+priv fn Loops.nudge(mut l: Loops, first: bool, by: f64) {
+    let old = if first { l.cue.a } else { l.cue.b }
+    if old < 0.0 { return }
+    let new = round2(std.num.clamp(old + by, 0.0, l.secs()))
+    if first { if l.cue.b >= 0.0 && new > l.cue.b - 0.2 { return }; l.cue.a = new } else { if new < l.cue.a + 0.2 { return }; l.cue.b = new }
+    l.set_loop()
+}
+/// A MEMORY key goes down or up: short fetches, 0.8 seconds store.
+pub fn Loops.hold(mut l: Loops, id: str, down: bool) {
+    if !id.starts_with("ltMem") || !l.power { return }
+    if down { l.key = .Some((std.num.parse_f64("${id[5..id.len()]}") catch { _ => return }).to_u64() - 1); l.held = 0.0; return }
+    if l.key is .Some(i) { l.key = .None; l.fetch(i) }
+}
+pub fn Loops.dial(l: Loops, id: str) -> Option<front.Dial> {
+    match id {
+        "ltSpeed" => .Some(front.Dial { at: ((l.cue.speed - 0.5) * 2.0).to_f32(), steps: 11, detent: true }),
+        "ltSemi" => .Some(front.Dial { at: (l.cue.semi + 6).to_f32() / 12.0, steps: 13, detent: true }),
+        "ltCents" => .Some(front.Dial { at: (l.cue.cents + 50).to_f32() / 100.0, sens: 400.0, notch: 0.05, detent: true }),
+        _ => .None,
+    }
+}
+pub fn Loops.turn(mut l: Loops, id: str, to: f32) {
+    let x = to.to_f64()
+    if id == "ltSpeed" { l.cue.speed = round2(0.5 + std.f64.round(x * 10.0) * 0.05); l.remember(); return }
+    // a video's sound stays YouTube's own
+    if l.is_video() { l.cue.semi = 0; l.cue.cents = 0; l.say("KEY: NOT WITH YOUTUBE"); return }
+    if id == "ltSemi" { l.cue.semi = std.f64.round(x * 12.0).to_i64() - 6 } else { l.cue.cents = std.f64.round(x * 100.0).to_i64() - 50 }
+    l.remember()
+}
+
+pub fn Loops.step(mut l: Loops, dt: f32) {
+    l.clock += dt
+    l.note_left = std.num.max(0.0, l.note_left - dt)
+    if l.key is .Some(i) { l.held += dt; if l.held > 0.8 { l.key = .None; l.store(i) } }
+    if !l.power || !l.playing || l.here() { return }
+    let c = l.cue
+    if l.is_video() {
+        if l.video.state == 1 { l.pos += dt.to_f64() * l.video.rate }
+        if c.on && c.whole() && l.clock > l.still && l.pos >= c.b - 0.03 && l.pos < c.b + 2.0 { l.seek(c.a) }
+        return
+    }
+    l.pos += dt.to_f64()
+    if l.land >= 0.0 && l.pos >= l.land { l.land = -1.0 }
+    // SLOW needs the passage once at normal speed
+    let slow = c.slow && c.on && c.whole() && l.carries
+    if l.copy == .Listen && (!slow || l.ca != c.a || l.cb != c.b) { l.drop_copy() }
+    if l.copy == .Listen { return }
+    if slow && l.clock > l.still { l.copy = .Listen; l.ca = c.a; l.cb = c.b; l.seek(std.num.max(0.0, c.a - 1.0)); l.order = .None; return }
+    if c.on && c.whole() && l.clock > l.still && l.pos >= c.b - l.m.lat && l.pos < c.b + 2.0 { l.seek(c.a); return }
+    if l.secs() > 0.0 && l.pos >= l.secs() - 0.3 && l.clock > l.still { l.step_by(false, true) }
+}
+/// Spotify has said where it is, `age` seconds ago.
+pub fn Loops.heard(mut l: Loops, uri: str, at: f64, age: f64) {
+    if !l.playing || l.here() || l.land >= 0.0 || l.copy == .Listen { return }
+    if l.song() is .Some(s) && s.uri == uri {
+        let real = at + age
+        let off = l.pos - real
+        if std.f64.abs(off) > 5.0 { return } // an answer from before the jump
+        // the jump landed later than expected: the next one starts earlier
+        if l.learn { l.learn = false; if std.f64.abs(off) < 1.0 { l.m.lat = round2(std.num.clamp(l.m.lat + off * 0.5, 0.02, 0.8)) } }
+        l.pos = real
+    }
+}
+/// What Spotify shall play: the song, its second, and the number of the jump.
+pub fn Loops.wish(l: Loops) -> Option<(sound.Track, f64, u64)> {
+    if !l.power || !l.playing || l.copy == .Ready { return .None }
+    let s = l.song() ?? return .None
+    if s.uri.is_empty() { return .None }
+    .Some((sound.Track { title: s.title.clone(), secs: s.secs, uri: s.uri.clone() }, std.num.max(0.0, std.num.max(l.pos, l.land)), l.jumps))
+}
+
+/// News from the video window; `volume` is what the amplifier lets through.
+pub fn Loops.watch(mut l: Loops, move v: Video, volume: f64) {
+    let was = l.video.state
+    let was_open = l.video.open
+    let was_fault = l.video.fault
+    l.video = move v
+    if !l.is_video() { return }
+    let ours = l.song() is .Some(s) && s.yt == l.video.id
+    if was_open && !l.video.open { l.playing = false; return }
+    if !ours || !l.video.ready { return }
+    let v = l.video
+    if v.fault != 0 && was_fault != v.fault { l.playing = false; l.say(if v.fault == 101 || v.fault == 150 { "VIDEO NOT EMBEDDABLE" } else { "VIDEO NOT AVAILABLE" }); return }
+    if l.clock > l.still { l.pos = v.time + (if v.state == 1 { std.num.min(1.0, v.age) * v.rate } else { 0.0 }) }
+    let i = l.m.idx
+    if (!v.title.is_empty() && l.m.songs[i].title != v.title) || (v.secs > 0.0 && std.f64.abs(v.secs - l.m.songs[i].secs) > 0.5) {
+        if !v.title.is_empty() { l.m.songs[i].title = v.title.clone() }
+        if v.secs > 0.0 { l.m.songs[i].secs = v.secs }
+        let s = l.m.songs[i].clone()
+        for k in 0..l.m.favs.len() { if l.m.favs[k].yt == s.yt { l.m.favs[k] = s.clone() } }
+        for k in 0..l.m.seen.len() { if l.m.seen[k].yt == s.yt { l.m.seen[k] = s.clone() } }
+    }
+    if v.state != was {
+        if v.state == 1 && !l.power { l.tells.push(.Pause) }
+        else if v.state == 1 && !l.playing { l.playing = true } // its own keys count too
+        else if v.state == 2 && l.playing && l.clock > l.still { l.playing = false }
+        else if v.state == 0 && l.playing { if l.cue.on && l.cue.whole() { l.seek(l.cue.a); l.tells.push(.Play) } else { l.step_by(false, true); return } }
+    }
+    let rate = l.rate()
+    if l.sent_rate != rate { l.sent_rate = rate; l.tells.push(.Rate { x: rate }) }
+    let vol = if l.power { std.f64.round(volume * 100.0) } else { 0.0 }
+    if l.sent_volume != vol { l.sent_volume = vol; l.tells.push(.Volume { x: vol }) }
+}
+
+/// Sets the engine and hears from it.
+pub fn Loops.apply(mut l: Loops, mut e: engine.Engine) {
+    let c = l.cue
+    // the passage has been listened to: from the first to the last sample of the loop, with a short fade at both ends
+    if l.copy == .Listen {
+        if !e.lt.tap { e.lt.taken = []; e.lt.tap = true }
+        let skip = ((l.m.lat + std.num.min(1.0, l.ca)) * 48000.0).to_u64()
+        let long = ((l.cb - l.ca) * 48000.0).to_u64()
+        if e.lt.taken.len() >= (skip + long + 960) * 2 {
+            let pcm: Vec<i16> = []
+            let edge = std.num.min(288, long / 4)
+            for i in 0..long {
+                let g = std.num.min(1.0, std.num.min(i, long - 1 - i).to_f32() / edge.to_f32())
+                for ch in 0..2u64 { pcm.push((std.num.clamp(e.lt.taken[(skip + i) * 2 + ch], -1.0, 1.0) * g * 32767.0).to_i16()) }
+            }
+            l.clip = e.add(move pcm)
+            l.copy = .Ready
+            l.order = .Go { at: l.ca }
+        }
+    }
+    if l.copy != .Listen && e.lt.tap { e.lt.tap = false; e.lt.taken = [] }
+    let base = if l.copy == .Ready { l.ca } else { 0.0 }
+    match l.order {
+        .Go { at } => {
+            if l.here() && l.song() is .Some(s) {
+                if l.copy == .Ready {
+                    e.lt.play.pieces = [engine.Piece { start: 0.0, dur: l.cb - l.ca, off: 0.0, clip: l.clip }]
+                    e.lt.play.around = .Some((0.0, l.cb - l.ca))
+                } else {
+                    e.lt.play.pieces = [engine.Piece { start: 0.0, dur: s.secs, off: 0.0, clip: s.clip }]
+                    e.lt.play.around = if c.on && c.whole() && at < c.b { .Some((c.a, c.b)) } else { .None }
+                }
+                e.lt.play.play(std.num.max(0.0, at - base), l.rate())
+            }
+        },
+        .Halt => e.lt.play.stop(),
+        .None => {
+            if l.playing && l.here() && e.lt.play.playing {
+                l.pos = e.lt.play.pos + base
+                e.lt.play.rate = l.rate()
+                if l.copy == .No && l.pos >= l.secs() - 0.02 { e.lt.play.stop(); l.order = .None; l.step_by(false, true); return }
+            }
+        },
+    }
+    l.order = .None
+    // slower sound is lifted back to its pitch
+    let ratio = std.f64.pow(2.0, (c.semi.to_f64() + c.cents.to_f64() / 100.0) / 12.0) / (if l.playing && l.here() { l.rate() } else { 1.0 })
+    let on = std.f64.abs(ratio - 1.0) > 0.0001 && !l.is_video()
+    if on { e.lt.ratio = ratio } else if e.lt.wet.cur < 0.001 { e.lt.ratio = 1.0 }
+    e.lt.wet.go(if on { 1.0 } else { 0.0 }); e.lt.dry.go(if on { 0.0 } else { 1.0 })
+    // Spotify's sound dips over the seam of the loop
+    e.lt.guest.go(if l.land >= 0.0 && l.land - l.pos < 0.05 { 0.0 } else { 1.0 }, 0.03)
+    for v in l.clicks { e.click(v) }
+    l.clicks = []
+}
+
+/// The title that plays.
+pub fn Loops.now(l: Loops) -> str { if !l.power { return "" }; if l.song() is .Some(s) { s.title.clone() } else { "" } }
+
+priv fn two(n: u64) -> str { if n < 10 { "0${n}" } else { "${n}" } }
+pub fn time(x: f64) -> str { let s = std.num.max(0.0, x).to_u64(); if s >= 3600 { "${s / 3600}:${two(s % 3600 / 60)}:${two(s % 60)}" } else { "${s / 60}:${two(s % 60)}" } }
+priv fn tenth(x: f64) -> str { "${time(x)}.${(std.num.max(0.0, x) * 10.0).to_u64() % 10}" }
+priv fn signed(n: i64) -> str { if n > 0 { "+${n}" } else if n < 0 { "−${0 - n}" } else { "±0" } }
+/// What is set for a song of the list, for its line in it.
+pub fn Loops.about(l: Loops, i: u64) -> str {
+    let k = key_of(l.m.songs[i])
+    let out = time(l.m.songs[i].secs)
+    for x in l.m.kept {
+        if x.key != k { continue }
+        let c = x.now
+        if c.semi != 0 || c.cents != 0 { out = "${out} · KEY ${signed(c.semi)}${if c.cents != 0 { " ${signed(c.cents)} Cent" } else { "" }}" }
+        if c.a >= 0.0 { out = "${out} · LOOP ${time(c.a)}${if c.b >= 0.0 { "–${time(c.b)}" } else { "" }}" }
+        if c.slow { out = "${out} · TEMPO ${std.f64.round(c.speed * 100.0).to_u64()} %" }
+    }
+    out
+}
+pub fn Loops.busy(l: Loops) -> bool { l.power && (l.playing || l.note_left > 0.0 || l.key.is_some()) }
+
+pub fn Loops.show(l: Loops, mut p: front.Panel) {
+    let (on, c) = (l.power, l.cue)
+    p.led("ltPowerLed", on); p.led("ltLoopLed", on && c.on); p.led("ltSlowLed", on && c.slow)
+    let any = l.song().is_some()
+    p.write("ltTrack", if !on { "" } else if any { two(l.m.idx + 1) } else { "--" })
+    let t = time(l.pos); while t.len() < 5 { t = " ${t}" }
+    p.write("ltTime", if !on { "" } else if any { t } else { "-:--" })
+    let title = if l.song() is .Some(s) { if s.title.is_empty() && !s.yt.is_empty() { "VIDEO ${s.yt}" } else { s.title.clone() } } else { "SELECT SOURCE" }
+    p.write("ltTitle", if on { front.passing(title, 36, l.clock) } else { "" })
+    let n = l.m.songs.len()
+    let list = if n == 0 { "SPOTIFY · FILES · YOUTUBE" } else { "${l.m.name}${if l.m.artist.is_empty() { "" } else { " · ${l.m.artist}" }} · ${n} ${if l.m.kind == "yt" { if n == 1 { "VIDEO" } else { "VIDEOS" } } else { "TRACKS" }}" }
+    p.write("ltList", if on { front.passing(list, 52, l.clock) } else { "" })
+    p.write("ltA", if !on { "" } else if c.a >= 0.0 { "IN ${tenth(c.a)}" } else { "IN -:--.-" })
+    p.write("ltB", if !on { "" } else if c.b >= 0.0 { "OUT ${tenth(c.b)}" } else { "OUT -:--.-" })
+    let bent = c.semi != 0 || c.cents != 0
+    let (sp, yt) = (l.is_spotify(), l.is_video())
+    let note = if l.note_left > 0.0 { l.note.clone() } else if sp && (bent || c.slow) && !l.carries { "MAC SOUND ONLY" } else if sp && c.slow && !(c.on && c.whole()) { "SLOW: SET A LOOP" }
+        else if l.copy == .Listen { "LEARNING LOOP" } else if any && bent { "REMEMBERED" } else if yt && !l.playing && !l.video.open { "WINDOW CLOSED" } else { "" }
+    let tempo = if c.slow { "  TEMPO ${std.f64.round((if yt && l.video.ready { l.video.rate } else { c.speed }) * 100.0).to_u64()}%" } else { "" }
+    p.write("ltKey", if on { "KEY ${signed(c.semi)}  FINE ${signed(c.cents)} CENT${tempo}${if note.is_empty() { "" } else { "  · ${note}" }}" } else { "" })
+    p.led("ltTRACK", on); p.led("ltTIME", on)
+    p.led("ltViPlay", on && l.playing); p.led("ltViPause", on && any && !l.playing); p.led("ltViLoop", on && c.on)
+    p.led("ltViA", on && c.a >= 0.0); p.led("ltViB", on && c.b >= 0.0)
+    p.led("ltViSp", on && sp); p.led("ltViFile", on && l.is_file()); p.led("ltViYt", on && yt); p.led("ltViSlow", on && c.slow)
+    let some = false
+    for i in 0..4u64 { let h = on && l.has(i); some = some || h; p.led("ltViM${i + 1}", h) }
+    p.led("ltViMem", some)
+    for (id, kind) in [("ltPlaylist", "playlist"), ("ltAlbum", "album"), ("ltSong", "track"), ("ltFiles", "files"), ("ltYt", "yt")] { p.led(id, on && n > 0 && l.m.kind == kind) }
+    let long = if l.song() is .Some(s) && s.secs > 0.0 { s.secs } else { std.num.max(1.0, l.pos * 1.25) }
+    p.led("ltBar", on)
+    p.turn("ltBar", if on && any { share(l.pos, long) } else { -1.0 })
+    p.turn("ltBarA", if on && c.a >= 0.0 { share(c.a, long) } else { -1.0 }); p.turn("ltBarB", if on && c.b >= 0.0 { share(c.b, long) } else { -1.0 }); p.led("ltBarLoop", on && c.on)
+    for id in ["ltSpeed", "ltSemi", "ltCents"] { if l.dial(id) is .Some(d) { p.turn(id, d.angle()) } }
+}
+
+priv fn share(x: f64, long: f64) -> f32 { std.num.clamp(x / long, 0.0, 1.0).to_f32() }
+
+/// The number of a video from a link to it or from the number itself.
+pub fn video_of(text: str) -> Option<str> {
+    let t = "${std.text.trim(text)}"
+    for mark in ["youtu.be/", "?v=", "&v=", "/shorts/", "/embed/", "/live/"] {
+        let at = std.text.find(t, mark) ?? continue
+        let id = "${t[at + mark.len()..t.len()]}"
+        if id.len() >= 11 && is_number("${id[0..11]}") { return .Some("${id[0..11]}") }
+    }
+    if t.len() == 11 && is_number(t) { .Some(t) } else { .None }
+}
+priv fn is_number(s: str) -> bool {
+    for i in 0..s.len() { let b = s.byte(i); if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_') { return false } }
+    true
+}
+pub fn Loops.is_fav(l: Loops, yt: str) -> bool { for f in l.m.favs { if f.yt == yt { return true } }; false }
+pub fn Loops.star(mut l: Loops, s: Song) {
+    for i in 0..l.m.favs.len() { if l.m.favs[i].yt == s.yt { let _ = l.m.favs.remove(i) catch { _ => return }; return } }
+    l.m.favs.push(s.clone())
+}
+/// A favourite plays within the favourites, any other video by itself.
+pub fn Loops.show_video(mut l: Loops, s: Song) {
+    let rest: Vec<Song> = [s.clone()]
+    for x in l.m.seen { if x.yt != s.yt && rest.len() < 10 { rest.push(x.clone()) } }
+    l.m.seen = move rest
+    for i in 0..l.m.favs.len() { if l.m.favs[i].yt == s.yt { let all = l.m.favs.clone(); l.use("YouTube favourites", "", "yt", move all, i); return } }
+    l.use("YouTube", "", "yt", [s.clone()])
+}

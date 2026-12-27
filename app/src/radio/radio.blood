@@ -1,0 +1,215 @@
+/// Radio from the net: the TuneIn directory, and the helper that follows the tuner to a station.
+namespace radio
+
+/// A station of the directory, or a country or a genre (then only name and id).
+@derive(Eq)
+pub struct Entry { name: str, id: str, sub: str = "" }
+
+pub enum Ask {
+    Countries
+    Genres { country: str }
+    Find { words: str, genre: str, country: str }
+    /// The homepage of a station, to be opened.
+    Home { id: str, name: str }
+}
+/// What the tuner stands on: a station by its number in the directory, or by the name it is looked up with.
+/// `turn` counts the tunings.
+@derive(Eq)
+pub struct Wish { id: str = "", name: str = "", turn: u64 = 0 }
+
+@derive(Copy, Eq, Show)
+pub enum State { Silent, Coming, Playing, Failed }
+
+pub struct Desk {
+    wish: Option<Wish> = .None,
+    /// How the station with this turn does.
+    turn: u64 = 0, state: State = State.Silent, title: str = "", sub: str = "",
+    asks: Vec<Ask> = [], busy: bool = false, note: str = "",
+    /// Counts the answers; `list` holds the last one.
+    answers: u64 = 0, list: Vec<Entry> = [],
+    /// Web address to open, or "-" when the station names none.
+    home: str = "",
+}
+
+struct Trouble { text: str }
+const API: str = "https://opml.radiotime.com/"
+
+priv struct Row { item: str = "", text: str = "", URL: str = "", url: str = "", guide_id: str = "", subtext: str = "", key: str = "", genre_id: str = "", country_region_id: str = "" }
+
+priv fn escape(s: str) -> str { let out = ""; std.enc.push_percent(mut out, s, .Component); out }
+priv fn text_of(c: std.json.Cursor, key: str) -> str {
+    // numbers are given as text: the directory writes some of them either way
+    match try c.opt_str(key) { .Ok(v) => { if v is .Some(s) { "${s}" } else { "" } }, .Err(_) => match try c.opt_f64(key) { .Ok(n) => { if n is .Some(x) { "${x.to_i64()}" } else { "" } }, .Err(_) => "" } }
+}
+priv fn rows(mut list: std.json.Cursor, mut out: Vec<Row>) fails { std.json.Bad } {
+    while list.next_elem()? is .Some(c) {
+        if c.opt_field("children")? is .Some(k) { let kids = k; rows(mut kids, mut out)?; continue }
+        out.push(Row { item: text_of(c, "item"), text: text_of(c, "text"), URL: text_of(c, "URL"), url: text_of(c, "url"), guide_id: text_of(c, "guide_id"), subtext: text_of(c, "subtext"), key: text_of(c, "key"), genre_id: text_of(c, "genre_id"), country_region_id: text_of(c, "country_region_id") })
+    }
+}
+/// The lines of a directory page, those of its sections too.
+pub fn read_page(text: str) -> Vec<Row> {
+    let out: Vec<Row> = []
+    try { let body = std.json.Cursor.new(text).field("body")?; rows(mut body, mut out)? } catch { _ => {} }
+    out
+}
+priv fn get(url: str) -> str needs { host.Sys } fails { Trouble } {
+    let r = host.fetch("GET", url, "", "", "")
+    if r.status != 200 { fail Trouble { text: "TuneIn does not answer" } }
+    std.text.from_utf8_slice(r.body.view_of()) catch { _ => "" }
+}
+priv fn page(query: str) -> Vec<Row> needs { host.Sys } fails { Trouble } { read_page(get("${API}${query}${if query.contains("?") { "&" } else { "?" }}render=json&locale=de")?) }
+
+priv fn low(s: str) -> str { s.lower() }
+priv fn sorted(mut list: Vec<Entry>) {
+    for i in 1..list.len() {
+        let j = i
+        while j > 0 && low(list[j].name) < low(list[j - 1].name) { let x = list[j].clone(); list[j] = list[j - 1].clone(); list[j - 1] = move x; j -= 1 }
+    }
+}
+priv fn put_once(mut out: Vec<Entry>, e: Entry) { for x in out { if x.id == e.id || x.name == e.name { return } }; out.push(e.clone()) }
+
+priv fn countries() -> Vec<Entry> needs { host.Sys } fails { Trouble } {
+    let out: Vec<Entry> = []
+    for c in page("Browse.ashx?id=r0")? {
+        if !c.guide_id.starts_with("r") { continue }
+        for x in page("Browse.ashx?id=${c.guide_id}")? { if x.guide_id.starts_with("r") { put_once(mut out, Entry { name: x.text.clone(), id: x.guide_id.clone() }) } }
+    }
+    sorted(mut out)
+    out
+}
+/// Genres of a country; without one those of Germany, the USA and the United Kingdom together.
+priv fn genres(country: str) -> Vec<Entry> needs { host.Sys } fails { Trouble } {
+    let out: Vec<Entry> = []
+    let places: Vec<str> = if country.is_empty() { ["r100346", "r100436", "r101309"] } else { [country.clone()] }
+    for r in places {
+        for x in page("Browse.ashx?id=${r}&pivot=genre&filter=country")? {
+            let at = std.text.find(x.URL, "filter=s:g") ?? continue
+            let end = at + 10
+            while end < x.URL.len() && x.URL.byte(end) >= '0' && x.URL.byte(end) <= '9' { end += 1 }
+            put_once(mut out, Entry { name: x.text.clone(), id: "${x.URL[at + 9..end]}" })
+        }
+    }
+    sorted(mut out)
+    out
+}
+priv fn is_station(x: Row) -> bool { x.item == "station" && x.guide_id.starts_with("s") }
+priv fn entry(x: Row) -> Entry { Entry { name: x.text.clone(), id: x.guide_id.clone(), sub: x.subtext.clone() } }
+
+pub fn find(words: str, genre: str, country: str) -> Vec<Entry> needs { host.Sys } fails { Trouble } {
+    let out: Vec<Entry> = []
+    let name = low("${std.text.trim(words)}")
+    if !genre.is_empty() || !country.is_empty() {
+        let letter = if !name.is_empty() && name.byte(0) >= 'a' && name.byte(0) <= 'z' { "~${"${name[0..1]}".upper()}:" } else { "" }
+        let query = if !genre.is_empty() && !country.is_empty() { "Browse.ashx?id=${country}&filter=s:${genre}:country" } else if !country.is_empty() { "Browse.ashx?id=${country}&filter=s:${letter}country" } else { "Browse.ashx?id=${genre}&filter=s" }
+        // the directory gives a few dozen a page and names the next one
+        for _ in 0..(if name.is_empty() { 4u64 } else { 10u64 }) {
+            let next = ""
+            for x in page(query)? {
+                if x.key == "nextStations" { next = x.URL.clone() }
+                if is_station(x) && (name.is_empty() || low(x.text).contains(name)) { put_once(mut out, entry(x)) }
+            }
+            let at = std.text.find(next, "Browse.ashx") ?? break
+            query = "${next[at..next.len()]}"
+        }
+    }
+    if !name.is_empty() {
+        let n: u64 = 0
+        for x in page("Search.ashx?types=station&query=${escape(name)}")? {
+            if !is_station(x) { continue }
+            if genre.is_empty() && country.is_empty() { put_once(mut out, entry(x)); continue }
+            // each hit is checked against country and genre
+            n += 1
+            if n > 12 { break }
+            let more = page("Describe.ashx?id=${x.guide_id}")?
+            if more.is_empty() { continue }
+            if !genre.is_empty() && more[0].genre_id != genre && x.genre_id != genre { continue }
+            if !country.is_empty() && "r${more[0].country_region_id}" != country { continue }
+            put_once(mut out, entry(x))
+        }
+    }
+    while out.len() > 200 { let _ = out.pop() catch { _ => break } }
+    out
+}
+
+/// Address of a station's stream; lists of addresses are followed to the first one in them.
+priv fn stream_of(id: str) -> str needs { host.Sys } fails { Trouble } {
+    for x in read_page(get("${API}Tune.ashx?render=json&formats=mp3,aac&id=${id}")?) {
+        let u = if x.url.is_empty() { x.URL.clone() } else { x.url.clone() }
+        if !u.starts_with("http") { continue }
+        let path = low("${u[0..std.text.find(u, "?") ?? u.len()]}")
+        if !path.ends_with(".m3u") && !path.ends_with(".pls") { return u }
+        let list = host.Stream.read_all(u, 20000)
+        return first_address(list) ?? continue
+    }
+    fail Trouble { text: "No stream" }
+}
+pub fn first_address(list: str) -> Option<str> {
+    for line in list.split("\n") {
+        let t = "${std.text.trim(line)}"
+        if low(t).starts_with("file") { t = "${t[(std.text.find(t, "=") ?? continue) + 1..t.len()]}" }
+        if t.starts_with("http") { return .Some(t) }
+    }
+    .None
+}
+
+/// Finds out where a wish leads: the number of the station and a line about it.
+priv fn look_up(w: Wish) -> Entry needs { host.Sys } fails { Trouble } {
+    if !w.id.is_empty() { return Entry { name: "", id: w.id.clone() } }
+    for x in page("Search.ashx?types=station&query=${escape(w.name)}")? { if is_station(x) { return entry(x) } }
+    fail Trouble { text: "No stream" }
+}
+
+/// One station that is being received.
+pub struct Reception { priv stream: u64, priv f: Framer, priv dec: u64 = 0, priv now: Option<Head> = .None, priv pcm: [f32; 8192] = [0.0; 8192], priv bytes: [u8; 16384] = [0; 16384], heard: bool = false }
+pub fn receive(w: Wish, mut sub: str) -> Reception needs { host.Sys, std.sys.Clock } fails { Trouble } {
+    let e = look_up(w)?
+    sub = e.sub.clone()
+    let s = host.Stream.open(stream_of(e.id)?)
+    let n: i64 = -1
+    for _ in 0..160u64 { n = host.Sys.stream_info(s); if n != -1 { break }; std.sys.Clock.sleep(std.time.millis(50)) }
+    if n < 0 { host.Sys.stream_close(s); fail Trouble { text: "No stream" } }
+    Reception { stream: s, f: Framer.new(n.to_u64()) }
+}
+pub fn Reception.title(r: Reception) -> str { r.f.title.clone() }
+pub fn Reception.close(mut r: Reception) needs { host.Sys } {
+    host.Sys.stream_close(r.stream)
+    if r.dec != 0 { host.Sys.radio_close(r.dec); r.dec = 0 }
+}
+/// Decodes what has arrived into `out`. False when the station stopped sending.
+pub fn Reception.take(mut r: Reception, mut out: Vec<f32>) -> bool needs { host.Sys } {
+    let n = host.Sys.stream_read(r.stream, mut r.bytes)
+    if n < 0 { return false }
+    if n == 0 { return true }
+    let got = r.f.push(r.bytes[0..n.to_u64()])
+    for (h, data) in got {
+        let same = if r.now is .Some(o) { o.kind == h.kind && o.rate == h.rate && o.channels == h.channels } else { false }
+        if !same {
+            if r.dec != 0 { host.Sys.radio_close(r.dec) }
+            // half the usual rate means that the upper half is packed beside it (HE-AAC)
+            let kind: u32 = if h.kind == .Mp3 { 1 } else if h.rate <= 24000 { 3 } else { 2 }
+            let none: [u8; 0] = []
+            r.dec = host.Sys.radio_open(kind, h.rate, h.channels, none)
+            r.now = .Some(h)
+            if r.dec == 0 { return false }
+        }
+        let k = host.Sys.radio_packet(r.dec, data.view_of(), h.frames, mut r.pcm)
+        if k > 0 { r.heard = true; for i in 0..k.to_u64() { out.push(r.pcm[i]) } }
+    }
+    true
+}
+
+/// Answers one question.
+pub fn answer(a: Ask, mut home: str) -> Vec<Entry> needs { host.Sys } fails { Trouble } {
+    match a {
+        .Countries => countries()?,
+        .Genres { country } => genres(country)?,
+        .Find { words, genre, country } => find(words, genre, country)?,
+        .Home { id, name } => {
+            home = "-"
+            let e = look_up(Wish { id: id.clone(), name: name.clone() })?
+            for x in page("Describe.ashx?id=${e.id}")? { if x.url.starts_with("http://") || x.url.starts_with("https://") { home = x.url.clone(); break } }
+            []
+        },
+    }
+}

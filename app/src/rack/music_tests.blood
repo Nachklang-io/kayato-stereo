@@ -1,0 +1,211 @@
+/// Music from Spotify in the units: what the helper is told to play.
+namespace rack
+
+priv fn album(n: u64, secs: f64) -> spotify.Media {
+    let m = spotify.Media { name: "Album" }
+    for i in 0..n { m.songs.push(spotify.Song { title: "Song ${i + 1} – Band", uri: "spotify:track:${i + 1}", secs }) }
+    m
+}
+priv fn uri(s: Rack) -> str { if s.wish(1.0) is .Some(w) { w.uri.clone() } else { "" } }
+
+test "a CD from Spotify: the amplifier decides whether it is heard" {
+    let (s, st) = new_stack()
+    press(mut s, "cdPower"); press(mut s, "cdOpen")
+    s.receive(.Cd, album(3, 5.0))
+    press(mut s, "cdPlay")
+    let _ = run(mut s, mut st, 4.0)
+    assert s.cd.mode == .Play && uri(s) == ""
+    press(mut s, "ampPower")
+    s.amp.input = 1
+    let _ = run(mut s, mut st, 6.0)
+    assert uri(s) == "spotify:track:2"
+    let .Some(w) = s.wish(0.5) else { assert false; return }
+    assert w.name == "Song 2" && w.secs == 5.0 && w.ms > 0.0 && w.ms < 5000.0
+    assert std.f32.abs(w.volume - std.f32.pow(amp.vol_gain(s.amp.vol) * 0.5, 0.3333)) < 0.0001
+    s.amp.input = 2
+    assert uri(s) == ""
+    s.amp.input = 1
+    press(mut s, "cdPause")
+    assert uri(s) == ""
+}
+
+test "an album as a record: two sides, and the needle decides the song" {
+    let (s, st) = new_stack()
+    s.receive(.Tt, album(4, 20.0))
+    let _ = run(mut s, mut st, 4.0)
+    assert s.tt.m.record == 30 && s.tt.can_flip()
+    press(mut s, "ampPower")
+    press(mut s, "ttStart")
+    let _ = run(mut s, mut st, 12.0)
+    let .Some(w) = s.wish(1.0) else { assert false; return }
+    assert w.uri == "spotify:track:1" && !w.bent
+    // the needle is about where the song is
+    assert std.f64.abs(w.ms / 1000.0 - (s.tt.m.at.to_f64() - 2.0)) < 0.1
+    let _ = run(mut s, mut st, 22.0)
+    assert uri(s) == "spotify:track:2"
+    press(mut s, "ttSpeed")
+    let _ = run(mut s, mut st, 3.0)
+    let .Some(f) = s.wish(1.0) else { assert false; return }
+    assert f.bent
+    press(mut s, "ttStart")
+    let _ = run(mut s, mut st, 12.0)
+    assert uri(s) == ""
+    s.tt.flip()
+    let _ = run(mut s, mut st, 2.0)
+    press(mut s, "ttSpeed"); press(mut s, "ttStart")
+    let _ = run(mut s, mut st, 12.0)
+    assert uri(s) == "spotify:track:3"
+}
+
+test "two songs make a single" {
+    let (s, st) = new_stack()
+    s.receive(.Tt, album(2, 200.0))
+    let _ = run(mut s, mut st, 4.0)
+    assert s.tt.m.record == 17 && s.tt.m.fast && !s.tt.m.big && s.tt.can_flip()
+}
+
+test "a playlist as a cassette, with music search" {
+    let (s, st) = new_stack()
+    press(mut s, "ampPower"); press(mut s, "dkPower"); press(mut s, "dkDoor")
+    s.receive(.Deck, album(3, 30.0))
+    s.amp.input = 0
+    s.deck.play()
+    let _ = run(mut s, mut st, 3.0)
+    assert uri(s) == "" // the leader before the first song
+    let _ = run(mut s, mut st, 6.0)
+    assert uri(s) == "spotify:track:1"
+    assert s.deck.starts().len() == 3
+    s.deck.wind_to(75.0)
+    let _ = run(mut s, mut st, 8.0)
+    assert uri(s) == "spotify:track:3"
+    s.deck.stop()
+    assert uri(s) == ""
+}
+
+test "a click in the list fetches the album, and a click beside the panel shuts it" {
+    let s = Rack.new()
+    s.music.signed_in = true
+    let high = BAR + 8.0 + s.units_high(s.tt.m.frame().h)
+    let w = ui.Scene.open<Msg>(4096, 1300.0, high)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    s.listen(.Open { unit: .Cd })
+    s.music.asks = []
+    for i in 0..3 { s.music.entries.push(spotify.Entry { kind: .Album, id: "A${i}", name: "Album ${i}" }) }
+    for _ in 0..3 { let _ = w.step_with(s, mut sh, ui.OutlineText {}, show) }
+    let y = high / 2.0 - 150.0 // below the tabs and the search field
+    while y < high / 2.0 + 250.0 && s.music.asks.is_empty() {
+        w.input_with(mut s, .Move { x: 650.0, y }, show, react)
+        w.input_with(mut s, .Down { x: 650.0, y }, show, react)
+        w.input_with(mut s, .Up { x: 650.0, y }, show, react)
+        y += 20.0
+    }
+    assert s.music.asks.len() == 1 && s.music.coming
+    if s.music.asks[0] is .Fetch { entry, unit } { assert entry.id == "A0" && unit == .Cd } else { assert false }
+    w.input_with(mut s, .Down { x: 60.0, y: high / 2.0 }, show, react)
+    w.input_with(mut s, .Up { x: 60.0, y: high / 2.0 }, show, react)
+    assert s.menu == .None
+}
+
+test "the settings hold Spotify's account" {
+    let s = Rack.new()
+    s.music.signed_in = true
+    s.option(.Open)
+    assert s.menu == .Settings && s.music.asks.len() == 1
+    s.music.speakers = [spotify.Speaker { id: "1", name: "Mac", kind: "Computer", active: false }]
+    s.listen(.Speaker { i: 0 })
+    // choosing a speaker leaves the settings open
+    assert s.menu == .Settings && s.music.asks.len() == 2
+}
+
+test "the record noise goes from nothing to plain to hear" {
+    let (s, st) = new_stack()
+    s.receive(.Tt, album(4, 60.0))
+    let _ = run(mut s, mut st, 4.0)
+    press(mut s, "ampPower"); press(mut s, "ttStart")
+    s.amp.vol = 1.0
+    let _ = run(mut s, mut st, 12.0)
+    assert uri(s) == "spotify:track:1"
+    // Spotify sounds outside the engine: what comes out here is the noise alone, as rms
+    let level: [f32; 3] = [0.0; 3]
+    for (i, n) in [(0u64, 0.0f32), (1u64, 0.5f32), (2u64, 1.0f32)] {
+        s.tt.m.noise = n
+        let _ = run(mut s, mut st, 0.5)
+        level[i] = 20.0 * std.f32.log10(run(mut s, mut st, 4.0) + 0.0000001) - 2.3
+    }
+    assert level[0] < -100.0 && level[1] > -50.0 && level[1] < -40.0 && level[2] > -34.0 && level[2] < -22.0
+    // and the matching has learned nothing from it
+    assert s.amp.learned()[2] == -18.0
+}
+
+/// Two seconds of music-like sound that is `level` loud, for the engine.
+priv fn feed(mut to: Vec<f32>, mut t: f32, level: f32, frames: u64) {
+    for _ in 0..frames {
+        t = std.f32.fract(t + 1.0 / 480.0)
+        let x = (std.f32.sin(t * 6.2831853 * 5.0) + std.f32.sin(t * 6.2831853 * 2.0)) * level
+        to.push(x); to.push(x)
+    }
+}
+test "every unit comes out of the amplifier equally loud" {
+    let heard: Vec<f32> = []
+    // input, and how loud the source is: from a quiet old recording to a loud new one
+    for (input, level) in [(0u64, 0.10f32), (1u64, 0.35f32), (2u64, 0.12f32), (3u64, 0.30f32), (4u64, 0.08f32), (5u64, 0.25f32), (6u64, 0.15f32)] {
+        let (s, st) = new_stack()
+        press(mut s, "ampPower")
+        s.amp.input = input; s.amp.vol = 1.0; s.amp.relay = true
+        let e = st.engine
+        e.cd.out.set(1.0); e.lt.guest.set(1.0); e.deck.playback.set(1.0); e.deck.out.set(1.0); e.tuner.mute.set(1.0); e.tuner.signal.set(1.0); e.tuner.clean.set(1.0); e.tuner.stereo.set(1.0)
+        e.into = match input { 0 => .Deck, 1 => .Cd, 2 => .Phono, 3 => .Network, 4 => .Practice, _ => .Line }
+        let (t, sum, n): (f32, f32, f32) = (0.0, 0.0, 0.0)
+        let out = engine.zeros(engine.BLOCK * 2)
+        for b in 0..2400u64 {
+            let part: Vec<f32> = []
+            feed(mut part, mut t, level, engine.BLOCK)
+            if input == 5 { for x in part { e.tuner.queue.push_back(x) } } else if input == 6 { e.aux.add(part) } else { e.mac.add(part) }
+            engine.clear(mut out)
+            e.render(mut out)
+            if b % 6 == 0 { s.amp.step(0.032); s.amp.apply(mut e) }
+            if b > 2200 { for x in out { sum += x * x; n += 1.0 } }
+        }
+        heard.push(10.0 * std.f32.log10(sum / n + 0.0000001) - 2.3)
+    }
+    for x in heard { assert std.f32.abs(x + 18.0) < 1.5 }
+}
+
+test "a needle that is lifted is silent at once: song, noise and what Spotify still sends" {
+    for way in 0..3u64 {
+        let (s, st) = new_stack()
+        press(mut s, "ampPower")
+        s.amp.input = 2; s.amp.vol = 1.0; s.amp.relay = true
+        st.carries = true; st.lines.mac = true
+        s.tt.set(tt.Record.press("LP", [sound.Track { title: "One", secs: 300.0, uri: if way < 2 { "spotify:track:1" } else { "" } }]))
+        s.tt.m.noise = 1.0
+        s.tt.start()
+        for _ in 0..400u64 { s.tt.step(0.03) }
+        assert s.tt.m.down
+        let d = spotify.Desk.new("")
+        st.mac = 0
+        for _ in 0..40u64 { s.amp.step(0.033); s.sync(mut st); s.talk(mut d, 1.0) }
+        d.resting = false
+        assert st.engine.tt.crackle.to > 1.0 && (way == 2 || st.engine.into == .Phono)
+        // by hand, with ARM-ELEVATION, with STOP
+        if way == 0 { s.tt.m.take() } else if way == 1 { s.tt.cue() } else { s.tt.start() }
+        s.sync(mut st)
+        assert !s.tt.m.down && st.engine.tt.crackle.to == 0.0 && !st.engine.tt.play.playing
+        if way < 2 { assert st.engine.into == .Nowhere }
+        let out = engine.zeros(engine.BLOCK * 2)
+        let loud: f32 = 0.0
+        for b in 0..400u64 {
+            let part: Vec<f32> = []
+            let t: f32 = 0.0
+            feed(mut part, mut t, 0.3, engine.BLOCK)
+            if way < 2 { st.engine.mac.add(part) }
+            engine.clear(mut out)
+            st.engine.render(mut out)
+            if b > 200 { for x in out { loud = std.num.max(loud, std.f32.abs(x)) } }
+        }
+        assert loud < 0.0001
+        // Spotify has stopped: soon the Mac's other apps are heard again
+        if way < 2 { d.resting = true; for _ in 0..30u64 { s.talk(mut d, 1.0) }; s.sync(mut st); assert st.engine.into == .Line }
+    }
+}

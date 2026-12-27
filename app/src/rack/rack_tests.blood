@@ -1,0 +1,302 @@
+/// The whole stack without a window: keys are pressed, time runs, and the sound is measured.
+namespace rack
+
+priv fn tone(hz: f32, secs: f32) -> Vec<i16> {
+    let v: Vec<i16> = []
+    for i in 0..(secs * 48000.0).to_u64() {
+        let x = (std.f32.sin(i.to_f32() * hz * 6.2831853 / 48000.0) * 9000.0).to_i16()
+        v.push(x); v.push(x)
+    }
+    v
+}
+/// Lets the stack run: 30 ticks a second and as much sound. Returns the RMS of the last quarter second.
+priv fn run(mut s: Rack, mut st: sound.Studio, secs: f32) -> f32 {
+    let out: [f32; 512] = [0.0; 512]
+    let (sum, n): (f32, f32) = (0.0, 0.0)
+    let ticks = (secs * 30.0).to_u64()
+    for t in 0..ticks {
+        update(mut s, .Tick)
+        s.sync(mut st)
+        s.show()
+        for _ in 0..6u64 {
+            for i in 0..512u64 { out[i] = 0.0 }
+            st.engine.render(mut out)
+            if t + 8 > ticks { for i in 0..512u64 { sum += out[i] * out[i]; n += 1.0 } }
+        }
+    }
+    std.f32.sqrt(sum / std.num.max(n, 1.0))
+}
+priv fn new_stack() -> (Rack, sound.Studio) { let s = Rack.new(); s.dt = 0.032; (move s, sound.Studio.new()) }
+priv fn load(mut st: sound.Studio, unit: front.Unit, secs: [f32]) {
+    let tracks: Vec<sound.Track> = []
+    for i in 0..secs.len { tracks.push(sound.Track { title: "Title ${i + 1}", clip: st.engine.add(tone(440.0, secs[i])), secs: secs[i].to_f64() }) }
+    st.got.push(sound.Got { unit, tracks: move tracks })
+}
+
+test "a record is heard once the amplifier is on" {
+    let (s, st) = new_stack()
+    load(mut st, .Tt, [30.0])
+    let _ = run(mut s, mut st, 6.0) // the cover opens and the record is put on
+    press(mut s, "ttStart")
+    assert run(mut s, mut st, 9.0) < 0.0005
+    press(mut s, "ampPower")
+    assert run(mut s, mut st, 2.0) < 0.0005 // the relay is still open
+    assert run(mut s, mut st, 3.0) > 0.001
+    press(mut s, "ampPower")
+    assert run(mut s, mut st, 1.0) < 0.0005
+}
+
+test "a knob follows the hand, and a selector stops at its positions" {
+    let (s, _) = new_stack()
+    let parts = front.AMP_PART
+    let (vol, input): (u64, u64) = (0, 0)
+    for i in 0..parts.len { if parts[i].id == "ampVol" { vol = i }; if parts[i].id == "ampIn" { input = i } }
+    update(mut s, .Touch { unit: .Amp, part: vol, touch: .Press { x: 0.5, y: 0.5 } })
+    update(mut s, .Touch { unit: .Amp, part: vol, touch: .Drag { x: 0.5, y: 0.0, dx: 0.0, dy: 0.0 - 52.0 } })
+    assert std.f32.abs(s.amp.vol - 0.6) < 0.001
+    update(mut s, .Touch { unit: .Amp, part: vol, touch: .Release })
+    update(mut s, .Touch { unit: .Amp, part: input, touch: .Wheel { dy: 0.0 - 1.0, fine: false } })
+    assert s.amp.input == 3
+}
+
+test "a disc plays track after track and stops at its end" {
+    let (s, st) = new_stack()
+    press(mut s, "ampPower")
+    s.amp.input = 1
+    press(mut s, "cdPower")
+    press(mut s, "cdOpen")
+    load(mut st, .Cd, [4.0, 3.0])
+    let _ = run(mut s, mut st, 1.0)
+    press(mut s, "cdOpen")
+    let _ = run(mut s, mut st, 3.0)
+    assert s.cd.toc && s.cd.mode == .Stop
+    assert (s.panel.read("cdTime") ?? "") == " 0:07"
+    press(mut s, "cdPlay")
+    assert run(mut s, mut st, 1.5) > 0.001
+    assert s.cd.track == 1 && s.cd.mode == .Play
+    let _ = run(mut s, mut st, 3.5)
+    assert s.cd.mode == .Gap
+    let _ = run(mut s, mut st, 2.0)
+    assert s.cd.track == 2 && s.cd.mode == .Play
+    let _ = run(mut s, mut st, 4.0)
+    assert s.cd.mode == .Stop
+}
+
+test "programme, repeat and pause of the CD player" {
+    let (s, st) = new_stack()
+    press(mut s, "cdPower")
+    press(mut s, "cdOpen")
+    load(mut st, .Cd, [2.0, 2.0, 2.0])
+    let _ = run(mut s, mut st, 0.5)
+    press(mut s, "cdOpen")
+    let _ = run(mut s, mut st, 2.0)
+    press(mut s, "cdKPROGRAM")
+    press(mut s, "cdK3")
+    press(mut s, "cdK1")
+    press(mut s, "cdPlay")
+    let _ = run(mut s, mut st, 0.5)
+    assert s.cd.track == 3
+    press(mut s, "cdPause")
+    let _ = run(mut s, mut st, 3.0)
+    assert s.cd.track == 3 && s.cd.mode == .Pause
+    press(mut s, "cdNext")
+    assert s.cd.track == 1
+}
+
+test "the rack slows down when nothing plays or moves, and a click wakes it" {
+    let s = Rack.new()
+    for _ in 0..100u64 { update(mut s, .Tick) }
+    s.dt = 0.1
+    for _ in 0..100u64 { update(mut s, .Tick) }
+    assert s.calm()
+    press(mut s, "ttPlate")
+    update(mut s, .Fit)
+    assert !s.calm()
+    for _ in 0..200u64 { update(mut s, .Tick) }
+    assert s.calm()
+    s.tt.start()
+    for _ in 0..200u64 { update(mut s, .Tick) }
+    assert !s.calm()
+}
+
+/// Lets the recorder catch up, as its thread does.
+priv fn settle(mut st: sound.Studio) {
+    while !st.reels_done() { st.finish_reel() }
+}
+
+test "the deck records from the CD, finds the title and plays it" {
+    let (s, st) = new_stack()
+    press(mut s, "ampPower")
+    s.amp.input = 1
+    press(mut s, "cdPower")
+    press(mut s, "cdOpen")
+    load(mut st, .Cd, [6.0])
+    let _ = run(mut s, mut st, 0.5)
+    press(mut s, "cdOpen")
+    let _ = run(mut s, mut st, 3.0)
+    press(mut s, "dkPower")
+    press(mut s, "dkEject")
+    update(mut s, .Pick { act: .BlankMetal })
+    press(mut s, "dkEject")
+    let _ = run(mut s, mut st, 1.0)
+    press(mut s, "dkRec")
+    assert s.deck.mode == .RecPause
+    press(mut s, "cdPlay") // CD-deck synchro
+    let _ = run(mut s, mut st, 3.0)
+    assert s.deck.mode == .Rec && s.sync
+    let _ = run(mut s, mut st, 6.0)
+    assert s.deck.mode == .Stop && !s.sync
+    settle(mut st)
+    let _ = run(mut s, mut st, 0.2)
+    let c = s.deck.cass ?? deck.Cassette.blank(.Normal)
+    assert c.a.len() == 1 && c.a[0].dur > 5.0
+    assert s.deck.title_at(3.0) == "Title 1"
+    press(mut s, "dkRew")
+    let _ = run(mut s, mut st, 2.0)
+    assert s.deck.mode == .Stop && s.deck.pos == 0.0
+    s.amp.input = 0
+    press(mut s, "dkPlay")
+    assert run(mut s, mut st, 3.0) > 0.001
+}
+
+test "the arm follows the hand, catches at the start of a title, and the needle comes down there" {
+    let (s, _) = new_stack()
+    let long: Vec<(f64, sound.Track)> = [(2.0, sound.Track { title: "One", secs: 400.0 }), (405.0, sound.Track { title: "Two", secs: 380.0 })]
+    s.tt.set(tt.Record { name: "R", sides: [tt.Side { secs: 800.0, cuts: move long }] })
+    s.tt.start()
+    for _ in 0..30 { update(mut s, .Tick) }
+    let (e, f) = (s.tt.m.eye(), s.tt.m.frame())
+    let (x, y) = head_at(e, f, s.tt.m.yaw)
+    update(mut s, .Reach { kind: .Start, x, y })
+    assert s.tt.m.hand
+    // a little beside the start of the second title
+    let (x1, y1) = head_at(e, f, scene.yaw_for(s.tt.m.radius_at(405.0) + 1.0))
+    update(mut s, .Reach { kind: .Move, x: x1, y: y1 })
+    for _ in 0..40 { update(mut s, .Tick) }
+    assert s.tt.m.caught == 405.0
+    update(mut s, .Reach { kind: .End, x: x1, y: y1 })
+    for _ in 0..80 { update(mut s, .Tick) }
+    assert s.tt.m.down && s.tt.title_ix() == 1 && s.tt.m.at < 410.0
+    // a click on the record opens the menu
+    let (px, py) = scene.spot(e, f, scene.v3(scene.HUB_X - 70.0, scene.REC_Y, scene.HUB_Z + 40.0))
+    update(mut s, .Reach { kind: .Start, x: px, y: py })
+    update(mut s, .Reach { kind: .End, x: px, y: py })
+    assert s.menu == .Platter
+}
+test "the compact amplifier does what the full one does, and the stack gets lower" {
+    let (s, _) = new_stack()
+    let high = s.units_high(300.0)
+    press(mut s, "ampView")
+    assert s.shown(.Amp) == .Slim && s.units_high(300.0) < high - 280.0
+    press(mut s, "amcIn1"); assert s.amp.input == 1
+    press(mut s, "amcKey3"); press(mut s, "amcKey3"); assert s.amp.spk == 1
+    s.amp.vol = 1.0; assert s.amp.volume_text() == "0 dB"
+    s.amp.vol = 0.0; assert s.amp.volume_text() == "−∞ dB"
+    press(mut s, "ampView")
+    assert s.units_high(300.0) == high
+}
+test "music chosen again from the wall opens its machine" {
+    let (s, _) = new_stack()
+    s.chose(wall.Sleeve { name: "X", kind: "album", id: "abc", ..wall.Sleeve.new(.Disc) })
+    s.choose_again(s.wall[0].key())
+    assert s.cd.power && s.cd.open && s.music.asks.len() == 1
+    s.receive(.Cd, spotify.Media { name: "X", kind: "album", id: "abc", songs: [spotify.Song { title: "T", uri: "spotify:track:1", secs: 100.0 }] })
+    assert !s.cd.open && s.cd.disc.is_some() && s.wall.len() == 1
+}
+priv fn head_at(e: scene.Eye, f: scene.Frame, yaw: f32) -> (f32, f32) { scene.spot(e, f, scene.needle(yaw) + scene.v3(0.0, scene.ARM_Y - scene.REC_Y, 0.0)) }
+
+test "fitting fills the screen's free height with the stack alone" {
+    for high in [700.0f32, 1290.0, 1385.0, 2100.0] {
+        let s = Rack.new()
+        s.room = ui.Size { w: 5120.0, h: high }
+        s.zoom_to(0.5)
+        s.fit()
+        let (_, h) = s.window()
+        assert h <= high && h > high - 8.0 && s.tight() && s.ground() == 0.0 && s.to_floor
+        // smaller again, the bar stands on top
+        s.zoom_to(s.zoom * 0.8)
+        assert !s.tight() && s.window().1 > s.units_high(s.tt.m.frame().h) + 50.0
+    }
+}
+
+test "the keys beside the arm can be reached and do not lie on each other" {
+    let s = Rack.new()
+    let last: f32 = -9999.0
+    for id in ["ttLy", "ttYt", "ttPrint", "ttNoise"] {
+        for q in s.fronts.sheet[front.Unit.Tt.ix()].parts {
+            if q.id != id { continue }
+            assert q.y > last && q.x + q.w < 1140.0 && q.w > 70.0
+            last = q.y + q.h
+        }
+    }
+}
+
+test "a click beside the record shuts the cover, a pull at the strip moves the stack" {
+    let s = Rack.new()
+    let (e, f) = (s.tt.m.eye(), s.tt.m.frame())
+    // shut: a click opens it, a pull moves the stack
+    s.tt.m.open = false
+    update(mut s, .Lift { kind: .Start, x: 500.0, y: 60.0, cover: true }); update(mut s, .Lift { kind: .End, x: 501.0, y: 60.0, cover: true })
+    assert s.tt.m.open
+    for _ in 0..200u64 { update(mut s, .Tick) }
+    e = s.tt.m.eye(); f = s.tt.m.frame()
+    let (x, y) = scene.spot(e, f, scene.v3(20.0, scene.REC_Y, 40.0))
+    update(mut s, .Reach { kind: .Start, x, y }); update(mut s, .Reach { kind: .End, x, y })
+    assert !s.tt.m.open && s.menu == .None
+    s.tt.m.open = true
+    let (cx, cy) = scene.spot(e, f, scene.v3(scene.HUB_X, scene.REC_Y, scene.HUB_Z))
+    update(mut s, .Reach { kind: .Start, x: cx, y: cy }); update(mut s, .Reach { kind: .End, x: cx, y: cy })
+    assert s.tt.m.open && s.menu == .Platter
+    s.carry = .None
+    update(mut s, .Lift { kind: .Start, x: 300.0, y: 500.0, cover: false }); update(mut s, .Lift { kind: .Move, x: 330.0, y: 500.0, cover: false })
+    assert s.carry == .Some(true) // taken and moved in one round: the taking comes first
+    s.carry = .None
+    update(mut s, .Lift { kind: .Move, x: 340.0, y: 500.0, cover: false }); update(mut s, .Lift { kind: .End, x: 340.0, y: 500.0, cover: false })
+    assert s.carry == .Some(false) && s.tt.m.open
+}
+
+test "an open turntable must be on the screen, its cover need not" {
+    let s = Rack.new()
+    s.tt.m.open = false; s.tt.m.lid = 0.0
+    assert s.sinks() == (0.0, 0.0)
+    s.tt.m.open = true; s.tt.m.lid = 0.5
+    let half = s.sinks()
+    s.tt.m.lid = 1.0
+    let full = s.sinks()
+    assert half.0 == full.0 && half.1 == 0.5 && full.1 == 1.0
+    assert full.0 > s.shut_high() && full.0 < s.window().1.to_f64()
+}
+
+test "the bar stays on the screen wherever the stack is" {
+    let s = Rack.new()
+    let (_, high) = s.window()
+    let usual = s.place_bar(high)
+    assert usual >= 0.0
+    s.beyond = [0.0, 300.0, 0.0, 0.0]
+    assert s.place_bar(high) == 300.0
+    s.beyond = [0.0, 0.0, 0.0, high - 90.0]
+    assert s.place_bar(high) <= 90.0 - BAR && s.place_bar(high) >= 0.0
+}
+
+test "the window keeps its size while the turntable opens and shuts" {
+    let s = Rack.new()
+    s.snug = false
+    s.tt.m.open = false; s.tt.m.lid = 0.0
+    let size = s.window()
+    let (_, shut) = s.solid()
+    assert s.hole(size.1) > 100.0 && shut + s.hole(size.1) <= size.1 + 1.0
+    update(mut s, .Lift { kind: .Start, x: 500.0, y: 60.0, cover: true }); update(mut s, .Lift { kind: .End, x: 500.0, y: 60.0, cover: true })
+    for _ in 0..100u64 { update(mut s, .Tick); assert s.window() == size && s.solid().1 <= size.1 + 1.0 }
+    assert s.tt.m.lid == 1.0 && s.solid().1 > shut
+    s.tt.m.open = false
+    for _ in 0..200u64 { update(mut s, .Tick); assert s.window() == size }
+    assert s.solid().1 == shut
+}
+
+test "small print is set in the fine faces, which the ui does not enlarge" {
+    let small = front.font(front.NARROW, 3.2)
+    assert small.face == front.NARROW + front.FONTS.len.to_u8()
+    assert std.f32.abs(small.size_pt - 25.6) < 0.01
+    assert front.font(front.NARROW, 6.0).size_pt == 6.0
+    assert front.font(front.NARROW, 6.0).face == front.NARROW
+}

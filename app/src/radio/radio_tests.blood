@@ -1,0 +1,56 @@
+namespace radio
+
+priv fn some_mp3() -> Vec<u8> {
+    let e = mp3.Encoder.new(44100)
+    let pcm: Vec<f32> = []
+    for i in 0..44100u64 { let x = 0.3 * std.f32.sin(i.to_f32() * 0.06); pcm.push(x); pcm.push(x) }
+    let raw = std.bytes.Bytes.new()
+    e.push(pcm.view_of(), mut raw)
+    e.finish(mut raw)
+    let out: Vec<u8> = []
+    for b in raw.view_of() { out.push(b) }
+    out
+}
+
+test "packets and titles come out of a stream in any pieces" {
+    let sound = some_mp3()
+    // a title is woven in every 1000 bytes, only the third one says something
+    let web: Vec<u8> = []
+    for i in 0..sound.len() {
+        if i > 0 && i % 1000 == 0 {
+            if i == 3000 { web.push(3); let t = "StreamTitle='Band - It's on';"; for k in 0..48u64 { web.push(if k < t.len() { t.byte(k) } else { 0 }) } } else { web.push(0) }
+        }
+        web.push(sound[i])
+    }
+    for piece in [7u64, 1000, 16384] {
+        let f = Framer.new(1000)
+        let (n, bytes, at): (u64, u64, u64) = (0, 0, 0)
+        while at < web.len() {
+            let to = std.num.min(web.len(), at + piece)
+            for (h, d) in f.push(web[at..to]) { assert h.kind == .Mp3 && h.rate == 44100 && h.channels == 2 && d.len() == h.long; n += 1; bytes += d.len() }
+            at = to
+        }
+        assert n >= 38 && bytes <= sound.len() && bytes + 2100 > sound.len()
+        assert f.title == "Band - It's on"
+    }
+}
+
+test "a stream that begins in the middle of a packet is caught" {
+    let sound = some_mp3()
+    let f = Framer.new(0)
+    let n: u64 = 0
+    for (h, _) in f.push(sound[500..sound.len()]) { assert h.kind == .Mp3; n += 1 }
+    assert n >= 36
+}
+
+test "a page of the directory is read with its sections" {
+    let l = read_page("{\"head\":{\"status\":\"200\"},\"body\":[{\"text\":\"Stations\",\"children\":[{\"item\":\"station\",\"text\":\"SWR3\",\"guide_id\":\"s24896\",\"genre_id\":\"g61\"}]},{\"text\":\"More\",\"URL\":\"http://x\",\"key\":\"nextStations\"}]}")
+    assert l.len() == 2 && l[0].text == "SWR3" && l[0].guide_id == "s24896" && l[1].key == "nextStations"
+    assert read_page("no json").is_empty()
+}
+
+test "the first address of a list is taken" {
+    assert first_address("[playlist]\nNumberOfEntries=1\nFile1=http://a.b/c\n") == .Some("http://a.b/c")
+    assert first_address("#EXTM3U\r\nhttps://d.e/f\r\n") == .Some("https://d.e/f")
+    assert first_address("nothing") == .None
+}

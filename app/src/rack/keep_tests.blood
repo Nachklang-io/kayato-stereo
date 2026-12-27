@@ -1,0 +1,87 @@
+namespace rack
+
+test "a profile brings the whole arrangement back" {
+    let s = Rack.new()
+    s.shift(.Cd, true)
+    s.show_unit(.Tuner)
+    s.amp.input = 1; s.amp.compact = true
+    s.set.finish = "gold"
+    s.profile(.Ask)
+    s.name.set("  Evening with a name that is far too long ")
+    s.profile(.Store)
+    assert s.set.profiles.len() == 1 && s.set.profiles[0].name == "Evening with a name "
+    let was = s.order.clone()
+    s.shift(.Cd, false); s.show_unit(.Tuner); s.amp.input = 2; s.set.finish = "black"
+    assert !s.is_like(s.set.profiles[0])
+    s.profile(.Recall { i: 0 })
+    assert s.is_like(s.set.profiles[0]) && s.order == was && s.hidden[front.Unit.Tuner.ix()] && s.amp.compact && s.set.finish == "gold"
+}
+
+test "what is kept survives the way through the file" {
+    let s = Rack.new()
+    s.eq.bend([3.0; 20]); s.amp.vol = 0.25; s.set.home.remote = "remote.den"
+    let k = s.keep()
+    let back = std.json.decode<setup.Settings>(std.json.encode(k)) catch { _ => setup.Settings {} }
+    assert back == k
+    let t = Rack.new()
+    t.take_over(back)
+    assert t.eq.curve()[4] == 3.0 && t.amp.vol == 0.25 && t.keep() == k
+}
+
+test "the last unit stays, and an unknown order is put right" {
+    let s = Rack.new()
+    for u in front.UNITS { if !s.hidden[u.ix()] { s.show_unit(u) } }
+    let left: u64 = 0
+    for h in s.hidden { if !h { left += 1 } }
+    assert left == 1
+    let o = tidy([3, 3, 77, 0])
+    assert o.len() == 9 && o.contains(.Amp)
+}
+
+test "Spotify is moved by the ear's scale until its sound comes through the stack" {
+    assert cut("Übermut", 1).is_empty() && cut("Übermut", 3) == "Üb"
+    let c = Rack.new()
+    let st = sound.Studio.new()
+    c.set.mac_sound = true; c.amp.power = true
+    c.lines(mut st)
+    assert st.lines.mac && c.set.mac_sound
+    st.mac = 2
+    c.lines(mut st)
+    assert !c.set.mac_sound && !c.mac_note.is_empty()
+}
+
+test "a profile keeps the power switches, and one from before leaves them alone" {
+    let s = Rack.new()
+    press(mut s, "ampPower"); press(mut s, "tuPower")
+    s.profile(.Ask); s.name.set("Radio"); s.profile(.Store)
+    press(mut s, "tuPower"); press(mut s, "cdPower")
+    s.profile(.Recall { i: 0 })
+    assert s.amp.power && s.tuner.power && !s.cd.power
+    s.set.profiles[0].power = []
+    press(mut s, "cdPower")
+    s.profile(.Recall { i: 0 })
+    assert s.cd.power
+}
+
+test "record, disc and cassette lie in their units again after a restart" {
+    let s = Rack.new()
+    let tracks: Vec<sound.Track> = []
+    for i in 0..4u64 { tracks.push(sound.Track { title: "T${i}", secs: 200.0, uri: if i > 0 { "spotify:track:${i}" } else { "" }, file: if i == 0 { "/a.mp3" } else { "" }, clip: 9 }) }
+    s.tt.set(tt.Record { artist: "Band", ..tt.Record.press("Album", tracks) })
+    s.tt.m.back = true
+    s.cd.put(tracks.clone(), "Disc")
+    let c = deck.Cassette.mix("Tape", tracks); c.side_b = true; s.deck.restore(move c, 77.0)
+    let k = std.json.decode<setup.Settings>(std.json.encode(s.keep())) catch { _ => setup.Settings {} }
+    let n = Rack.new(); n.take_over(k.clone())
+    assert n.tt.disc.is_some() && n.tt.m.back && !n.tt.m.motor && !n.tt.m.open && n.tt.now() == "T2"
+    assert n.keep().media == k.media
+    assert n.deck.pos == 77.0 && n.deck.mode == .Stop
+    // the only file is read once for all three
+    assert n.wants.len() == 1 && n.wants[0].files.len() == 1 && n.wants[0].back
+    let studio = sound.Studio.new()
+    studio.got.push(sound.Got { unit: .Cd, back: true, files: ["/a.mp3"], tracks: [sound.Track { title: "a", secs: 200.0, clip: 5, file: "/a.mp3" }] })
+    n.sync(mut studio)
+    let used: Set<u64> = Set.new(); n.tt.holds(mut used); n.deck.holds(mut used)
+    assert used.contains(5)
+    if n.cd.disc is .Some(d) { assert d.tracks[0].clip == 5 && d.tracks[1].uri == "spotify:track:1" } else { assert false }
+}

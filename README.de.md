@@ -1,0 +1,225 @@
+# KAYATO Stereo
+
+[English](README.md) · **Deutsch**
+
+Eine Stereoanlage für den Mac: Plattenspieler, Equalizer, Tuner, CD-Player, Kassettendeck, Übungsplayer, Netzwerkplayer
+und Verstärker, gezeichnet wie echte Geräte und verkabelt wie echte Geräte. Eine native macOS-App, geschrieben in
+[Blood](https://github.com/anomalyco/blood). Version 0.9.0.
+
+![Die ganze Anlage](docs/images/stack.webp)
+
+Sie ist eine Neufassung von [KAYATO Stereo System](https://github.com/ringind/kayato-stereo-system), das auf Electron
+läuft. Diese App braucht das Original nicht und verändert es nicht; beide können nebeneinander installiert sein.
+
+[Geräte](#geräte) · [Installieren](#installieren) · [Freigaben](#freigaben) · [Architektur](#architektur) ·
+[Fehlerbehandlung](#fehlerbehandlung) · [FAQ](#faq) · [Entwickeln](#entwickeln)
+
+## Geräte
+
+| Gerät | Was es kann |
+|---|---|
+| **PL-333** Plattenspieler | 3D-Modell auf der Grafikkarte. Platten aus Spotify oder aus eigenen Dateien; der Arm lässt sich von Hand führen und rastet am Anfang eines Titels ein |
+| **GR-777** Equalizer | Zehn Bänder je Kanal, fünf Speicher, doppelte Spektrumanzeige; steuert auf Wunsch ein echtes Gerät per Infrarot |
+| **F-550RDS** Tuner | Internetradio aus dem TuneIn-Verzeichnis, 36 Stationsplätze |
+| **PD-7700** CD-Player | CDs aus Spotify oder eigenen Dateien, Programm, EDIT für Kassetten, RESERVE; steuert auf Wunsch ein echtes Gerät per Infrarot |
+| **CT-737 Mark II** Kassettendeck | Nimmt als MP3 mit 320 kbit/s auf, was der Wahlschalter schickt; Dolby B und C, Musiksuche, drei Bandsorten |
+| **PDL-50** Übungsplayer | A-B-Schleife, Tonhöhe, Tempo, vier Speicher je Song; Spotify, eigene Dateien, YouTube im offiziellen Player |
+| **N-737** Netzwerkplayer | Spotify mit Zufall, Wiederholung, Warteschlange, Herz und sechs Favoritenlisten; das Cover in groß |
+| **Z-5500** Lautsprecher | Die Tasten der Lautsprecher-Fernbedienung per Infrarot |
+| **A-676** Verstärker | Eingänge, Klangregler, Lautsprecher A und B, Aufnahmewähler, COMPACT-Ansicht |
+
+![Der offene Plattenspieler](docs/images/pl-333.webp)
+
+![Equalizer und Tuner](docs/images/gr-777-and-f-550rds.webp)
+
+![CD-Player und Kassettendeck](docs/images/cd-and-cassette.webp)
+
+![Übungsplayer und Netzwerkplayer](docs/images/pdl-50-and-n-737.webp)
+
+![Der Verstärker in der COMPACT-Ansicht](docs/images/a-676-compact.webp)
+
+Geräte lassen sich ausblenden und verschieben. Ein **Profil** merkt sich die ganze Ansicht: die Geräte und ihre
+Reihenfolge, welche davon an sind, die Größe und den Platz auf dem Bildschirm (Tasten `1` bis `9`; `0` passt die Anlage
+in den Bildschirm ein). Die letzten zehn Platten, CDs und Listen lehnen neben der Anlage an der Wand und lassen sich
+wieder auflegen. Platte, CD und Kassette liegen nach einem Neustart wieder in ihren Geräten; von selbst startet nichts.
+
+## Installieren
+
+Nötig ist ein Mac mit Apple-Chip und macOS 14.4 oder neuer.
+
+1. `KAYATO-Blood-0.9.0.dmg` unter [Releases](../../releases) laden, öffnen und **KAYATO Blood** auf **Applications** ziehen.
+2. Die App ist ad hoc signiert und **nicht von Apple beglaubigt**. Beim ersten Start meldet macOS, dass es die App nicht
+   prüfen kann. **Fertig** wählen, **Systemeinstellungen → Datenschutz & Sicherheit** öffnen, neben dem Hinweis zu
+   KAYATO Blood auf **Dennoch öffnen** klicken und bestätigen. Das ist einmal je Version nötig.
+
+Wer einer Datei aus dem Netz nicht trauen möchte, [baut die App selbst](#entwickeln).
+
+**Spotify (optional):** Nötig sind Spotify Premium und eine eigene Client-ID. Unter
+[developer.spotify.com](https://developer.spotify.com/dashboard) eine App anlegen, `http://127.0.0.1:8765/` als Redirect
+URI eintragen und „Web API“ einschalten. Dann ⚙ → **Spotify** → Client-ID eintragen → **Im Browser anmelden**.
+
+**YouTube-Suche in der App (optional):** ein eigener Schlüssel für die YouTube Data API v3 (⚙ → **YouTube**). Ohne ihn
+öffnet sich die Suche im Browser; ein eingefügter Link geht immer.
+
+## Freigaben
+
+macOS fragt, sobald eine Funktion zum ersten Mal eine Freigabe braucht. Alles andere läuft ohne.
+
+| Funktion | Freigabe |
+|---|---|
+| Mac-Ton über den Verstärker (Spotify mit Equalizer, Effekten und Aufnahme) | Bildschirm- & Systemaudioaufnahme → „Nur Systemaudioaufnahme“ |
+| AUX am A-676 (Eingang der Soundkarte) | Mikrofon |
+| Infrarot und geschaltete Steckdosen über Home Assistant | Lokales Netzwerk |
+
+Was die App sich merkt, bleibt auf dem Mac:
+
+| Was | Wo |
+|---|---|
+| Einstellungen, Profile, Listen | `~/Library/Application Support/KAYATO Blood/settings.json` |
+| Spotify-Client-ID und Anmeldung | `spotify.json` im selben Ordner, nur für dich lesbar |
+| Zugriffstoken für Home Assistant, YouTube-Schlüssel | im Schlüsselbund von macOS, sonst nirgends |
+| Aufnahmen | `~/Music/KAYATO Aufnahmen` |
+
+Die App hat keinen eigenen Server und sammelt nichts. Sie spricht mit Spotify, TuneIn und den Sendern, YouTube und deinem
+Home Assistant, und zwar jeweils nur, wenn du sie benutzt.
+
+## Architektur
+
+Die App ist ein einziger Prozess. Der Zustand der ganzen Anlage ist ein Wert, `rack.Rack`. Jede Taste, jeder Klick und
+jeder Takt der Uhr ist eine Nachricht; `rack.update` ändert den Zustand, `rack.draw` macht daraus das Bild. Was Zeit
+braucht, läuft in einem eigenen Thread. Jeder davon hat einen Schreibtisch, einen Wert hinter einem Schloss, auf dem
+Aufträge abgelegt und Ergebnisse abgeholt werden. So hält ein langsames Netz weder das Bild noch den Ton auf.
+
+```mermaid
+flowchart LR
+    user([Klicks, Tasten, Uhr]) --> update[rack.update]
+    update --> state[(rack.Rack:<br/>Zustand aller Geräte)]
+    state --> draw[rack.draw:<br/>Fronten, Anzeigen, Fenster]
+    state <--> studio{{Studio}}
+    state <--> desks{{Schreibtische}}
+    state --> stage{{Bühne}}
+    studio <--> engine[Ton: Engine, EQ, Verstärker]
+    studio <--> files[Lader · Radio · Aufnahme]
+    desks <--> net[Spotify · Home Assistant · YouTube]
+    desks <--> painter[Maler: Fronten, Etiketten, Hüllen]
+    stage --> metal[Plattenspieler: Metal, bei jedem Bildwechsel]
+```
+
+**Der Ton** läuft wie durch Kabel. In Blöcken von wenigen Millisekunden erzeugt `engine.Engine` den Ton jedes Geräts,
+schickt ihn über den Aufnahmewähler zum Deck und über den Eingangswähler, die Equalizer-Schleife und die Klangregler zu
+den Lautsprechern. Die Mechanik eines Geräts (Nadel, Laser, Band) bestimmt, was sein Player spielt. Mit *Mac-Ton über den
+Verstärker* holt ein Process Tap von Core Audio den Ton der anderen Apps an die Stelle des Geräts, das Spotify spielt.
+
+**Spotify** wird über seine Web API gesteuert: Ein Gerät sagt, welchen Song es ab welcher Sekunde hören möchte, und ein
+Lotse (`spotify/steer.blood`) leitet daraus den nächsten Befehl ab. Den Ton macht die App von Spotify.
+
+**Der Plattenspieler** ist ein Gittermodell, das ein Metal-Shader beleuchtet. Der Zeichen-Thread rechnet eine Kopie der
+Mechanik auf den Zeitpunkt jedes Bildwechsels voraus. Deshalb laufen Arm, Teller und Haube auch dann gleichmäßig, wenn
+das Fenster gerade beschäftigt ist.
+
+| Ordner | Inhalt |
+|---|---|
+| `app/src/rack` | die Anlage: Nachrichten, Anordnung, Fenster, Profile, was gemerkt wird |
+| `app/src/tt`, `eq`, `tuner`, `cd`, `deck`, `loops`, `netplay`, `pod`, `amp` | je Gerät ein Ordner: Zustand, Tasten, Anzeigen |
+| `app/src/engine`, `sound`, `mp3` | Ton-Engine; die Threads darum herum; MP3-Encoder in Blood |
+| `app/src/front`, `scene`, `wall` | gezeichnete Fronten; 3D-Modell; Hüllen an der Wand |
+| `app/src/spotify`, `radio`, `tube`, `home` | Spotify, TuneIn, YouTube-Suche, Home Assistant |
+| `app/src/setup`, `words` | die Einstellungsdatei; Englisch und Deutsch |
+| `app/host/mac` | die dünne Schicht in Objective-C für alles, was Blood nicht erreicht: Tonausgabe und -eingang, Dekodieren, HTTPS, Schlüsselbund, Fenster, Metal |
+| `app/host/linux` | Platzhalter, damit Tests und Bilder unter Linux laufen |
+| `tools` | App-Paket und Disk-Image, Schriften-Generator, Shader-Prüfung |
+
+## Fehlerbehandlung
+
+Die Regel: Die Anlage spielt weiter, die Meldung sagt, was zu tun ist, und nichts wird endlos wiederholt.
+
+- **Im Code.** Eine Blood-Funktion, die fehlschlagen kann, sagt das in ihrer Signatur (`fails`), und der Aufrufer muss
+  damit umgehen. Hilfs-Threads machen aus Fehlern einen kurzen Text auf ihrem Schreibtisch; er erscheint in der Zeile
+  über der Anlage oder in dem Fenster, zu dem er gehört.
+- **Netz.** Anfragen haben Zeitgrenzen. Nach einem fehlgeschlagenen Befehl an Spotify wartet der nächste zwei Sekunden.
+  Nur eine Pause wird sofort noch einmal geschickt, denn ein Song mit abgehobener Nadel darf nicht weiterlaufen.
+- **Fehlende Freigabe.** Die Funktion schaltet sich ab und bietet an, die richtige Seite der Systemeinstellungen zu öffnen.
+- **Einstellungen.** Eine unlesbare Einstellungsdatei hält die App nicht auf: Sie startet mit Standardwerten. Zahlen
+  außerhalb ihres Bereichs werden zurückgeholt.
+- **Fehlende Dateien.** Wurde eine eigene Datei verschoben, bleibt ihr Titel auf Platte, CD oder Kassette stehen, ist aber stumm.
+
+| Meldung | Grund und Abhilfe |
+|---|---|
+| Nicht bei Spotify angemeldet | ⚙ → Spotify → Im Browser anmelden |
+| Bitte die Spotify-App auf diesem Mac öffnen und kurz etwas abspielen | Spotify Connect kennt das Gerät noch nicht. Der Meldung folgen, dann noch einmal versuchen |
+| Spotify: bitte ab- und wieder anmelden, dafür ist eine weitere Berechtigung nötig | Die Anmeldung ist älter als die Funktion. Unter ⚙ einmal ab- und wieder anmelden |
+| Port 8765 ist belegt … | Ein anderes Programm benutzt den Port der Anmeldung, oft die ursprüngliche KAYATO-App. Während der Anmeldung beenden |
+| Die Spotify-Anmeldung wurde abgelehnt / hat zu lange gedauert | Client-ID und Redirect URI prüfen, dann neu anmelden |
+| TuneIn antwortet nicht / Kein Stream gefunden | Das Verzeichnis oder der Sender ist nicht erreichbar. Einen anderen Sender versuchen |
+| Home Assistant nicht erreichbar | Adresse und Netz prüfen, dazu die Freigabe „Lokales Netzwerk“ |
+| Zugangsschlüssel abgelehnt (401) | In Home Assistant ein neues langlebiges Zugriffstoken anlegen und unter ⚙ → IR-Steuerung eintragen |
+| macOS-Erlaubnis fehlt … | In den Systemeinstellungen erlauben, dann die Funktion wieder einschalten |
+| Sound output error … | Das Ausgabegerät hat abgelehnt. In den Systemeinstellungen oder unter ⚙ → A-676 SPEAKERS ein anderes wählen |
+| Recording not saved … | Freien Platz und den Zugriff auf `~/Music/KAYATO Aufnahmen` prüfen |
+
+## FAQ
+
+**macOS sagt, die App lasse sich nicht öffnen.** Siehe [Installieren](#installieren), Schritt 2.
+
+**Spotify spielt, aber der Equalizer tut nichts.** Der Ton von Spotify läuft nicht von selbst durch die Anlage. ⚙ →
+**Ton** → *Mac-Ton über den Verstärker* einschalten. Dann läuft jede App des Macs hindurch.
+
+**Nach dem Abheben der Nadel spielt Spotify noch einen Moment.** Ohne *Mac-Ton über den Verstärker* muss die Pause erst zu Spotify
+unterwegs sein. Mit dieser Funktion ist die Anlage sofort still.
+
+**Spotify spielt, aber ich höre nichts.** Ein Blick auf den A-676: Ist er an, ist der richtige Eingang gewählt, sind die
+Lautsprecher A oder B an? Danach prüfen, ob die Spotify-App selbst stumm ist.
+
+**LIKE und RECENT am N-737 tun nichts.** Sie brauchen Rechte, die eine ältere Anmeldung nicht hat. Unter ⚙ → **Spotify**
+einmal ab- und wieder anmelden.
+
+**Wo trage ich den YouTube-Schlüssel ein?** ⚙ → **YouTube** oder die Taste YOUTUBE am PDL-50.
+
+**Home Assistant antwortet nicht.** Unter Systemeinstellungen → Datenschutz & Sicherheit → Lokales Netzwerk **KAYATO
+Blood** einschalten. Ist es schon an, einmal aus- und wieder einschalten: Nach einem Update hält macOS die App oft für
+eine neue.
+
+**Welche Befehle muss Home Assistant kennen?** Die App schickt gelernte Befehle über `remote.send_command` mit den Geräten
+`pd7700`, `gr777` und `z5500`. Die Namen und eine Datei mit den Codes stehen im
+[Originalprojekt](https://github.com/ringind/kayato-stereo-system/blob/main/docs/ir-control.md).
+
+**Ein altes Profil schaltet die Geräte nicht ein und aus.** Profile aus der Zeit vor 0.9.0 enthalten das noch nicht.
+Einmal neu speichern.
+
+**Darf ich Spotify aufnehmen?** Die Bedingungen von Spotify verbieten es. Das Deck ist für eigene Dateien und andere
+Quellen gedacht, die du aufnehmen darfst.
+
+**Gibt es eine Version für Windows, Linux oder Intel-Macs?** Nein. Unter Linux laufen nur Tests und Bilder.
+
+**Aktualisiert sich die App selbst?** Nein. Neue Versionen stehen unter [Releases](../../releases).
+
+![Die Einstellungen](docs/images/settings.webp)
+
+## Entwickeln
+
+Nötig sind Blood 0.0.25 und auf dem Mac die Xcode Command Line Tools.
+
+```
+blood pkg fetch
+blood test app
+blood build kayato.main -o build/kayato --release
+tools/bundle.sh
+open "build/KAYATO Blood.app"
+```
+
+`tools/bundle.sh` macht die App mit der Kennung `local.kayato.stereo.blood`, an die macOS die Freigaben knüpft; deshalb
+die App starten, nicht das nackte Programm. `tools/bundle.sh release` signiert sie ad hoc und macht das Disk-Image.
+
+Bilder ohne Bildschirm: `KAYATO_TALL=1 KAYATO_ASSETS=$PWD/app/assets build/kayato --headless-render out.png --frames 30`.
+`KAYATO_TALL=1` lässt die gemerkten Einstellungen weg; `KAYATO_ZOOM`, `KAYATO_LANG`, `KAYATO_MENU` und `KAYATO_SHOW`
+bestimmen, was zu sehen ist. Die Bilder in dieser Datei sind so entstanden; die Songs darin sind erfunden.
+
+## Unterschiede zum Original
+
+- Die bekanntesten Titel eines Künstlers kommen aus der Suche von Spotify, weil Spotify die Liste dafür 2026 entfernt hat.
+- Die Tastenreihen HEAVY bis FLAT am GR-777 sitzen etwas tiefer, weiter weg vom Display.
+
+## Lizenz
+
+[MIT](LICENSE). Schriften und andere Teile: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Dies ist ein privates
+Projekt ohne Verbindung zu den Herstellern der hier genannten Geräte, Dienste und Marken.

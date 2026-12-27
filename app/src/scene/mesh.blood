@@ -1,0 +1,173 @@
+/// A small 3D picture maker: solid shapes out of triangles, drawn by the processor.
+/// Lengths are millimetres; x runs right, y up, z towards the listener.
+namespace scene
+
+// Points, directions and colours are `simd<f32, 4>` with the first three lanes in use.
+
+@inline(always)
+pub fn v3(x: f32, y: f32, z: f32) -> simd<f32, 4> { std.simd.f32x4.from_array([x, y, z, 0.0]) }
+@inline(always)
+pub fn all(s: f32) -> simd<f32, 4> { std.simd.f32x4.splat(s) }
+@inline(always)
+pub fn dot(a: simd<f32, 4>, b: simd<f32, 4>) -> f32 { std.simd.f32x4.reduce_add(a * b) }
+@inline(always)
+pub fn x_of(a: simd<f32, 4>) -> f32 { std.simd.f32x4.lane(a, 0) }
+@inline(always)
+pub fn y_of(a: simd<f32, 4>) -> f32 { std.simd.f32x4.lane(a, 1) }
+@inline(always)
+pub fn z_of(a: simd<f32, 4>) -> f32 { std.simd.f32x4.lane(a, 2) }
+@inline(always)
+pub fn unit(a: simd<f32, 4>) -> simd<f32, 4> {
+    let l = dot(a, a)
+    if l < 0.000000000001 { a } else { a * all(1.0 / std.f32.sqrt(l)) }
+}
+pub fn cross(a: simd<f32, 4>, b: simd<f32, 4>) -> simd<f32, 4> {
+    v3(y_of(a) * z_of(b) - z_of(a) * y_of(b), z_of(a) * x_of(b) - x_of(a) * z_of(b), x_of(a) * y_of(b) - y_of(a) * x_of(b))
+}
+
+/// What a surface is made of. The shading reads extra detail (grooves, ribs, print) from the kind.
+@derive(Copy, Eq)
+pub enum Skin { Plinth, Black, Satin, Gloss, Alu, Brushed, Chrome, Mat, Vinyl, Label, Sticker, Cream, Rubber, Strip, Gun, Gold, Bronze, White, Red, Green, Blue, VinylUnder, LabelUnder, Gap }
+
+@derive(Copy)
+pub struct Tri { a: simd<f32, 4>, b: simd<f32, 4>, c: simd<f32, 4>, na: simd<f32, 4>, nb: simd<f32, 4>, nc: simd<f32, 4>, skin: Skin }
+
+/// Where a shape stands: turned about the upright axis, tipped about its own cross axis, then moved.
+@derive(Copy)
+pub struct Place { at: simd<f32, 4>, ex: simd<f32, 4>, ey: simd<f32, 4>, ez: simd<f32, 4> }
+
+pub fn Place.flat(at: simd<f32, 4>) -> Place { Place { at, ex: v3(1.0, 0.0, 0.0), ey: v3(0.0, 1.0, 0.0), ez: v3(0.0, 0.0, 1.0) } }
+
+/// Own x axis at `yaw` degrees in the ground plane (0 right, 90 towards the listener), raised by `pitch` degrees.
+pub fn Place.turned(at: simd<f32, 4>, yaw: f32, pitch: f32) -> Place {
+    let (s, c) = std.f32.sin_cos(yaw * 0.017453293)
+    let (sp, cp) = std.f32.sin_cos(pitch * 0.017453293)
+    Place { at, ex: v3(c * cp, sp, s * cp), ey: v3(0.0 - c * sp, cp, 0.0 - s * sp), ez: v3(0.0 - s, 0.0, c) }
+}
+@inline(always)
+pub fn Place.spin(p: Place, d: simd<f32, 4>) -> simd<f32, 4> { p.ex * all(x_of(d)) + p.ey * all(y_of(d)) + p.ez * all(z_of(d)) }
+@inline(always)
+pub fn Place.put(p: Place, d: simd<f32, 4>) -> simd<f32, 4> { p.at + p.spin(d) }
+/// A place inside this one.
+pub fn Place.inner(p: Place, at: simd<f32, 4>, yaw: f32) -> Place {
+    let q = Place.turned(at, yaw, 0.0)
+    Place { at: p.put(at), ex: p.spin(q.ex), ey: p.spin(q.ey), ez: p.spin(q.ez) }
+}
+
+pub struct Mesh { tris: Vec<Tri> }
+pub fn Mesh.new() -> Mesh { Mesh { tris: [] } }
+
+/// A flat four-cornered face; corners in order round it, `n` pointing outwards.
+pub fn Mesh.quad(mut m: Mesh, p: Place, a: simd<f32, 4>, b: simd<f32, 4>, c: simd<f32, 4>, d: simd<f32, 4>, n: simd<f32, 4>, skin: Skin) {
+    let w = p.spin(n)
+    let (pa, pb, pc, pd) = (p.put(a), p.put(b), p.put(c), p.put(d))
+    m.tris.push(Tri { a: pa, b: pb, c: pc, na: w, nb: w, nc: w, skin })
+    m.tris.push(Tri { a: pa, b: pc, c: pd, na: w, nb: w, nc: w, skin })
+}
+
+/// Turns an outline round an axis. The outline is a row of (distance along the axis, radius); a point given
+/// twice makes a hard edge. `up` true stands on y, false lies along x.
+pub fn Mesh.lathe(mut m: Mesh, p: Place, line: [[f32; 2]], up: bool, round: u64, skin: Skin) {
+    for i in 1..line.len {
+        let (h0, r0) = (line[i - 1][0], line[i - 1][1])
+        let (h1, r1) = (line[i][0], line[i][1])
+        let (dh, dr) = (h1 - h0, r1 - r0)
+        let len = std.f32.sqrt(dh * dh + dr * dr)
+        if len < 0.0001 { continue }
+        // the outline runs from the bottom outside upwards: outwards is to its right
+        let (nr, nh) = (dh / len, 0.0 - dr / len)
+        for k in 0..round {
+            let (s0, c0) = std.f32.sin_cos(k.to_f32() * 6.2831855 / round.to_f32())
+            let (s1, c1) = std.f32.sin_cos((k + 1).to_f32() * 6.2831855 / round.to_f32())
+            let (a, b, c, d) = (p.put(on_turn(h0, r0, c0, s0, up)), p.put(on_turn(h1, r1, c0, s0, up)), p.put(on_turn(h1, r1, c1, s1, up)), p.put(on_turn(h0, r0, c1, s1, up)))
+            let (n0, n1) = (p.spin(on_turn(nh, nr, c0, s0, up)), p.spin(on_turn(nh, nr, c1, s1, up)))
+            m.tris.push(Tri { a, b, c, na: n0, nb: n0, nc: n1, skin })
+            m.tris.push(Tri { a, b: c, c: d, na: n0, nb: n1, nc: n1, skin })
+        }
+    }
+}
+@inline
+priv fn on_turn(h: f32, r: f32, c: f32, s: f32, up: bool) -> simd<f32, 4> { if up { v3(r * c, h, r * s) } else { v3(h, r * c, r * s) } }
+
+/// A plate: an outline of (x, z) corners between two heights, with a narrow bevel round the top.
+pub fn Mesh.plate(mut m: Mesh, p: Place, line: [[f32; 2]], low: f32, high: f32, bevel: f32, skin: Skin) {
+    let n = line.len
+    let mid = [0.0f32, 0.0f32]
+    let turn = 0.0f32
+    for i in 0..n {
+        mid[0] += line[i][0] / n.to_f32()
+        mid[1] += line[i][1] / n.to_f32()
+        let j = (i + 1) % n
+        turn += line[i][0] * line[j][1] - line[j][0] * line[i][1]
+    }
+    let way: f32 = if turn > 0.0 { 1.0 } else { -1.0 }
+    let top = v3(0.0, 1.0, 0.0)
+    let inner: Vec<[f32; 2]> = []
+    for i in 0..n { // the top outline, drawn in by the bevel
+        let a = line[(i + n - 1) % n]
+        let b = line[i]
+        let c = line[(i + 1) % n]
+        let (ux, uz) = norm2(b[0] - a[0], b[1] - a[1])
+        let (wx, wz) = norm2(c[0] - b[0], c[1] - b[1])
+        let (nx, nz) = norm2(0.0 - (uz + wz) * way, (ux + wx) * way)
+        let k = std.num.max(0.3, 0.0 - (nx * uz - nz * ux) * way)
+        inner.push([b[0] + nx * bevel / k, b[1] + nz * bevel / k])
+    }
+    for i in 0..n {
+        let j = (i + 1) % n
+        let (ux, uz) = norm2(line[j][0] - line[i][0], line[j][1] - line[i][1])
+        let out = v3(uz * way, 0.0, 0.0 - ux * way)
+        let (a, b) = (line[i], line[j])
+        m.quad(p, v3(a[0], low, a[1]), v3(b[0], low, b[1]), v3(b[0], high - bevel, b[1]), v3(a[0], high - bevel, a[1]), out, skin)
+        let (c, d) = (inner[i], inner[j])
+        if bevel > 0.0 {
+            m.quad(p, v3(a[0], high - bevel, a[1]), v3(b[0], high - bevel, b[1]), v3(d[0], high, d[1]), v3(c[0], high, c[1]), unit(out + top), skin)
+        }
+        let (w, h) = (p.spin(top), p.spin(v3(0.0, -1.0, 0.0)))
+        m.tris.push(Tri { a: p.put(v3(mid[0], high, mid[1])), b: p.put(v3(c[0], high, c[1])), c: p.put(v3(d[0], high, d[1])), na: w, nb: w, nc: w, skin })
+        m.tris.push(Tri { a: p.put(v3(mid[0], low, mid[1])), b: p.put(v3(a[0], low, a[1])), c: p.put(v3(b[0], low, b[1])), na: h, nb: h, nc: h, skin })
+    }
+}
+priv fn norm2(x: f32, y: f32) -> (f32, f32) {
+    let l = std.f32.sqrt(x * x + y * y)
+    if l < 0.00001 { (0.0, 0.0) } else { (x / l, y / l) }
+}
+
+/// A box between two corners.
+pub fn Mesh.block(mut m: Mesh, p: Place, x0: f32, y0: f32, z0: f32, x1: f32, y1: f32, z1: f32, bevel: f32, skin: Skin) {
+    m.plate(p, [[x0, z0], [x1, z0], [x1, z1], [x0, z1]], y0, y1, bevel, skin)
+}
+
+/// A round rod through a row of points.
+pub fn Mesh.rod(mut m: Mesh, p: Place, path: [simd<f32, 4>], r: f32, round: u64, skin: Skin) {
+    for i in 1..path.len {
+        let (a, b) = (p.put(path[i - 1]), p.put(path[i]))
+        let along = unit(b - a)
+        let side = unit(cross(along, if std.f32.abs(y_of(along)) > 0.9 { v3(1.0, 0.0, 0.0) } else { v3(0.0, 1.0, 0.0) }))
+        let over = cross(side, along)
+        for k in 0..round {
+            let (s0, c0) = std.f32.sin_cos(k.to_f32() * 6.2831855 / round.to_f32())
+            let (s1, c1) = std.f32.sin_cos((k + 1).to_f32() * 6.2831855 / round.to_f32())
+            let (n0, n1) = (side * all(c0) + over * all(s0), side * all(c1) + over * all(s1))
+            m.tris.push(Tri { a: a + n0 * all(r), b: b + n0 * all(r), c: b + n1 * all(r), na: n0, nb: n0, nc: n1, skin })
+            m.tris.push(Tri { a: a + n0 * all(r), b: b + n1 * all(r), c: a + n1 * all(r), na: n0, nb: n1, nc: n1, skin })
+        }
+    }
+}
+
+/// The number a graphics card's program knows a surface by.
+pub fn Skin.ix(s: Skin) -> f32 {
+    match s {
+        .Plinth => 0.0, .Black => 1.0, .Satin => 2.0, .Gloss => 3.0, .Alu => 4.0, .Brushed => 5.0, .Chrome => 6.0, .Mat => 7.0, .Vinyl => 8.0, .Label => 9.0, .Sticker => 10.0, .Cream => 11.0,
+        .Rubber => 12.0, .Strip => 13.0, .Gun => 14.0, .Gold => 15.0, .Bronze => 16.0, .White => 17.0, .Red => 18.0, .Green => 19.0, .Blue => 20.0, .VinylUnder => 21.0, .LabelUnder => 22.0, .Gap => 23.0,
+    }
+}
+/// The mesh as a graphics card takes it: eight numbers a corner, which are place, surface, direction and a spare one.
+pub fn Mesh.packed(m: Mesh) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for t in m.tris {
+        let k = t.skin.ix()
+        for c in [(t.a, t.na), (t.b, t.nb), (t.c, t.nc)] { for v in [x_of(c.0), y_of(c.0), z_of(c.0), k, x_of(c.1), y_of(c.1), z_of(c.1), 0.0] { out.push(v) } }
+    }
+    out
+}

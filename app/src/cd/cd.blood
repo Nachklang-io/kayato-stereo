@@ -1,0 +1,545 @@
+/// The CD player PD-7700: its tray, the disc in it, the running order, and its display.
+namespace cd
+
+@derive(Copy, Eq, Show)
+pub enum Mode { Stop, Toc, Play, Pause, Gap }
+@derive(Copy, Eq, Show)
+pub enum Repeat { Off, All, One }
+
+const RESERVE: [str; 6] = ["OFF", "OPEN", "ALL", "SINGLE", "RND", "SCAN"]
+/// Seconds of a tape's side that EDIT fills.
+const SIDE: u64 = 1792
+
+pub struct Disc { title: str, tracks: Vec<sound.Track> }
+
+/// What the engine has still to be told.
+@derive(Copy)
+priv enum Order { None, Go { at: f64 }, Halt }
+
+pub struct Cd {
+    power: bool = false,
+    open: bool = false,
+    /// 0 shut to 1 open.
+    out: f32 = 0.0,
+    disc: Option<Disc> = .None,
+    /// The table of contents has been read.
+    toc: bool = false,
+    mode: Mode = .Stop,
+    /// Track under the laser, counted from 1, and its place in the running order.
+    track: u64 = 1,
+    priv qi: u64 = 0,
+    priv queue: Vec<u64> = [],
+    pgm: Vec<u64> = [],
+    priv pgm_edit: bool = false,
+    /// Digits keyed after >20.
+    priv digits: bool = false,
+    priv keyed: Vec<u64> = [],
+    /// What the player does when it is switched on: a place in [[RESERVE]].
+    reserve: u64 = 0,
+    /// EDIT: 0 off, 1 COMPU, 2 AUTO; the titles for side B wait until side A is done.
+    priv edit: u64 = 0, priv side_b: Vec<u64> = [],
+    dimmed: bool = false,
+    /// The keys go to a real player by infrared; `sent` and `sent_track` are what the display shows then.
+    ir: bool = false, sends: Vec<str> = [], beam_ready: bool = false, priv sent: Mode = .Stop, priv sent_track: str = "",
+    repeat: Repeat = .Off,
+    random: bool = false,
+    scan: bool = false,
+    space: bool = false,
+    /// Time display: elapsed, left of the track, left of the disc.
+    time_mode: u64 = 0,
+    phones: bool = false,
+    level: f32 = 0.6,
+    priv pos: f64 = 0.0,
+    priv order: Order = .None,
+    /// Seconds until the pause between two tracks or the reading of the disc is over.
+    priv wait: f32 = 0.0,
+    priv then_play: bool = false,
+    priv scan_from: f64 = 0.0,
+    /// The fast cue while a search key is held: -1, 0 or 1.
+    priv cue: i64 = 0,
+    priv cue_wait: f32 = 0.0,
+    priv cue_paused: bool = false,
+    priv fading: bool = false,
+    priv fade_left: f32 = 0.0,
+    priv fade_step: Option<f32> = .None,
+    priv check: u64 = 0,
+    priv msg: str = "",
+    priv msg_n: u64 = 0,
+    priv msg_left: f32 = 0.0,
+    priv seed: u64 = 88172645463325252,
+    priv clock: f32 = 0.0,
+    priv peak: bool = false,
+}
+
+pub fn Cd.new() -> Cd { Cd {} }
+
+priv fn Cd.count(c: Cd) -> u64 { if c.disc is .Some(d) { d.tracks.len() } else { 0 } }
+priv fn Cd.secs(c: Cd, n: u64) -> f64 { if c.disc is .Some(d) && n >= 1 && n <= d.tracks.len() { d.tracks[n - 1].secs } else { 0.0 } }
+priv fn Cd.flash(mut c: Cd, text: str, secs: f32 = 1.2, n: u64 = 0) { c.msg = text.clone(); c.msg_n = n; c.msg_left = secs }
+priv fn Cd.running(c: Cd) -> bool { c.mode == .Play || c.mode == .Gap }
+
+priv fn Cd.make_queue(mut c: Cd) {
+    let q: Vec<u64> = []
+    if !c.pgm.is_empty() { for n in c.pgm { q.push(n) } } else {
+        for i in 0..c.count() { q.push(i + 1) }
+        if c.random {
+            let i = q.len()
+            while i > 1 {
+                i -= 1
+                c.seed = c.seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+                let j = (c.seed >> 33) % (i + 1)
+                let t = q[i]
+                q[i] = q[j]
+                q[j] = t
+            }
+        }
+    }
+    c.queue = move q
+}
+
+priv fn Cd.start_track(mut c: Cd, i: u64) {
+    if i >= c.queue.len() { return }
+    c.qi = i
+    c.track = c.queue[i]
+    c.pos = if c.scan { c.secs(c.track) * 0.3 } else { 0.0 }
+    c.scan_from = c.pos
+    c.order = .Go { at: c.pos }
+    c.mode = .Play
+}
+/// Stands at the beginning of a track without playing it.
+priv fn Cd.stand_at(mut c: Cd, i: u64) { c.qi = i; c.track = c.queue[i]; c.pos = 0.0 }
+
+pub fn Cd.play(mut c: Cd) {
+    if !c.power { return }
+    if c.open { c.close(true); return }
+    if !c.toc { return }
+    c.pgm_edit = false
+    if c.mode == .Pause {
+        c.order = .Go { at: c.pos }
+        c.mode = .Play
+        if c.fading { c.fading = false; c.fade_step = .Some(1.0 / 3.0) }
+        return
+    }
+    if c.mode != .Stop { return }
+    c.make_queue()
+    let i: u64 = 0
+    if c.pgm.is_empty() && !c.random { for k in 0..c.queue.len() { if c.queue[k] == c.track { i = k } } }
+    c.start_track(i)
+}
+priv fn Cd.pause(mut c: Cd) {
+    if !c.toc || c.open { return }
+    match c.mode {
+        .Play => { c.order = .Halt; c.mode = .Pause },
+        .Pause => c.play(),
+        .Stop => { c.make_queue(); c.stand_at(0); c.mode = .Pause },
+        _ => {},
+    }
+}
+pub fn Cd.stop(mut c: Cd) {
+    c.order = .Halt
+    c.mode = .Stop
+    c.scan = false
+    c.pos = 0.0
+    c.qi = 0
+    c.cue = 0
+    c.fade_left = 0.0
+    c.fading = false
+    c.fade_step = .Some(100.0)
+    c.track = if c.pgm.is_empty() { 1 } else { c.pgm[0] }
+}
+/// On to the next track; `auto` when the last one ended by itself.
+pub fn Cd.next(mut c: Cd, auto: bool) {
+    if c.queue.is_empty() { c.make_queue() }
+    let i = if auto && c.repeat == .One && !c.scan { c.qi } else { c.qi + 1 }
+    if i >= c.queue.len() {
+        if c.repeat == .All || (!auto && c.mode != .Play) { if c.random { c.make_queue() }; i = 0 } else {
+            // EDIT: side A is done, side B is the next programme
+            if auto && c.edit > 0 && !c.side_b.is_empty() { c.pgm = c.side_b.clone(); c.side_b = []; c.queue = []; c.flash("SIDE B", 2.5) }
+            c.stop()
+            return
+        }
+    }
+    if auto { // a pause between the tracks as on a real disc
+        c.order = .Halt
+        c.mode = .Gap
+        c.qi = i
+        c.wait = if c.space { 4.0 } else { 2.0 }
+        return
+    }
+    if c.running() { c.start_track(i) } else { c.stand_at(i) }
+}
+priv fn Cd.prev(mut c: Cd) {
+    if c.queue.is_empty() { c.make_queue() }
+    if (c.mode == .Play || c.mode == .Pause) && c.pos > 3.0 {
+        c.pos = 0.0
+        if c.mode == .Play { c.order = .Go { at: 0.0 } }
+        return
+    }
+    let i = if c.qi > 0 { c.qi - 1 } else { 0 }
+    if c.running() { c.start_track(i) } else { c.stand_at(i) }
+}
+priv fn Cd.number(mut c: Cd, key: u64) {
+    if !c.toc || c.open { return }
+    let n = key
+    if c.digits { // >20, then the tens and the units, on a disc of more than 99 titles three digits; 10 counts as 0
+        let need: u64 = if c.count() > 99 { 3 } else { 2 }
+        if c.keyed.is_empty() && key == 10 && need == 2 { c.digits = false; c.flash("Err"); return }
+        c.keyed.push(key % 10)
+        if c.keyed.len() < need { return }
+        n = 0
+        for x in c.keyed { n = n * 10 + x }
+        c.digits = false
+    }
+    if n < 1 || n > c.count() { c.flash("Err"); return }
+    if c.pgm_edit {
+        if c.pgm.len() < 24 { c.pgm.push(n) }
+        c.flash("P-${two(c.pgm.len(), "0")}", 0.9, n)
+        return
+    }
+    c.make_queue()
+    for k in 0..c.queue.len() { if c.queue[k] == n { c.start_track(k); return } }
+    c.flash("Err")
+}
+
+/// A title of the list.
+pub fn Cd.choose(mut c: Cd, n: u64) { if c.power { c.digits = false; c.number(n) } }
+
+/// EDIT: splits the disc over the two sides of a cassette, so that no title is cut off at the end of a side.
+priv fn Cd.split(mut c: Cd) {
+    if !c.toc || c.mode != .Stop { return }
+    c.edit = (c.edit + 1) % 3
+    c.pgm = []; c.side_b = []; c.pgm_edit = false; c.queue = []; c.track = 1
+    if c.edit == 0 { c.flash("EDIT OFF", 0.9); return }
+    let need: Vec<u64> = []
+    for i in 0..c.count() { need.push(std.f64.ceil(c.secs(i + 1)).to_u64() + (if c.space { 4 } else { 2 })) }
+    let a: Vec<u64> = []
+    if c.edit == 1 { // COMPU: in the disc's order
+        let (sum, second) = (0u64, false)
+        for i in 0..need.len() {
+            if sum + need[i] > SIDE { if second { break }; second = true; sum = 0 }
+            if sum + need[i] <= SIDE { if second { c.side_b.push(i + 1) } else { a.push(i + 1) }; sum += need[i] }
+        }
+    } else { // AUTO: every side as full as possible
+        let all: Vec<u64> = []
+        for i in 0..need.len() { all.push(i + 1) }
+        a = fullest(all, need)
+        let rest: Vec<u64> = []
+        for n in all { if !a.contains(n) { rest.push(n) } }
+        c.side_b = fullest(rest, need)
+    }
+    let sum: u64 = 0
+    for n in a { sum += need[n - 1] }
+    let n = a.len()
+    if !a.is_empty() { c.track = a[0] }
+    c.pgm = move a
+    c.flash("${if c.edit == 1 { "C" } else { "A" }}-A ${clock(sum.to_f64())}", 2.2, n)
+}
+/// The titles of `pool` that fill a side best, in the disc's order. `need` is by title.
+priv fn fullest(pool: Vec<u64>, need: Vec<u64>) -> Vec<u64> {
+    // from[k][s]: with title k the sum s was reached for the first time, counted from 1; 0 when it was not
+    let from: Vec<Vec<bool>> = []
+    let can: Vec<bool> = Vec.filled(SIDE + 1, false)
+    can[0] = true
+    for n in pool {
+        let d = need[n - 1]
+        let new: Vec<bool> = Vec.filled(SIDE + 1, false)
+        let s = SIDE
+        while s >= d && s > 0 { if can[s - d] && !can[s] { can[s] = true; new[s] = true }; s -= 1 }
+        from.push(move new)
+    }
+    let s = SIDE
+    while s > 0 && !can[s] { s -= 1 }
+    let out: Vec<u64> = []
+    let k = pool.len()
+    while k > 0 && s > 0 { k -= 1; if from[k][s] { out.insert(0, pool[k]) catch { _ => {} }; s -= need[pool[k] - 1] } }
+    out
+}
+/// RESERVE: the player has been switched on. False when it has nothing to do.
+priv fn Cd.start_up(mut c: Cd) -> bool {
+    if c.reserve == 1 { c.open = true; c.flash("OPEN"); return true }
+    if c.reserve == 0 || c.disc.is_none() { return false }
+    match c.reserve {
+        2 => { c.random = false; c.repeat = .Off },
+        3 => { c.random = false; c.repeat = .One },
+        4 => { c.random = true },
+        _ => {},
+    }
+    c.scan = c.reserve == 5
+    c.close(true)
+    true
+}
+
+/// Infrared on or off; the own playback rests meanwhile.
+pub fn Cd.infrared(mut c: Cd, on: bool) {
+    if c.ir == on { return }
+    c.ir = on
+    if on { c.stop(); c.sent = .Stop; c.sent_track = ""; if c.beam_ready { c.flash("IR", 0.9) } else { c.flash("NO HA", 2.5) } }
+}
+pub fn Cd.lost(mut c: Cd) { c.flash("IR ERROR", 2.0) }
+/// A key for the real player.
+priv fn Cd.send(mut c: Cd, id: str) {
+    if !c.beam_ready { c.flash("NO HA", 2.5); return }
+    let key = if id.starts_with("cdK") { std.num.parse_u64(id[3..id.len()]) catch { _ => 0 } } else { 0 }
+    if key > 0 {
+        let n = key
+        // up to 10 there is a key for each; above that >10, the tens and the units
+        if n <= 10 { c.sends.push(digit(n % 10)) } else { c.sends.push("num_gt10"); c.sends.push(digit(n / 10 % 10)); c.sends.push(digit(n % 10)) }
+        c.sent_track = two(n, " "); c.sent = .Play
+        c.flash("TRACK", 0.7)
+        return
+    }
+    let (command, label) = match id {
+        "cdPlay" => ("play", "PLAY"), "cdPause" => ("pause", "PAUSE"), "cdStop" => ("stop", "STOP"), "cdPrev" => ("prev", "PREV"), "cdNext" => ("next", "NEXT"),
+        "cdRandom" => ("random", "RANDOM"), "cdKPROGRAM" => ("pgm", "PROGRAM"), "cdKCHECK" => ("pgm_call", "CHECK"), "cdKCLEAR" => ("clr", "CLEAR"),
+        _ => ("", ""),
+    }
+    if command.is_empty() { c.flash("ON UNIT ONLY", 1.5); return }
+    match id { "cdPlay" => { c.sent = .Play }, "cdPause" => { c.sent = .Pause }, "cdStop" => { c.sent = .Stop }, _ => {} }
+    c.sends.push(command)
+    c.flash(label, 0.7)
+}
+priv fn digit(n: u64) -> str { if n == 0 { "num_10_0" } else { "num_${n}" } }
+
+/// Puts a disc of own files into the open tray, or takes it out.
+pub fn Cd.put(mut c: Cd, move tracks: Vec<sound.Track>, title: str = "MY CD") {
+    if tracks.is_empty() { c.flash("NO FILE", 1.5); return }
+    c.msg_left = 0.0
+    c.disc = .Some(Disc { title: title.clone(), tracks: move tracks })
+}
+pub fn Cd.take_out(mut c: Cd) { if c.open { c.disc = .None } }
+pub fn Cd.loading(mut c: Cd) { c.flash("LOAD", 600.0) }
+
+pub fn Cd.close(mut c: Cd, then_play: bool = false) {
+    c.open = false
+    c.then_play = then_play
+    if c.disc.is_none() { c.toc = false; c.mode = .Stop; c.flash("NO DISC", 1.5); return }
+    c.toc = false
+    c.mode = .Toc
+    c.wait = 1.6
+}
+pub fn Cd.eject(mut c: Cd) {
+    if !c.power { return }
+    if c.open { c.close(); return }
+    c.stop()
+    c.open = true
+    c.toc = false
+}
+
+/// A key goes down.
+pub fn Cd.press(mut c: Cd, id: str) {
+    if id == "cdPower" {
+        c.power = !c.power
+        if !c.power { c.stop(); c.open = false; c.toc = false; c.msg_left = 0.0 } else if !c.start_up() && c.disc.is_some() { c.close() }
+        return
+    }
+    if id == "cdPhones" { c.phones = !c.phones; return }
+    if id == "cdIr" { c.infrared(!c.ir); return }
+    if c.ir { c.send(id); return }
+    if !c.power { return }
+    match id {
+        "cdOpen" => c.eject(),
+        "cdPlay" => c.play(),
+        "cdPause" => c.pause(),
+        "cdStop" => { c.pgm_edit = false; if c.toc { c.stop() } },
+        "cdPrev" => { if c.toc { c.prev() } },
+        "cdNext" => { if c.toc { c.next(false) } },
+        "cdKREPEAT" => { c.repeat = match c.repeat { .Off => .All, .All => .One, .One => .Off } },
+        "cdTimeKey" => { c.time_mode = (c.time_mode + 1) % 3 },
+        "cdRandom" => { c.random = !c.random; if c.random && c.mode == .Play { c.make_queue(); c.start_track(0) } },
+        "cdScan" => { if c.toc { c.scan = !c.scan; if c.scan { c.make_queue(); c.start_track(0) } } },
+        "cdSpace" => { c.space = !c.space },
+        "cdPeak" => { if c.toc { c.peak = true } },
+        "cdFader" => {
+            if c.mode == .Play { c.fade_step = .Some(-1.0 / 3.0); c.fade_left = 3.0 } else if c.mode == .Pause { c.fading = true; c.play() }
+        },
+        "cdKPROGRAM" => { if c.toc && c.mode == .Stop { c.edit = 0; c.pgm_edit = !c.pgm_edit } },
+        "cdEdit" => c.split(),
+        "cdReserve" => { c.reserve = (c.reserve + 1) % 6; c.flash(RESERVE[c.reserve], 1.5) },
+        "cdKDELETE" => { if !c.pgm.is_empty() { let _ = c.pgm.pop() catch { _ => 0 }; c.flash("P-${two(c.pgm.len(), "0")}", 0.9) } },
+        "cdKCHECK" => {
+            if !c.pgm.is_empty() { c.check = c.check % c.pgm.len() + 1; c.flash("P-${two(c.check, "0")}", 1.2, c.pgm[c.check - 1]) }
+        },
+        "cdKCLEAR" => { if !c.pgm.is_empty() && c.mode == .Stop { c.pgm = []; c.pgm_edit = false; c.edit = 0; c.track = 1; c.flash("CLEAR", 0.8) } },
+        "cdK>20" => { if c.toc { c.digits = true; c.keyed = [] } },
+        _ => { if id.starts_with("cdK") { let n = std.num.parse_u64(id[3..id.len()]) catch { _ => return }; c.number(n) } },
+    }
+}
+/// A search key is held (-1 back, 1 forward) or let go (0).
+pub fn Cd.search(mut c: Cd, way: i64) {
+    if c.ir { if way != 0 { c.flash("ON UNIT ONLY", 1.5) }; return }
+    if way != 0 {
+        if c.mode != .Play && c.mode != .Pause { return }
+        c.cue_paused = c.mode == .Pause
+        c.cue_wait = 0.0
+    } else if c.cue != 0 && c.cue_paused { c.order = .Halt }
+    c.cue = way
+}
+
+/// Moves the tray and the clock on by `dt` seconds.
+pub fn Cd.step(mut c: Cd, dt: f32) {
+    let goal: f32 = if c.open { 1.0 } else { 0.0 }
+    let way = dt / 0.7
+    c.out += std.num.clamp(goal - c.out, 0.0 - way, way)
+    c.clock += dt
+    if c.msg_left > 0.0 { c.msg_left -= dt }
+    if c.mode == .Toc || c.mode == .Gap {
+        c.wait -= dt
+        if c.wait <= 0.0 {
+            if c.mode == .Gap { c.start_track(c.qi) } else {
+                c.toc = true; c.mode = .Stop; c.track = 1; c.pgm = []; c.edit = 0; c.queue = []
+                if c.then_play { c.then_play = false; c.play() }
+            }
+        }
+    }
+    if c.fade_left > 0.0 {
+        c.fade_left -= dt
+        if c.fade_left <= 0.0 && c.mode == .Play { c.order = .Halt; c.mode = .Pause; c.fading = true }
+    }
+    if c.cue != 0 {
+        c.cue_wait -= dt
+        if c.cue_wait <= 0.0 { // audible fast cue: a jump of 2.2 s seven times a second
+            c.cue_wait += 0.14
+            c.pos = std.num.clamp(c.pos + c.cue.to_f64() * 2.2, 0.0, std.num.max(0.0, c.secs(c.track) - 0.5))
+            c.order = .Go { at: c.pos }
+        }
+    }
+}
+
+/// Second in the track where the loudest half second begins.
+priv fn loudest(clip: engine.Clip) -> f64 {
+    let win: u64 = 24000
+    let (best, at): (i64, u64) = (0, 0)
+    let i: u64 = 0
+    while (i + win) * 2 <= clip.pcm.len() {
+        let m: i64 = 0
+        let k = i * 2
+        while k < (i + win) * 2 { let x = clip.pcm[k].to_i64(); m = std.num.max(m, if x < 0 { 0 - x } else { x }); k += 8 }
+        if m > best { best = m; at = i }
+        i += win
+    }
+    at.to_f64() / 48000.0
+}
+
+/// Passes orders to the engine and reads back how far the disc has played.
+pub fn Cd.apply(mut c: Cd, mut e: engine.Engine) {
+    let clip: u64 = if c.disc is .Some(d) && c.track >= 1 && c.track <= d.tracks.len() { d.tracks[c.track - 1].clip } else { 0 }
+    if c.peak { // PEAK SEARCH stands at the loudest passage, for setting the recording level
+        c.peak = false
+        for k in e.clips { if k.id == clip { c.pos = loudest(k) } }
+        if c.queue.is_empty() { c.make_queue() }
+        c.order = .Halt
+        c.mode = .Pause
+        c.flash("PEAK", 0.9)
+    }
+    match c.order {
+        .Go { at } => {
+            e.cd.play.pieces = [engine.Piece { start: 0.0, dur: c.secs(c.track), off: 0.0, clip }]
+            e.cd.play.play(at)
+        },
+        .Halt => e.cd.play.stop(),
+        .None => {
+            if c.mode == .Play {
+                c.pos = e.cd.play.pos
+                let end = c.secs(c.track) - 0.02
+                if (c.scan && c.pos > c.scan_from + 10.0) || c.pos >= end { c.cue = 0; c.next(true); e.cd.play.stop() }
+            }
+        },
+    }
+    c.order = .None
+    if c.fade_step is .Some(per_sec) { e.cd.fade_step = per_sec * engine.BLOCK.to_f32() / engine.RATE.to_f32(); c.fade_step = .None }
+    e.cd.out.go(if c.power { 1.0 } else { 0.0 })
+    e.cd.phones.go(if c.power && c.phones { c.level * c.level * 1.4 } else { 0.0 })
+}
+
+/// A number with two places, filled up with `pad`.
+priv fn two(n: u64, pad: str) -> str { if n < 10 { "${pad}${n}" } else { "${n}" } }
+priv fn clock(secs: f64) -> str {
+    let s = std.num.max(0.0, secs).to_u64()
+    if s >= 6000 { "${s / 3600}h${two(s % 3600 / 60, "0")}" } else { "${s / 60}:${two(s % 60, "0")}" }
+}
+priv fn wide(s: str) -> str { let t = s.clone(); while t.len() < 5 { t = " ${t}" }; t }
+
+/// The Spotify song under the laser and its second.
+pub fn Cd.song(c: Cd) -> Option<(sound.Track, f64)> {
+    let .Some(d) = c.disc else { return .None }
+    if c.mode != .Play || c.track < 1 || c.track > d.tracks.len() || d.tracks[c.track - 1].uri.is_empty() { return .None }
+    .Some((d.tracks[c.track - 1].clone(), c.pos))
+}
+
+/// Writes the display.
+pub fn Cd.show(c: Cd, mut p: front.Panel) {
+    p.led("cdPowerLed", !c.power)
+    p.led("cdIrLed", c.ir); p.led("cdDimmed", c.dimmed)
+    if c.ir { // what was sent to the real player: infrared has no way back
+        for id in ["cdViRep", "cdViRep1", "cdViRnd", "cdViPgm", "cdViScan", "cdViSpace", "cdViIdx", "cdViTotal", "cdViRemain", "cdViEach", "cdCalOVER"] { p.led(id, false) }
+        for i in 1..21u64 { p.led("cdCal${i}", false) }
+        p.led("cdTRACK", true); p.led("cdViPlay", c.sent == .Play); p.led("cdViPause", c.sent == .Pause)
+        p.write("cdTrack", if c.msg_left > 0.0 { "" } else { c.sent_track.clone() }); p.write("cdTime", if c.msg_left > 0.0 { c.msg.clone() } else { "IR" })
+        p.write("cdNow", "PD-7700 · INFRARED")
+        return
+    }
+    let n = c.count()
+    let (tr, tm) = ("", "")
+    if c.msg_left > 0.0 { if c.msg_n > 0 { tr = two(c.msg_n, " ") }; tm = c.msg.clone() }
+    else if c.open { tm = "OPEN" }
+    else if c.mode == .Toc { tm = " ---" }
+    else if !c.toc { tm = "NO DISC" }
+    else if c.digits { for x in c.keyed { tr = "${tr}${x}" }; while tr.len() < (if n > 99 { 3 } else { 2 }) { tr = "${tr}-" } }
+    else if c.pgm_edit { tr = if c.pgm.is_empty() { "" } else { two(c.pgm[c.pgm.len() - 1], " ") }; tm = "P-${two(c.pgm.len(), "0")}" }
+    else {
+        match c.mode {
+            .Stop | .Toc => {
+                let sum = 0.0f64
+                if c.pgm.is_empty() { for i in 0..n { sum += c.secs(i + 1) } } else { for k in c.pgm { sum += c.secs(k) } }
+                tr = two(if c.pgm.is_empty() { n } else { c.pgm.len() }, " ")
+                tm = wide(clock(sum))
+            },
+            .Gap => { tr = two(c.queue[c.qi], " "); tm = "-0:0${std.f32.ceil(std.num.max(0.0, c.wait)).to_u64()}" },
+            .Play | .Pause => {
+                tr = two(c.track, " ")
+                let left = c.secs(c.track) - c.pos
+                if c.time_mode == 0 { tm = wide(clock(c.pos)) } else {
+                    if c.time_mode == 2 { for k in c.qi + 1..c.queue.len() { left += c.secs(c.queue[k]) } }
+                    tm = "-${clock(left)}"
+                }
+            },
+        }
+    }
+    p.write("cdTrack", tr)
+    p.write("cdTime", tm)
+    let play = c.running()
+    p.led("cdTRACK", true)
+    p.led("cdViPlay", play)
+    p.led("cdViPause", c.mode == .Pause)
+    p.led("cdViRep", c.repeat != .Off)
+    p.led("cdViRep1", c.repeat == .One)
+    p.led("cdViRnd", c.random)
+    p.led("cdViPgm", !c.pgm.is_empty() || c.pgm_edit)
+    p.led("cdViScan", c.scan)
+    p.led("cdViSpace", c.space)
+    p.led("cdViIdx", play || c.mode == .Pause)
+    p.led("cdViTotal", c.toc && (c.mode == .Stop || c.time_mode == 2))
+    p.led("cdViRemain", play && c.time_mode > 0)
+    p.led("cdViEach", play && c.time_mode == 1)
+    // the calendar shows what is still to come; the running track blinks
+    let blink = std.f32.fract(c.clock / 0.8) < 0.5
+    for i in 1..21u64 {
+        let on = false
+        if c.toc {
+            if c.mode == .Stop { on = if c.pgm.is_empty() { i <= n } else { has(c.pgm, i, 0) } }
+            else { on = has(c.queue, i, c.qi) && !(play && i == c.track && blink) }
+        }
+        p.led("cdCal${i}", on)
+    }
+    p.led("cdCalOVER", c.toc && n > 20)
+    p.write("cdNow", c.now())
+}
+priv fn has(v: Vec<u64>, n: u64, from: u64) -> bool { for k in from..v.len() { if v[k] == n { return true } }; false }
+/// The title that plays, else the disc's.
+pub fn Cd.now(c: Cd) -> str {
+    let .Some(d) = c.disc else { return "" }
+    if !c.toc || c.open || c.msg_left > 0.0 { return "" }
+    if c.mode == .Stop { return d.title.clone() }
+    let k = if c.mode == .Gap { c.queue[c.qi] } else { c.track }
+    d.tracks[k - 1].title.clone()
+}
