@@ -209,14 +209,27 @@ pub fn plate<Msg>(mut v: ui.View<Msg>, z: f32, name: str, ix: u64, x: f32, y: f3
 const LEAST: f32 = 6.0
 /// The same faces with an em eight times as large, registered behind [[FONTS]].
 const FINE: f32 = 8.0
-/// The font for text on the units, true to size at any size of the stack.
-pub fn font(face: u8, size: f32, align: ui.TextAlign = .Left) -> ui.Font {
-    if size >= LEAST { ui.Font { face, size_pt: size, align } } else { ui.Font { face: face + FONTS.len.to_u8(), size_pt: size * FINE, align } }
+/// The signs that tools/faces/small.py puts into every fine face.
+const SIGNS: str = "‘’“”–—•…€™−∞₂■▢▲▶▸◀◂●♥❙❚"
+/// Whether the fine faces have every sign of a text. A title in another script is left to the system's own faces, which
+/// know nothing of the larger em.
+priv fn fine(text: str) -> bool {
+    for c in text.chars() {
+        if c < 256 { continue }
+        let known = false
+        for k in SIGNS.chars() { if k == c { known = true } }
+        if !known { return false }
+    }
+    true
+}
+/// The font for a text on the units, true to size at any size of the stack.
+pub fn font(face: u8, size: f32, text: str, align: ui.TextAlign = .Left) -> ui.Font {
+    if size >= LEAST || (face != SYM && !fine(text)) { ui.Font { face, size_pt: size, align } } else { ui.Font { face: face + FONTS.len.to_u8(), size_pt: size * FINE, align } }
 }
 
 /// One line of text at a place on the front.
 pub fn write<Msg>(mut v: ui.View<Msg>, z: f32, name: str, ix: u64, x: f32, y: f32, w: f32, h: f32, text: str, size: f32, face: u8, color: ui.Color, align: ui.TextAlign = .Left) {
-    let st = v.style(ui.Style { color: .Some(color), font: font(face, size * z, align) })
+    let st = v.style(ui.Style { color: .Some(color), font: font(face, size * z, text, align) })
     at(mut v, z, name, ix, x, y, w, h) { mut v => v.text_box("t", text, .Fixed { pt: std.f32.ceil(w * z) }, .Fixed { pt: std.f32.ceil(h * z) }, st) }
 }
 
@@ -238,7 +251,7 @@ priv fn word<Msg>(mut v: ui.View<Msg>, z: f32, name: str, i: u64, p: Print, colo
     // as wide a box round its middle as the front has room for
     let mid = p.x + p.w * 0.5
     let half = std.num.min(200.0, std.num.min(mid, 1140.0 - mid))
-    let st = v.style(ui.Style { color: .Some(color), font: font(p.face, p.size * z) })
+    let st = v.style(ui.Style { color: .Some(color), font: font(p.face, p.size * z, p.text) })
     at(mut v, z, name, i, mid - half, p.y, half * 2.0, p.h) { mut v =>
         v.row("m", ui.Box { w: .Fixed { pt: std.f32.ceil(half * 2.0 * z) }, h: .Fixed { pt: std.f32.ceil(p.h * z) }, align: .Center, justify: .Center }) { mut v => v.text_box("t", p.text, .Hug, .Hug, st) }
     }
@@ -401,7 +414,7 @@ priv fn live<Msg>(mut v: ui.View<Msg>, z: f32, sheet: Sheet, p: Panel, awake: bo
             .Key | .Round | .Rock => {
                 // a station key carries the name of what is stored on it, an empty one its numbers
                 if q.id.starts_with("tuP") && q.id != "tuPower" && p.read(q.id) is .Some(t) {
-                    let st = v.style(ui.Style { color: .Some(p.look.ink(if t.is_empty() { .Dim } else { .Print })), font: font(NARROW, (if t.is_empty() { 6.5 } else { 9.5 }) * z) })
+                    let st = v.style(ui.Style { color: .Some(p.look.ink(if t.is_empty() { .Dim } else { .Print })), font: font(NARROW, (if t.is_empty() { 6.5 } else { 9.5 }) * z, t) })
                     let i = (std.num.parse_f64("${q.id[3..q.id.len()]}") catch { _ => 0.0 }).to_u64()
                     at(mut v, z, "key", i, q.x, q.y + TRAVEL * p.depth(q.id), q.w, q.h) { mut v =>
                         v.row("m", ui.Box { w: .Fixed { pt: std.f32.ceil(q.w * z) }, h: .Fixed { pt: std.f32.ceil(q.h * z) }, align: .Center, justify: .Center }) { mut v => v.text_box("t", if t.is_empty() { "${i + 1}/${i + 13}/${i + 25}" } else { "${t}" }, .Hug, .Hug, st) }
@@ -429,7 +442,7 @@ priv fn live<Msg>(mut v: ui.View<Msg>, z: f32, sheet: Sheet, p: Panel, awake: bo
                     let w = if l.text.is_empty() { 8.0 + 4.6 * text.len().to_f32() } else { l.w }
                     let h = if l.text.is_empty() { 11.0 } else { l.h }
                     plate(mut v, z, "box", i, l.x, l.y, w, h, ui.Style { radius: 2.0, border_w: 0.8, border: .Some(color) })
-                    let st = v.style(ui.Style { color: .Some(color), font: font(l.face, std.num.min(l.size, h * 0.78) * z) })
+                    let st = v.style(ui.Style { color: .Some(color), font: font(l.face, std.num.min(l.size, h * 0.78) * z, text) })
                     at(mut v, z, "word", i, l.x, l.y, w, h) { mut v =>
                         v.row("m", ui.Box { w: .Fixed { pt: std.f32.round(w * z) }, h: .Fixed { pt: std.f32.round(h * z) }, align: .Center, justify: .Center }) { mut v => v.text_box("t", text, .Hug, .Hug, st) }
                     }

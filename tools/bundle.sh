@@ -32,7 +32,7 @@ cat > "$app/Contents/Info.plist" <<P
   <key>CFBundleVersion</key><string>$version</string>
   <key>CFBundleDevelopmentRegion</key><string>en</string>
   <key>CFBundleLocalizations</key><array><string>en</string><string>de</string></array>
-  <key>LSMinimumSystemVersion</key><string>14.4</string>
+  <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSAudioCaptureUsageDescription</key><string>The sound of the other Mac apps (Spotify too) runs through the stack’s amplifier and equalizer and can be recorded.</string>
   <key>NSMicrophoneUsageDescription</key><string>The stack plays the sound card input on the A-676 AUX.</string>

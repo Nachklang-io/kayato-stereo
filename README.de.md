@@ -58,7 +58,7 @@ wieder auflegen. Platte, CD und Kassette liegen nach einem Neustart wieder in ih
 
 ## Installieren
 
-Nötig ist ein Mac mit Apple-Chip und macOS 14.4 oder neuer.
+Nötig ist ein Mac mit Apple-Chip und macOS 15 oder neuer.
 
 1. `KAYATO-Blood-0.9.0.dmg` unter [Releases](../../releases) laden, öffnen und **KAYATO Blood** auf **Applications** ziehen.
 2. Die App ist ad hoc signiert und **nicht von Apple beglaubigt**. Beim ersten Start meldet macOS, dass es die App nicht

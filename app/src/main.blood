@@ -313,7 +313,7 @@ pub fn main() -> u8 {
         let tuner = std.sys.Thread.spawn(studio.share(), std.sys.Thread.Options { name: .Some("radio") }, { move st => sound.tune(st); std.sync.Shared.release_mutex(move st) })
         let finder = std.sys.Thread.spawn(studio.share(), std.sys.Thread.Options { name: .Some("stations") }, { move st => sound.look_up(st); std.sync.Shared.release_mutex(move st) })
         let recorder = std.sys.Thread.spawn(studio.share(), std.sys.Thread.Options { name: .Some("recorder") }, { move st => sound.record(st); std.sync.Shared.release_mutex(move st) })
-        let desk = std.sync.Shared.new_mutex(spotify.Desk.new(std.sys.Env.var("HOME") ?? ""))
+        let desk = std.sync.Shared.new_mutex(spotify.Desk.new(if std.sys.Env.var("KAYATO_TALL").is_some() { "" } else { std.sys.Env.var("HOME") ?? "" }))
         let spotter = std.sys.Thread.spawn(desk.share(), std.sys.Thread.Options { name: .Some("spotify") }, { move d => spotify.help(d); std.sync.Shared.release_mutex(move d) })
         if std.sys.Env.var("HOME") is .Some(home) { std.sync.Shared.with_mutex(studio) { mut st => st.folder = "${home}/Music/KAYATO Aufnahmen" } }
         let easel = std.sync.Shared.new_mutex(wall.Desk { assets: dir.clone(), stock: stock(dir) })
@@ -428,7 +428,8 @@ pub fn main() -> u8 {
             // have moved the window with it
             let sinks = s.sinks()
             if fitted && (stood == 1 || stood == 3 || sinks != sunk) { sunk = sinks; host.Sys.window_stand(sinks.0, sinks.1) }
-            host.Sys.window_solid(s.window().0.to_f64(), if s.menu == .None { s.solid().1.to_f64() } else { s.window().1.to_f64() })
+            let solid = if s.menu == .None { s.solid() } else { s.window() }
+            host.Sys.window_solid(solid.0.to_f64(), solid.1.to_f64())
             let out: [f64; 4] = [0.0; 4]
             s.near = host.Sys.window_seen(mut out) != 0
             for i in 0..4u64 { s.beyond[i] = out[i].to_f32() }

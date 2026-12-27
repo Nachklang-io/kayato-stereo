@@ -344,6 +344,7 @@ int32_t kayato_input_start(const uint8_t *uid, size_t uid_len, uint32_t left, ui
 // ---- secrets in the keychain: Home Assistant's token, and the YouTube key
 static NSDictionary *token_place(uint32_t which) { return @{ (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword, (__bridge id)kSecAttrService: which ? @"KAYATO Blood: YouTube" : @"KAYATO Blood: Home Assistant", (__bridge id)kSecAttrAccount: which ? @"key" : @"token" }; }
 int32_t kayato_token_has(uint32_t which) { // looks without reading, so the keychain asks nothing
+    if (getenv("KAYATO_TALL")) return 0; // runs for pictures know nothing of the user
     NSMutableDictionary *q = token_place(which).mutableCopy;
     q[(__bridge id)kSecReturnAttributes] = @YES;
     CFTypeRef r = NULL;

@@ -56,7 +56,7 @@ after a restart; nothing starts by itself.
 
 ## Installing
 
-You need a Mac with Apple silicon and macOS 14.4 or later.
+You need a Mac with Apple silicon and macOS 15 or later.
 
 1. Download `KAYATO-Blood-0.9.0.dmg` from [Releases](../../releases), open it and drag **KAYATO Blood** onto **Applications**.
 2. The app is signed ad hoc and **not notarised by Apple**. On the first start macOS says that it cannot check the app.

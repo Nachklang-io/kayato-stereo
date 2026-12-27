@@ -294,9 +294,11 @@ test "the window keeps its size while the turntable opens and shuts" {
 }
 
 test "small print is set in the fine faces, which the ui does not enlarge" {
-    let small = front.font(front.NARROW, 3.2)
+    let small = front.font(front.NARROW, 3.2, "A ▶ ❚❚ −∞ dB")
     assert small.face == front.NARROW + front.FONTS.len.to_u8()
     assert std.f32.abs(small.size_pt - 25.6) < 0.01
-    assert front.font(front.NARROW, 6.0).size_pt == 6.0
-    assert front.font(front.NARROW, 6.0).face == front.NARROW
+    assert front.font(front.NARROW, 6.0, "A").size_pt == 6.0
+    assert front.font(front.NARROW, 6.0, "A").face == front.NARROW
+    // a title in another script is left to the system's own faces
+    assert front.font(front.NARROW, 3.2, "Песня").face == front.NARROW
 }
