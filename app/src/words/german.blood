@@ -1,7 +1,7 @@
-/// The German texts; those of the original app are taken over from its js/i18n-de.js.
+/// The German texts.
 namespace words
 
-pub const GERMAN: [(str, str); 238] = [
+pub const GERMAN: [(str, str); 236] = [
     (" of {n}", " von {n}"),
     (" · active now", " · jetzt aktiv"),
     (" · not in the programme", " · nicht im Programm"),
@@ -121,7 +121,7 @@ pub const GERMAN: [(str, str); 238] = [
     ("Play aloud", "Spielen"),
     ("Plays on: found when the first song starts", "Spielt auf: wird beim ersten Titel gefunden"),
     ("Plays on: {n}", "Spielt auf: {n}"),
-    ("Port 8765 is in use. Quit the original KAYATO app and sign in again", "Port 8765 ist belegt. Bitte die ursprüngliche KAYATO-App beenden und neu anmelden"),
+    ("Port 8765 is in use by another app. Quit it and sign in again", "Eine andere App belegt Port 8765. Bitte beenden und neu anmelden"),
     ("Profile {n}", "Profil {n}"),
     ("Profile “{p}” saved", "Profil „{p}“ gespeichert"),
     ("Profiles", "Profile"),
@@ -182,7 +182,6 @@ pub const GERMAN: [(str, str); 238] = [
     ("Take off the record", "Platte abnehmen"),
     ("Take out the CD", "CD herausnehmen"),
     ("Take out the cassette", "Kassette entnehmen"),
-    ("Take the client ID from the original KAYATO app", "Client-ID der ursprünglichen KAYATO-App übernehmen"),
     ("That does not look like an access token", "Das sieht nicht nach einem Zugriffstoken aus"),
     ("The PDL-50 is off.", "Der PDL-50 ist aus."),
     ("The app’s curve to a Pioneer GR-777 by remote control codes", "Kurve der App per Fernbedienungscode an einen Pioneer GR-777"),
@@ -190,7 +189,6 @@ pub const GERMAN: [(str, str); 238] = [
     ("The device has no such channel", "Das Gerät hat diesen Kanal nicht"),
     ("The device is not there", "Das Gerät ist nicht da"),
     ("The input cannot be opened", "Der Eingang lässt sich nicht öffnen"),
-    ("The original KAYATO app has no Spotify ID on this Mac", "Die ursprüngliche KAYATO-App hat auf diesem Mac keine Spotify-ID"),
     ("The picture cannot be read", "Das Bild lässt sich nicht lesen"),
     ("The search in the app needs a key of your own for the YouTube Data API v3 (console.cloud.google.com). Without one it opens in the browser; a pasted link always works.", "Die Suche in der App braucht einen eigenen Schlüssel für die YouTube Data API v3 (console.cloud.google.com). Ohne Schlüssel öffnet sie sich im Browser; ein eingefügter Link geht immer."),
     ("This side is empty: REC and PLAY record", "Diese Seite ist leer: REC und PLAY nehmen auf"),

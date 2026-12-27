@@ -1,4 +1,4 @@
-# Bakes the original's type styles (weight, outline, slant, letter spacing) into font files for the app.
+# Bakes the type styles of the fronts (weight, outline, slant, letter spacing) into font files for the app.
 from fontTools.ttLib import TTFont
 from fontTools.varLib import instancer
 from fontTools.pens.ttGlyphPen import TTGlyphPen
@@ -22,7 +22,7 @@ def shaped(gs,n,stroke,skew,sx=1,dx=0,em=1000):
     p.convertConicsToQuads()
     t=TTGlyphPen(None); p.draw(Cu2QuPen(t,em/1000,reverse_direction=False)); g=t.glyph(); return g
 def extra(f,em):
-    # signs that the face lacks and the original takes from another one
+    # signs that the face lacks and the fronts take from another one
     def tri(pts,dy=0):
         t=TTGlyphPen(None); t.moveTo(pts[0]); [t.lineTo(q) for q in pts[1:]]; t.closePath(); return t.glyph()
     k=em/1000; c=[(round((300+230*math.cos(a*math.pi/12))*k),round((330-230*math.sin(a*math.pi/12))*k)) for a in range(24)]

@@ -35,7 +35,6 @@ pub enum Ear {
     /// All liked songs, or those played lately.
     Whole { kind: spotify.Kind }
     SignIn
-    Adopt
     SignOut
     Speaker { i: u64 }
 }
@@ -71,7 +70,6 @@ pub fn Rack.listen(mut s: Rack, move e: Ear) {
             if !s.music.has_client && id.len() != 32 { s.music.note = "The client ID has 32 characters"; return }
             s.music.asks.push(.SignIn { client: move id })
         },
-        .Adopt => s.music.asks.push(.Adopt),
         .SignOut => s.music.asks.push(.SignOut),
         .Speaker { i } => { if i < s.music.speakers.len() { s.music.asks.push(.Choose { speaker: s.music.speakers[i].clone() }) } },
     }
@@ -220,7 +218,6 @@ pub fn account_part(mut v: ui.View<Msg>, s: Rack, key: ui.StyleId, chosen: ui.St
     if !m.signed_in {
         if !m.has_client {
             v.text_box("why", w.t("Spotify Premium and a client ID from developer.spotify.com are needed."), .Fill, .Hug, quiet)
-            v.button_box("adopt", w.t("Take the client ID from the original KAYATO app"), .Fill, .Fixed { pt: 32.0 }, key, .Music { ear: .Adopt })
             v.text_field("client", w.t("Client ID"), m.client, ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: field }, |move c| .Music { ear: .Client { change: move c } })
         }
         v.button_box("signin", if m.busy { w.t("Waiting for the browser…") } else { w.t("Sign in with the browser") }, .Fill, .Fixed { pt: 32.0 }, key, .Music { ear: .SignIn })

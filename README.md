@@ -8,10 +8,21 @@ amplifier, drawn like real units and connected like real units. A native macOS a
 
 ![The whole stack](docs/images/stack.webp)
 
-It is a rewrite of [KAYATO Stereo System](https://github.com/ringind/kayato-stereo-system), which runs on Electron. This
-app does not need the original and does not change it; both can be installed side by side.
+## Highlights
 
-[Units](#units) · [Installing](#installing) · [Permissions](#permissions) · [Architecture](#architecture) ·
+- **A turntable in 3D.** Modelled down to the arm bearing, lit on the graphics card, moved at every screen refresh. Open
+  the cover, lead the arm by hand, and it catches at the beginning of a title.
+- **Spotify in every player.** Playlists become records, albums become CDs, songs go into the practice player. The needle
+  decides where the song starts.
+- **Real signal paths.** Source, record selector, equalizer loop, tone controls, speakers: what you switch is what you
+  hear. The sound of other Mac apps can run through the stack too.
+- **A cassette deck that records.** Whatever the selector sends becomes an MP3 with 320 kbit/s, by an encoder written in Blood.
+- **Practising with A-B loops.** Pitch and tempo apart from each other, for Spotify, your own files and YouTube.
+- **Records leaning at the wall.** The last ten covers stand beside the stack, true to scale, ready to be put on again.
+- **It steers real hi-fi units.** Infrared and switched sockets through Home Assistant.
+- **One native program.** No server of its own, no data collection. The stack stands on the desktop without a window frame, sharp at every size.
+
+[Highlights](#highlights) · [Units](#units) · [Installing](#installing) · [Permissions](#permissions) · [Architecture](#architecture) ·
 [Error handling](#error-handling) · [FAQ](#faq) · [Developing](#developing)
 
 ## Units
@@ -146,7 +157,7 @@ The rule: the stack goes on playing, the message says what to do, and nothing is
 | Not signed in to Spotify | ⚙ → Spotify → Sign in with the browser |
 | Open the Spotify app on this Mac and play something for a moment | Spotify Connect does not know the device yet. Do what it says, then try again |
 | Spotify: sign out and in again, this needs a wider permission | The sign-in is older than the function. Sign out and in once under ⚙ |
-| Port 8765 is in use … | Another program uses the port of the sign-in, often the original KAYATO app. Quit it during the sign-in |
+| Port 8765 is in use … | Another program uses the port of the sign-in. Quit it during the sign-in |
 | Spotify sign-in was refused / took too long | Check client ID and redirect URI, then sign in again |
 | TuneIn does not answer / No stream | The directory or the station cannot be reached. Try another station |
 | Home Assistant not reachable | Check address and network, and the Local Network permission |
@@ -176,10 +187,13 @@ whether the Spotify app itself is muted.
 Network. If it is on already, switch it off and on again: after an update macOS often takes the app for a new one.
 
 **Which commands must Home Assistant know?** The app sends learned commands through `remote.send_command` with the
-devices `pd7700`, `gr777` and `z5500`. The names and a file with the codes are in the
-[original project](https://github.com/ringind/kayato-stereo-system/blob/main/docs/ir-control.md).
+devices `pd7700`, `gr777` and `z5500`. Learn them in Home Assistant with `remote.learn_command` under these names:
 
-**An old profile does not switch the units on and off.** Profiles from before 0.9.0 do not hold that yet. Save it again once.
+| Device | Commands |
+|---|---|
+| `pd7700` | `play`, `pause`, `stop`, `prev`, `next`, `num_1` … `num_9`, `num_10_0`, `num_gt10`, `clr`, `random`, `pgm`, `pgm_call` |
+| `gr777` | `eq_onoff`, `mem_a` … `mem_e`, `preset_program`; `…_down` and `…_up` for `b32`, `b63`, `b125`, `b250`, `b500`, `b1k`, `b2k`, `b4k`, `b8k`, `b16k` |
+| `z5500` | `power`, `test`, `direct`, `optical`, `coax`, `effect`, `settings`, `mute`; `…_up` and `…_down` for `sub`, `center`, `surround`, `vol` |
 
 **May I record Spotify?** Spotify's terms forbid it. The deck is meant for your own files and other sources you may record.
 
@@ -207,11 +221,6 @@ so start the app, not the bare program. `tools/bundle.sh release` signs it ad ho
 Pictures without a screen: `KAYATO_TALL=1 KAYATO_ASSETS=$PWD/app/assets build/kayato --headless-render out.png --frames 30`.
 `KAYATO_TALL=1` leaves out the kept settings; `KAYATO_ZOOM`, `KAYATO_LANG`, `KAYATO_MENU` and `KAYATO_SHOW` choose what is seen.
 The pictures in this file were made like this; the songs in them are invented.
-
-## Differences from the original
-
-- An artist's best known titles come from Spotify's search, because Spotify removed the list for them in 2026.
-- The key rows HEAVY to FLAT of the GR-777 stand a little lower, further from the display.
 
 ## Licence
 

@@ -8,10 +8,23 @@ und Verstärker, gezeichnet wie echte Geräte und verkabelt wie echte Geräte. E
 
 ![Die ganze Anlage](docs/images/stack.webp)
 
-Sie ist eine Neufassung von [KAYATO Stereo System](https://github.com/ringind/kayato-stereo-system), das auf Electron
-läuft. Diese App braucht das Original nicht und verändert es nicht; beide können nebeneinander installiert sein.
+## Highlights
 
-[Geräte](#geräte) · [Installieren](#installieren) · [Freigaben](#freigaben) · [Architektur](#architektur) ·
+- **Ein Plattenspieler in 3D.** Bis zum Armlager modelliert, auf der Grafikkarte beleuchtet, bei jedem Bildwechsel
+  bewegt. Haube öffnen, den Arm von Hand führen, und er rastet am Anfang eines Titels ein.
+- **Spotify in jedem Abspielgerät.** Playlists werden zu Platten, Alben zu CDs, Songs kommen in den Übungsplayer. Die Nadel
+  entscheidet, wo der Song beginnt.
+- **Echte Signalwege.** Quelle, Aufnahmewähler, Equalizer-Schleife, Klangregler, Lautsprecher: Was du schaltest, hörst
+  du. Auch der Ton anderer Mac-Apps kann durch die Anlage laufen.
+- **Ein Kassettendeck, das aufnimmt.** Was der Wahlschalter schickt, wird zur MP3 mit 320 kbit/s, mit einem in Blood
+  geschriebenen Encoder.
+- **Üben mit A-B-Schleifen.** Tonhöhe und Tempo unabhängig voneinander, für Spotify, eigene Dateien und YouTube.
+- **Platten an der Wand.** Die letzten zehn Cover lehnen maßstabsgerecht neben der Anlage und lassen sich wieder auflegen.
+- **Steuert echte Hi-Fi-Geräte.** Infrarot und geschaltete Steckdosen über Home Assistant.
+- **Ein natives Programm.** Kein eigener Server, keine Datensammlung. Die Anlage steht ohne Fensterrahmen
+  auf dem Schreibtisch, scharf in jeder Größe.
+
+[Highlights](#highlights) · [Geräte](#geräte) · [Installieren](#installieren) · [Freigaben](#freigaben) · [Architektur](#architektur) ·
 [Fehlerbehandlung](#fehlerbehandlung) · [FAQ](#faq) · [Entwickeln](#entwickeln)
 
 ## Geräte
@@ -148,7 +161,7 @@ Die Regel: Die Anlage spielt weiter, die Meldung sagt, was zu tun ist, und nicht
 | Nicht bei Spotify angemeldet | ⚙ → Spotify → Im Browser anmelden |
 | Bitte die Spotify-App auf diesem Mac öffnen und kurz etwas abspielen | Spotify Connect kennt das Gerät noch nicht. Der Meldung folgen, dann noch einmal versuchen |
 | Spotify: bitte ab- und wieder anmelden, dafür ist eine weitere Berechtigung nötig | Die Anmeldung ist älter als die Funktion. Unter ⚙ einmal ab- und wieder anmelden |
-| Port 8765 ist belegt … | Ein anderes Programm benutzt den Port der Anmeldung, oft die ursprüngliche KAYATO-App. Während der Anmeldung beenden |
+| Port 8765 ist belegt … | Ein anderes Programm benutzt den Port der Anmeldung. Dieses während der Anmeldung beenden |
 | Die Spotify-Anmeldung wurde abgelehnt / hat zu lange gedauert | Client-ID und Redirect URI prüfen, dann neu anmelden |
 | TuneIn antwortet nicht / Kein Stream gefunden | Das Verzeichnis oder der Sender ist nicht erreichbar. Einen anderen Sender versuchen |
 | Home Assistant nicht erreichbar | Adresse und Netz prüfen, dazu die Freigabe „Lokales Netzwerk“ |
@@ -180,11 +193,13 @@ Blood** einschalten. Ist es schon an, einmal aus- und wieder einschalten: Nach e
 eine neue.
 
 **Welche Befehle muss Home Assistant kennen?** Die App schickt gelernte Befehle über `remote.send_command` mit den Geräten
-`pd7700`, `gr777` und `z5500`. Die Namen und eine Datei mit den Codes stehen im
-[Originalprojekt](https://github.com/ringind/kayato-stereo-system/blob/main/docs/ir-control.md).
+`pd7700`, `gr777` und `z5500`. In Home Assistant werden sie mit `remote.learn_command` unter diesen Namen angelernt:
 
-**Ein altes Profil schaltet die Geräte nicht ein und aus.** Profile aus der Zeit vor 0.9.0 enthalten das noch nicht.
-Einmal neu speichern.
+| Gerät | Befehle |
+|---|---|
+| `pd7700` | `play`, `pause`, `stop`, `prev`, `next`, `num_1` … `num_9`, `num_10_0`, `num_gt10`, `clr`, `random`, `pgm`, `pgm_call` |
+| `gr777` | `eq_onoff`, `mem_a` … `mem_e`, `preset_program`; `…_down` und `…_up` für `b32`, `b63`, `b125`, `b250`, `b500`, `b1k`, `b2k`, `b4k`, `b8k`, `b16k` |
+| `z5500` | `power`, `test`, `direct`, `optical`, `coax`, `effect`, `settings`, `mute`; `…_up` und `…_down` für `sub`, `center`, `surround`, `vol` |
 
 **Darf ich Spotify aufnehmen?** Die Bedingungen von Spotify verbieten es. Das Deck ist für eigene Dateien und andere
 Quellen gedacht, die du aufnehmen darfst.
@@ -213,11 +228,6 @@ die App starten, nicht das nackte Programm. `tools/bundle.sh release` signiert s
 Bilder ohne Bildschirm: `KAYATO_TALL=1 KAYATO_ASSETS=$PWD/app/assets build/kayato --headless-render out.png --frames 30`.
 `KAYATO_TALL=1` lässt die gemerkten Einstellungen weg; `KAYATO_ZOOM`, `KAYATO_LANG`, `KAYATO_MENU` und `KAYATO_SHOW`
 bestimmen, was zu sehen ist. Die Bilder in dieser Datei sind so entstanden; die Songs darin sind erfunden.
-
-## Unterschiede zum Original
-
-- Die bekanntesten Titel eines Künstlers kommen aus der Suche von Spotify, weil Spotify die Liste dafür 2026 entfernt hat.
-- Die Tastenreihen HEAVY bis FLAT am GR-777 sitzen etwas tiefer, weiter weg vom Display.
 
 ## Lizenz
 

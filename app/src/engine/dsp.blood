@@ -56,7 +56,7 @@ pub fn copy(mut dst: [f32], src: [f32]) { for i in 0..dst.len { dst[i] = src[i] 
 @derive(Copy, Eq)
 pub enum Shape { Low, High, Band, LowShelf, HighShelf, Peak }
 
-/// A second-order filter with the formulas browsers use, so the curves match the original app.
+/// A second-order filter with the formulas of the Web Audio API.
 pub struct Filter {
     priv b0: f32 = 1.0, priv b1: f32 = 0.0, priv b2: f32 = 0.0, priv a1: f32 = 0.0, priv a2: f32 = 0.0,
     priv z: [f32; 4] = [0.0, 0.0, 0.0, 0.0],
@@ -279,7 +279,7 @@ pub fn Player.run(mut p: Player, clips: Vec<Clip>, mut out: [f32]) {
     }
 }
 
-/// Changes the pitch and keeps the tempo (synchronised overlap-add, as in the original's worklet): a read
+/// Changes the pitch and keeps the tempo (synchronised overlap-add): a read
 /// head glides through a delay line; when it runs out of room it jumps to the spot that matches best.
 pub struct Shifter {
     priv buf: Vec<f32> = [], priv mono: Vec<f32> = [], priv ref_: Vec<f32> = [],

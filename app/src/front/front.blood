@@ -101,7 +101,7 @@ pub fn Dial.fit(d: Dial, to: f32) -> f32 {
     if d.detent && std.f32.abs(x - 0.5) < 0.025 { 0.5 } else { x }
 }
 
-/// The units, top to bottom as in the original stack. `Slim` is the amplifier in its compact view.
+/// The units, top to bottom. `Slim` is the amplifier in its compact view.
 @derive(Copy, Eq, Show)
 pub enum Unit { Tt, Eq, Tuner, Cd, Deck, Lt, Np, Zs, Amp, Slim }
 

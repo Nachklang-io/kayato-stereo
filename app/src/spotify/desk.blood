@@ -4,8 +4,6 @@ namespace spotify
 pub enum Ask {
     /// The application's number from developer.spotify.com, then the sign-in in the browser.
     SignIn { client: str }
-    /// Signs in with the number that the original KAYATO app was given; nothing else is read from its file.
-    Adopt
     SignOut
     Library { kind: Kind }
     Search { kind: Kind, words: str }
@@ -50,7 +48,7 @@ pub fn Desk.new(home: str) -> Desk { Desk { home: home.clone() } }
 @derive(std.Json)
 priv struct Keep { client: str = "", access: str = "", refresh: str = "", until: i64 = 0, speaker_id: str = "", speaker: str = "" }
 
-priv struct Helper { keep: Keep, file: str, old: str = "", pilot: Pilot = Pilot {}, speaker_id: str = "", tried: f64 = -100.0 }
+priv struct Helper { keep: Keep, file: str, pilot: Pilot = Pilot {}, speaker_id: str = "", tried: f64 = -100.0 }
 
 struct Trouble { text: str }
 
@@ -128,7 +126,7 @@ priv fn Helper.sign_in(mut h: Helper, desk: std.sync.Shared<std.sync.Mutex<Desk>
     let secret = std.enc.base64_str(std.sys.Random.bytes(48) catch { _ => fail Trouble { text: "No random numbers" } }, .UrlNoPad)
     let state = std.enc.base64_str(std.sys.Random.bytes(16) catch { _ => fail Trouble { text: "No random numbers" } }, .UrlNoPad)
     let proof = std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(secret).view_of()), .UrlNoPad)
-    let door = std.sys.Net.listen(std.sys.SocketAddr.localhost(8765), std.sys.ListenOptions {}) catch { _ => fail Trouble { text: "Port 8765 is in use. Quit the original KAYATO app and sign in again" } }
+    let door = std.sys.Net.listen(std.sys.SocketAddr.localhost(8765), std.sys.ListenOptions {}) catch { _ => fail Trouble { text: "Port 8765 is in use by another app. Quit it and sign in again" } }
     defer std.sys.Net.close_quiet(move door)
     std.sys.Net.set_nonblocking(door, true) catch { _ => {} }
     host.open_url("https://accounts.spotify.com/authorize?response_type=code&code_challenge_method=S256&client_id=${escape(h.keep.client)}&redirect_uri=${escape(REDIRECT)}&code_challenge=${proof}&state=${state}&scope=${escape(SCOPES)}")
@@ -216,14 +214,6 @@ priv fn Helper.list(mut h: Helper, path0: str, kind: Kind, most: u64) -> Vec<Ent
 priv fn Helper.serve(mut h: Helper, move ask: Ask, desk: std.sync.Shared<std.sync.Mutex<Desk>>) needs { host.Sys, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random } fails { Trouble } {
     match move ask {
         .SignIn { client } => { if !client.is_empty() { h.keep.client = move client; h.save() }; h.sign_in(desk)? },
-        .Adopt => {
-            let raw = std.sys.Fs.read(h.old) catch { _ => fail Trouble { text: "The original KAYATO app has no Spotify ID on this Mac" } }
-            let id = std.json.Cursor.new(raw).str_or("cid", "") catch { _ => "" }
-            if id.is_empty() { fail Trouble { text: "The original KAYATO app has no Spotify ID on this Mac" } }
-            h.keep.client = move id
-            h.save()
-            h.sign_in(desk)?
-        },
         .SignOut => { h.keep.access = ""; h.keep.refresh = ""; h.keep.until = 0; h.save() },
         .Library { kind } => {
             let list = if kind == .Artist { [] } else { h.list(match kind { .Album => "/me/albums?limit=50", .Playlist => "/me/playlists?limit=50", _ => "/me/tracks?limit=50&market=from_token" }, kind, 300)? }
@@ -292,7 +282,7 @@ priv fn Helper.steer(mut h: Helper, wish: Option<Wish>, desk: std.sync.Shared<st
 /// Serves the window and steers Spotify until the program ends.
 pub fn help(desk: std.sync.Shared<std.sync.Mutex<Desk>>) needs { host.Sys, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random } {
     let home = std.sync.Shared.with_mutex(desk) { mut d => d.home.clone() }
-    let h = Helper { keep: Keep {}, file: if home.is_empty() { "" } else { "${home}/Library/Application Support/KAYATO Blood/spotify.json" }, old: "${home}/.kayato-stereo-system/spotify.json" }
+    let h = Helper { keep: Keep {}, file: if home.is_empty() { "" } else { "${home}/Library/Application Support/KAYATO Blood/spotify.json" } }
     if (try std.sys.Fs.read(h.file)) is .Ok(raw) { h.keep = std.json.decode_bytes<Keep>(raw) catch { _ => Keep {} } }
     loop {
         let quit = false

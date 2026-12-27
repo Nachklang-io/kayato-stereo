@@ -1,5 +1,4 @@
-/// The measured geometry of every unit front, in the 1140-point coordinates of the original stack.
-/// Generated from the original page by tools/front.py; do not edit by hand.
+/// The measured geometry of every unit front, in the 1140-point coordinates of the stack.
 namespace front
 
 pub const TT_H: f32 = 272.0
