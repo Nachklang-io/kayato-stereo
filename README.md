@@ -4,7 +4,7 @@
 
 A hi-fi stack for the Mac: turntable, equalizer, tuner, CD player, cassette deck, practice player, network player and
 amplifier, drawn like real units and connected like real units. A native macOS app, written in
-[Blood](https://github.com/anomalyco/blood). Version 0.9.0.
+[Blood](https://github.com/anomalyco/blood). Version 0.9.1.
 
 ![The whole stack](docs/images/stack.webp)
 
@@ -58,7 +58,7 @@ after a restart; nothing starts by itself.
 
 You need a Mac with Apple silicon and macOS 15 or later.
 
-1. Download `KAYATO-Blood-0.9.0.dmg` from [Releases](../../releases), open it and drag **KAYATO Blood** onto **Applications**.
+1. Download `KAYATO-Blood-0.9.1.dmg` from [Releases](../../releases), open it and drag **KAYATO Blood** onto **Applications**.
 2. The app is signed ad hoc and **not notarised by Apple**. On the first start macOS says that it cannot check the app.
    Choose **Done**, open **System Settings → Privacy & Security**, click **Open Anyway** next to the message about
    KAYATO Blood and confirm. This is needed once per version.

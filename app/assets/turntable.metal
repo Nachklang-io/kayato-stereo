@@ -32,7 +32,7 @@ static inline float depth_at(Depths t, float2 uv) { return t.sample(smooth_print
 #define PARTS 11    // five places of four rows: at, x, y, z
 #define PANES 31    // five panes of the cover: corner and length, side and width, side, direction
 #define CUTS 51     // radii at which the titles begin
-#define MISC 59     // record on the platter, radius of the record, side B faces up, 0
+#define MISC 59     // record on the platter, radius of the record, side B faces up, 1 = the grooves are averaged within a pixel
 #define ROWS 60
 
 constant float WIDE = 420, DEEP = 340, HUB_X = 169, HUB_Z = 154, STRIP = 26.5, STRIP_Y = -1.2, ARM_X = 360, ARM_Z = 63, STICK_Z = 68;
@@ -311,7 +311,17 @@ vertex Spot corner_place(uint i [[vertex_id]], const device Corner *v [[buffer(0
 fragment float4 solid(Spot s [[stage_in]], LOOK u [[buffer(1)]], constant uint &part [[buffer(2)]], Depths map [[texture(0)]], Picture art [[texture(1)]], Picture under [[texture(2)]], Picture sticker [[texture(3)]], Picture strip [[texture(4)]]) {
     float3 n = normalize(s.n), see = normalize(s.p - u[EYE].xyz);
     float light = reach(u, map, s.p + n * 0.7, hash2(s.at.x, s.at.y));
-    return float4(colour(u, s.skin, s.p, n, see, s.local, light, art, under, sticker, strip), 1) * (part == 3 ? u[DISC].w : 1);
+    float3 c = 0;
+    if (part == 3 && u[MISC].w > 0.5) {
+        // smoothed edges do not help inside a surface: on coarse pixels the grooves are the mean of four places
+        float3 px = dfdx(s.p), py = dfdy(s.p), lx = dfdx(s.local), ly = dfdy(s.local);
+        const float2 o[4] = { {-0.125, -0.375}, {0.375, -0.125}, {-0.375, 0.125}, {0.125, 0.375} };
+        for (int i = 0; i < 4; i++) {
+            float3 p = s.p + px * o[i].x + py * o[i].y;
+            c += colour(u, s.skin, p, n, normalize(p - u[EYE].xyz), s.local + lx * o[i].x + ly * o[i].y, light, art, under, sticker, strip) / 4;
+        }
+    } else c = colour(u, s.skin, s.p, n, see, s.local, light, art, under, sticker, strip);
+    return float4(c, 1) * (part == 3 ? u[DISC].w : 1);
 }
 // the shadow map: the model as the main light sees it
 vertex float4 corner_shade(uint i [[vertex_id]], const device Corner *v [[buffer(0)]], LOOK u [[buffer(1)]], constant uint &part [[buffer(2)]]) {

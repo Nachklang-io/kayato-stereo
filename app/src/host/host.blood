@@ -24,7 +24,7 @@ pub shareable extern service Sys {
     fn stage_open(program: [u8]) -> i32 = "kayato_stage_open";
     fn stage_mesh(part: u32, corners: [f32]) = "kayato_stage_mesh";
     fn stage_picture(slot: u32, rgba: [u8], w: u32, h: u32) = "kayato_stage_picture";
-    fn stage_place(box: [f64]) = "kayato_stage_place";
+    fn stage_place(box: [f64], rate: u32) = "kayato_stage_place";
     fn stage_changes() -> u64 = "kayato_stage_changes";
     fn stage_next() -> i32 = "kayato_stage_next";
     fn stage_draw(look: [f32]) = "kayato_stage_draw";

@@ -1,7 +1,7 @@
 /// The German texts.
 namespace words
 
-pub const GERMAN: [(str, str); 236] = [
+pub const GERMAN: [(str, str); 239] = [
     (" of {n}", " von {n}"),
     (" · active now", " · jetzt aktiv"),
     (" · not in the programme", " · nicht im Programm"),
@@ -27,6 +27,7 @@ pub const GERMAN: [(str, str); 236] = [
     ("Artist and album", "Künstler und Album"),
     ("Artists", "Künstler"),
     ("Asking Spotify…", "Frage Spotify…"),
+    ("At most 60 pictures a second", "Höchstens 60 Bilder pro Sekunde"),
     ("Automatic", "Automatisch"),
     ("Back", "Zurück"),
     ("Band change", "Bandwechsel"),
@@ -136,6 +137,7 @@ pub const GERMAN: [(str, str); 236] = [
     ("Save", "Speichern"),
     ("Save the current arrangement as a profile…", "Aktuelle Anordnung als Profil speichern…"),
     ("Saved.", "Gespeichert."),
+    ("Saves graphics power on screens with 120 Hz; movements are a little less smooth.", "Spart Grafikleistung an Bildschirmen mit 120 Hz; Bewegungen sind etwas weniger geschmeidig."),
     ("Search", "Suchen"),
     ("Search Spotify", "Spotify durchsuchen"),
     ("Search for an artist", "Künstler suchen"),
@@ -204,6 +206,7 @@ pub const GERMAN: [(str, str); 236] = [
     ("Turn the cassette over", "Kassette umdrehen"),
     ("Turn the record over", "Platte wenden"),
     ("Turntable PL-333", "Plattenspieler PL-333"),
+    ("Turntable", "Plattenspieler"),
     ("Unit is set to {m}", "Gerät steht auf {m}"),
     ("Unit logo", "Gerätelogo"),
     ("Unit: EQUALIZER is {v}", "Gerät: EQUALIZER steht {v}"),

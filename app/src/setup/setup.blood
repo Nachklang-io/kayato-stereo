@@ -83,6 +83,8 @@ pub struct Settings {
     pod: pod.Memory = pod.Memory {}, eq_unit: eq.Unit = eq.Unit {},
     net: netplay.Memory = netplay.Memory {},
     units: Units = Units {}, media: Media = Media {}, on_top: bool = false,
+    /// The turntable is drawn at most 60 times a second.
+    slow_pictures: bool = false,
     /// How loud each input of the amplifier was, in dB, for the matching.
     levels: Vec<f64> = [],
     profiles: Vec<Profile> = [],

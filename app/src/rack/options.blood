@@ -19,6 +19,7 @@ pub enum Opt {
     OwnLogoOff
     MacSound
     Wall
+    SlowPictures
     Choose { aim: Aim }
     /// A line of the list that is open for an [[Aim]].
     Take { i: u64 }
@@ -67,6 +68,7 @@ pub fn Rack.option(mut s: Rack, o: Opt) {
         .OwnLogoOff => { s.set.own_logo = false; s.logo_changed = true },
         .MacSound => { s.set.mac_sound = !s.set.mac_sound },
         .Wall => { s.show_wall = !s.show_wall },
+        .SlowPictures => { s.set.slow_pictures = !s.set.slow_pictures },
         .Choose { aim } => {
             s.options.aim = aim; s.options.devices = []
             s.menu = .Devices
@@ -323,6 +325,10 @@ pub fn settings_panel(mut v: ui.View<Msg>, s: Rack) {
         head(mut v, k, "logo", w.t("Unit logo"))
         choice(mut v, k, "ownlogo", w.t("Choose your own logo…"), "PNG/WebP/SVG · 1040 × 160 px", .Logo)
         if c.own_logo { choice(mut v, k, "stdlogo", w.t("Standard logo (KAYATO)"), "", .OwnLogoOff) }
+
+        head(mut v, k, "pictures", w.t("Turntable"))
+        choice(mut v, k, "slow", mark(c.slow_pictures, w.t("At most 60 pictures a second")), "", .SlowPictures)
+        v.text_box("slownote", w.t("Saves graphics power on screens with 120 Hz; movements are a little less smooth."), .Fill, .Hug, k.quiet)
 
         head(mut v, k, "covers", w.t("Covers"))
         choice(mut v, k, "wall", mark(s.show_wall, w.t("Sleeves lean at the wall")), "", .Wall)

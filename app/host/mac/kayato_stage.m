@@ -14,7 +14,6 @@ double kayato_clock(void) { return CACurrentMediaTime(); }
 #define LOOKS 60 // rows of four numbers
 #define MAP 2048
 #define DISC 3
-#define LOOKS_AT_ONCE 4 // samples a pixel
 
 @interface KayatoStageView : NSView
 @end
@@ -35,6 +34,10 @@ static NSUInteger g_corners[PARTS];
 static id<MTLTexture> g_picture[SLOTS], g_map, g_many, g_depth, g_light;
 static id<CAMetalDrawable> g_next;
 static _Atomic uint64_t g_changes;
+static _Atomic uint32_t g_rate; // most pictures a second; 0 = as many as the screen shows
+static _Atomic bool g_covered; // nobody can see the window
+static _Atomic bool g_coarse; // a plain screen: the grooves are finer than its pixels
+static NSUInteger g_samples = 4; // edges of the model are smoothed over so many samples a pixel
 static NSLock *g_lock; // pictures come from the main thread while the other one draws
 
 static id<MTLRenderPipelineState> way(id<MTLLibrary> l, NSString *corner, NSString *colour, bool blend, MTLPixelFormat to, NSUInteger samples, bool deep, NSError **e) {
@@ -65,13 +68,15 @@ int32_t kayato_stage_open(const uint8_t *program, size_t program_len) {
     NSWindow *w = kayato_main_window();
     g_card = MTLCreateSystemDefaultDevice();
     if (!w || !g_card) return 0;
+    // the coarser pixels of a plain screen need the finer edges
+    if (w.backingScaleFactor < 2 && [g_card supportsTextureSampleCount:8]) g_samples = 8;
     @autoreleasepool {
         NSError *e = nil;
         id<MTLLibrary> l = [g_card newLibraryWithSource:[[NSString alloc] initWithBytes:program length:program_len encoding:NSUTF8StringEncoding] options:nil error:&e];
         if (l) {
-            g_solid = way(l, @"corner_place", @"solid", false, MTLPixelFormatRGBA16Float, LOOKS_AT_ONCE, true, &e);
-            g_clear = way(l, @"corner_place", @"solid", true, MTLPixelFormatRGBA16Float, LOOKS_AT_ONCE, true, &e);
-            g_glass = way(l, @"corner_pane", @"glass", true, MTLPixelFormatRGBA16Float, LOOKS_AT_ONCE, true, &e);
+            g_solid = way(l, @"corner_place", @"solid", false, MTLPixelFormatRGBA16Float, g_samples, true, &e);
+            g_clear = way(l, @"corner_place", @"solid", true, MTLPixelFormatRGBA16Float, g_samples, true, &e);
+            g_glass = way(l, @"corner_pane", @"glass", true, MTLPixelFormatRGBA16Float, g_samples, true, &e);
             g_shade = way(l, @"corner_shade", nil, false, MTLPixelFormatInvalid, 1, true, &e);
             g_finish = way(l, @"corner_all", @"finish", false, MTLPixelFormatBGRA8Unorm, 1, false, &e);
         }
@@ -128,10 +133,13 @@ void kayato_stage_picture(uint32_t slot, const uint8_t *rgba, size_t len, uint32
         atomic_fetch_add(&g_changes, 1);
     }
 }
-void kayato_stage_place(const double *box, size_t box_len) {
+void kayato_stage_place(const double *box, size_t box_len, uint32_t rate) {
     if (!g_view || box_len < 4) return;
+    atomic_store(&g_rate, rate);
+    atomic_store(&g_covered, !(g_view.window.occlusionState & NSWindowOcclusionStateVisible));
     NSRect all = g_view.superview.bounds, r = NSMakeRect(NSMidX(all) + box[0] - box[2] / 2, box[1], box[2], box[3]);
-    CGFloat dots = MAX(2, g_view.window.backingScaleFactor); // a plain screen gets twice as many as it has, and smoother edges for it
+    CGFloat dots = MAX(1, g_view.window.backingScaleFactor);
+    atomic_store(&g_coarse, dots < 2);
     CGSize size = CGSizeMake(MAX(1, round(r.size.width * dots)), MAX(1, round(r.size.height * dots)));
     // against what was asked for last: the view and the layer may keep it rounded, and setting the size anew throws
     // all pictures of the layer away
@@ -150,6 +158,7 @@ void kayato_stage_place(const double *box, size_t box_len) {
 }
 uint64_t kayato_stage_changes(void) { return atomic_load(&g_changes); }
 int32_t kayato_stage_next(void) {
+    if (atomic_load(&g_covered)) return 0;
     @autoreleasepool {
         g_next = g_layer.drawableSize.width > 8 ? [g_layer nextDrawable] : nil;
         return g_next != nil;
@@ -162,8 +171,8 @@ void kayato_stage_draw(const float *look, size_t len) {
         g_next = nil;
         NSUInteger w = to.texture.width, h = to.texture.height;
         if (g_light.width != w || g_light.height != h) {
-            g_many = field(MTLPixelFormatRGBA16Float, w, h, LOOKS_AT_ONCE, false);
-            g_depth = field(MTLPixelFormatDepth32Float, w, h, LOOKS_AT_ONCE, false);
+            g_many = field(MTLPixelFormatRGBA16Float, w, h, g_samples, false);
+            g_depth = field(MTLPixelFormatDepth32Float, w, h, g_samples, false);
             g_light = field(MTLPixelFormatRGBA16Float, w, h, 1, true);
         }
         float rows[LOOKS * 4];
@@ -171,6 +180,7 @@ void kayato_stage_draw(const float *look, size_t len) {
         // the app counts in pixels of its own; the layer may have others
         float k = (float)w / rows[16];
         rows[7] *= k; rows[11] *= k; rows[15] *= k; rows[16] = (float)w; rows[17] = (float)h;
+        rows[59 * 4 + 3] = atomic_load(&g_coarse) ? 1 : 0;
         id<MTLCommandBuffer> c = [g_queue commandBuffer];
         [g_lock lock];
         id<MTLTexture> art[SLOTS];
@@ -250,7 +260,8 @@ void kayato_stage_draw(const float *look, size_t len) {
         [r setFragmentTexture:g_light atIndex:0];
         [r drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         [r endEncoding];
-        [c presentDrawable:to];
+        uint32_t rate = atomic_load(&g_rate);
+        if (rate) [c presentDrawable:to afterMinimumDuration:1.0 / rate]; else [c presentDrawable:to];
         [c commit];
     }
 }

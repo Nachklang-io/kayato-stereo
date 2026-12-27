@@ -145,7 +145,7 @@ void kayato_open_link(const uint8_t *url, size_t url_len) { kayato_fetch_close((
 int32_t kayato_stage_open(const uint8_t *program, size_t program_len) { (void)program; (void)program_len; return 0; }
 void kayato_stage_mesh(uint32_t part, const float *corners, size_t len) { (void)part; (void)corners; (void)len; }
 void kayato_stage_picture(uint32_t slot, const uint8_t *rgba, size_t len, uint32_t w, uint32_t h) { (void)slot; (void)rgba; (void)len; (void)w; (void)h; }
-void kayato_stage_place(const double *box, size_t box_len) { (void)box; (void)box_len; }
+void kayato_stage_place(const double *box, size_t box_len, uint32_t rate) { (void)box; (void)box_len; (void)rate; }
 uint64_t kayato_stage_changes(void) { return 0; }
 int32_t kayato_stage_next(void) { return 0; }
 void kayato_stage_draw(const float *look, size_t len) { (void)look; (void)len; }

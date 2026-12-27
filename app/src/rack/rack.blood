@@ -75,6 +75,8 @@ pub struct Rack {
     stepped: f64 = 0.0,
     /// The sleeves lean at the wall behind the stack.
     show_wall: bool = true,
+    /// The most room the turntable needs, worked out once.
+    tall: f32 = 0.0,
     zoom: f32 = 1.0,
     /// Space on the screen, in points.
     /// The window is only as large as it must be now. Off once it is on the screen: there it always has the room that the
@@ -189,7 +191,7 @@ priv fn Rack.finger_step(mut s: Rack, dt: f32) {
 }
 
 pub fn Rack.new() -> Rack {
-    let s = Rack { fronts: front.Fronts.load(), order: front.UNITS.to_vec() }
+    let s = Rack { fronts: front.Fronts.load(), order: front.UNITS.to_vec(), tall: tt.swing_height() }
     s.panel.turn("ttSize", 1.0)
     s.panel.turn("ttNoise", 0.5)
     for _ in 0..3u64 { s.set.speakers.push(setup.Device {}) }
@@ -383,7 +385,7 @@ pub fn Rack.hole(s: Rack, high: f32) -> f32 { std.f32.round(std.num.max(0.0, hig
 /// The window is as large as the stack; higher and wider for the open turntable.
 pub fn Rack.window(s: Rack) -> (f32, f32) {
     let up = !s.hidden[front.Unit.Tt.ix()] && (!s.snug || s.tt.m.open || !s.tt.m.still())
-    let high = s.units_high(if up { tt.swing_height() } else { s.tt.m.frame().h })
+    let high = s.units_high(if up { s.tall } else { s.tt.m.frame().h })
     // an even width, as the fronts have; a stack that is higher than the screen can be moved
     (std.f32.ceil((if up { tt.WIDE } else { 1160.0 }) * s.zoom * 0.5) * 2.0, high + (if s.tight() { 0.0 } else { BAR + 8.0 }))
 }

@@ -471,11 +471,11 @@ pub fn main() -> u8 {
             if s.staged {
                 let (m, since, changes) = (s.tt.m, s.stepped, s.paints.count)
                 std.sync.Shared.with_mutex(stage) { mut g => g.m = m; g.since = since; g.changes = changes; g.paint = paint_of(s.panel.look.finish); g.bright = s.panel.look.bright; g.ready = true }
-                let high = tt.swing_height()
+                let high = s.tall
                 let on = !s.hidden[front.Unit.Tt.ix()]
                 let k: f64 = if on { s.zoom.to_f64() } else { 0.0 }
                 let box: [f64; 4] = [0.0, (s.ground() + s.under_tt()).to_f64(), tt.WIDE.to_f64() * k, high.to_f64() * k]
-                host.Sys.stage_place(box)
+                host.Sys.stage_place(box, if s.set.slow_pictures { 60 } else { 0 })
             } else {
                 let moved = false
                 r.with_window(Win.Main) { mut w => moved = s.model.refresh(s.tt.m, mut w) }

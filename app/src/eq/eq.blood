@@ -61,6 +61,8 @@ pub struct Eq {
     priv rest: [f32; 22] = [0.0; 22],
     priv re: Vec<f32> = [],
     priv im: Vec<f32> = [],
+    /// The window over the samples, and the turns of the transform: worked out once.
+    priv shade: Vec<f32> = [], priv turn_s: Vec<f32> = [], priv turn_c: Vec<f32> = [],
 }
 pub fn Eq.new() -> Eq { Eq {} }
 
@@ -239,15 +241,27 @@ pub fn Eq.apply(mut q: Eq, mut e: engine.Equalizer) {
 const N: u64 = 4096
 /// Measures the spectrum of the last 4096 frames in octaves. Both channels go through one transform.
 pub fn Eq.listen(mut q: Eq, e: engine.Equalizer) {
-    if q.re.len() != N { q.re = Vec.filled(N, 0.0f32); q.im = Vec.filled(N, 0.0f32) }
-    for i in 0..N {
-        let a = 6.2831853 * i.to_f32() / N.to_f32()
-        let w = 0.42 - 0.5 * std.f32.cos(a) + 0.08 * std.f32.cos(2.0 * a)
-        let at = (e.spy_at + i * 2) % e.spy.len()
-        q.re[i] = e.spy[at] * w
-        q.im[i] = e.spy[at + 1] * w
+    if q.re.len() != N {
+        q.re = Vec.filled(N, 0.0f32); q.im = Vec.filled(N, 0.0f32)
+        for i in 0..N {
+            let a = 6.2831853 * i.to_f32() / N.to_f32()
+            q.shade.push(0.42 - 0.5 * std.f32.cos(a) + 0.08 * std.f32.cos(2.0 * a))
+        }
+        for i in 0..N / 2 {
+            let (s, c) = std.f32.sin_cos(-6.2831853 * i.to_f32() / N.to_f32())
+            q.turn_s.push(s); q.turn_c.push(c)
+        }
     }
-    transform(mut q.re, mut q.im)
+    let loud = false
+    for i in 0..N {
+        let at = (e.spy_at + i * 2) % e.spy.len()
+        let (l, r) = (e.spy[at], e.spy[at + 1])
+        if l != 0.0 || r != 0.0 { loud = true }
+        q.re[i] = l * q.shade[i]
+        q.im[i] = r * q.shade[i]
+    }
+    // silence has no spectrum: the lights only sink
+    if loud { transform(mut q.re, mut q.im, q.turn_s, q.turn_c) }
     let hz = engine.RATE.to_f32() / N.to_f32()
     let sums: [f32; 22] = [0.0; 22]
     for b in 0..10u64 {
@@ -270,8 +284,8 @@ pub fn Eq.listen(mut q: Eq, e: engine.Equalizer) {
         q.level[i] = std.num.clamp((db + range + 10.0) / range, 0.0, 1.0)
     }
 }
-/// Fast Fourier transform in place; the length is a power of two.
-priv fn transform(mut re: [f32], mut im: [f32]) {
+/// Fast Fourier transform in place; the length is a power of two, and `sn` and `cs` hold the turns for this length.
+priv fn transform(mut re: [f32], mut im: [f32], sn: [f32], cs: [f32]) {
     let n = re.len
     let j: u64 = 0
     for i in 1..n {
@@ -288,7 +302,7 @@ priv fn transform(mut re: [f32], mut im: [f32]) {
     while len <= n {
         let half = len / 2
         for k in 0..half {
-            let (s, c) = std.f32.sin_cos(-6.2831853 * k.to_f32() / len.to_f32())
+            let (s, c) = (sn[k * (n / len)], cs[k * (n / len)])
             let i = k
             while i < n {
                 let (x, y) = (re[i + half] * c - im[i + half] * s, re[i + half] * s + im[i + half] * c)

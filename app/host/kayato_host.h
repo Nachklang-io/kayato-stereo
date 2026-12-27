@@ -62,7 +62,7 @@ int32_t kayato_video_news(double *out, size_t out_len, uint8_t *name, size_t nam
 int32_t kayato_stage_open(const uint8_t *program, size_t program_len); // main thread, after kayato_window_dress; 0 = no graphics card, or the program is refused
 void kayato_stage_mesh(uint32_t part, const float *corners, size_t len); // eight numbers a corner; part 0 to 4
 void kayato_stage_picture(uint32_t slot, const uint8_t *rgba, size_t len, uint32_t w, uint32_t h); // slot 0 to 4
-void kayato_stage_place(const double *box, size_t box_len); // main thread: middle across from the window's middle, bottom, width, height in points
+void kayato_stage_place(const double *box, size_t box_len, uint32_t rate); // main thread: middle across from the window's middle, bottom, width, height in points; most pictures a second, 0 = as many as the screen shows
 uint64_t kayato_stage_changes(void); // counts changes of place, size and pictures
 int32_t kayato_stage_next(void); // waits for the next free picture; 0 = none now
 void kayato_stage_draw(const float *look, size_t len); // draws into it and shows it
