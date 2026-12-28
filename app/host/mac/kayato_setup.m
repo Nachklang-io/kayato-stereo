@@ -7,6 +7,7 @@
 #import <CoreAudio/CoreAudio.h>
 #import <Security/Security.h>
 #import <dlfcn.h>
+#import <os/lock.h>
 #import <stdatomic.h>
 #include "../kayato_host.h"
 
@@ -123,29 +124,30 @@ int32_t kayato_out_default(const uint8_t *uid, size_t uid_len) {
 // ---- second outputs
 typedef struct { AudioQueueRef q; AudioQueueBufferRef b[16]; dispatch_semaphore_t free; uint32_t count, next, bytes, filled; bool runs; } Side;
 static Side g_side[2];
+static os_unfair_lock g_side_lock[2] = { OS_UNFAIR_LOCK_INIT, OS_UNFAIR_LOCK_INIT }; // the sound thread only tries it
 static void side_done(void *user, AudioQueueRef q, AudioQueueBufferRef b) { (void)q; (void)b; dispatch_semaphore_signal(((Side *)user)->free); }
 int32_t kayato_side_open(uint32_t slot, const uint8_t *uid, size_t uid_len, uint32_t rate, uint32_t frames, uint32_t count) {
     if (slot > 1 || g_side[slot].q || count > 16) return -1;
     @autoreleasepool {
         Side *s = &g_side[slot];
+        os_unfair_lock_lock(&g_side_lock[slot]);
         AudioStreamBasicDescription f = {
             .mSampleRate = rate, .mFormatID = kAudioFormatLinearPCM, .mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
             .mBytesPerPacket = 8, .mFramesPerPacket = 1, .mBytesPerFrame = 8, .mChannelsPerFrame = 2, .mBitsPerChannel = 32,
         };
         s->free = dispatch_semaphore_create(0);
         OSStatus e = AudioQueueNewOutput(&f, side_done, s, NULL, NULL, 0, &s->q);
-        if (e) { s->q = NULL; return e; }
+        if (e) { s->q = NULL; os_unfair_lock_unlock(&g_side_lock[slot]); return e; }
         CFStringRef dev = (__bridge CFStringRef)text(uid, uid_len);
         e = AudioQueueSetProperty(s->q, kAudioQueueProperty_CurrentDevice, &dev, sizeof dev);
         s->bytes = frames * 8; s->count = count; s->next = 0; s->filled = 0; s->runs = false;
         for (uint32_t i = 0; !e && i < count; i++) { e = AudioQueueAllocateBuffer(s->q, s->bytes, &s->b[i]); if (!e) dispatch_semaphore_signal(s->free); }
+        os_unfair_lock_unlock(&g_side_lock[slot]);
         if (e) kayato_side_close(slot);
         return e;
     }
 }
-void kayato_side_push(uint32_t slot, const float *pcm, size_t len) {
-    if (slot > 1) return;
-    Side *s = &g_side[slot];
+static void side_push(Side *s, const float *pcm, size_t len) {
     if (!s->q || len * 4 != s->bytes || dispatch_semaphore_wait(s->free, DISPATCH_TIME_NOW)) return;
     AudioQueueBufferRef b = s->b[s->next];
     s->next = (s->next + 1) % s->count;
@@ -154,10 +156,18 @@ void kayato_side_push(uint32_t slot, const float *pcm, size_t len) {
     if (AudioQueueEnqueueBuffer(s->q, b, 0, NULL)) return;
     if (!s->runs && ++s->filled >= s->count / 2) { s->runs = true; AudioQueueStart(s->q, NULL); }
 }
+void kayato_side_push(uint32_t slot, const float *pcm, size_t len) {
+    if (slot > 1 || !os_unfair_lock_trylock(&g_side_lock[slot])) return;
+    side_push(&g_side[slot], pcm, len);
+    os_unfair_lock_unlock(&g_side_lock[slot]);
+}
 void kayato_side_close(uint32_t slot) {
-    if (slot > 1 || !g_side[slot].q) return;
-    AudioQueueDispose(g_side[slot].q, true);
+    if (slot > 1) return;
+    os_unfair_lock_lock(&g_side_lock[slot]);
+    AudioQueueRef q = g_side[slot].q;
     g_side[slot].q = NULL;
+    os_unfair_lock_unlock(&g_side_lock[slot]);
+    if (q) AudioQueueDispose(q, true);
 }
 
 // ---- sound that comes in. The audio thread writes into a ring, the app's sound thread reads.

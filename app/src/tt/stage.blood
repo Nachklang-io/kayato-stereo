@@ -51,6 +51,7 @@ pub fn show_photo(slot: u32, p: scene.Photo) needs { host.Sys } { if p.w > 0 { h
 
 /// Draws until the program ends. While nothing moves it only looks now and then whether something does.
 pub fn draw_stage(stage: std.sync.Shared<std.sync.Mutex<Stage>>, high: f32) needs { host.Sys, std.sys.Clock } {
+    host.Sys.rank(host.PICTURE)
     let (knobs, size, there): (Option<scene.Knobs>, u64, u64) = (.None, 99, 0)
     let seen: Option<(Motion, u64, u64)> = .None
     loop {
@@ -61,7 +62,7 @@ pub fn draw_stage(stage: std.sync.Shared<std.sync.Mutex<Stage>>, high: f32) need
         // waits for a free picture, which paces the loop by the screen
         if host.Sys.stage_next() == 0 { std.sys.Clock.sleep(std.time.millis(8)); continue }
         let now = m
-        let _ = now.step(std.num.clamp(host.Sys.clock() - since, 0.0, 0.25).to_f32())
+        let _ = now.step(std.num.clamp(host.Sys.clock() - since, 0.0, 1.0).to_f32())
         if knobs != .Some(now.knobs) {
             knobs = .Some(now.knobs)
             let k = scene.Mesh.new()

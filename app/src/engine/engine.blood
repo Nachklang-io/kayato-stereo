@@ -33,8 +33,8 @@ pub struct Turntable { play: Player = Player {}, crackle: Gain = Gain {}, knocks
 /// The tuner's receiver: the station's program arrives in `queue` as stereo at 48 kHz.
 pub struct Receiver {
     queue: std.VecDeque<f32> = std.VecDeque.new(),
-    /// Plays once this much has arrived (a cushion against a stumbling network).
-    flowing: bool = false,
+    /// Plays once `cushion` samples have arrived. A station that ran dry gets a larger one: its network stumbles.
+    flowing: bool = false, cushion: u64 = RATE,
     signal: Gain = Gain {}, stereo: Gain = Gain {}, mono: Gain = Gain {}, clean: Gain = Gain { cur: 1.0, to: 1.0 }, over: Gain = Gain {},
     hiss: Gain = Gain {}, mute: Gain = Gain {}, treble: Filter = Filter {}, hiss_hp: Filter = Filter {},
 }
@@ -81,7 +81,8 @@ pub struct Amplifier {
 }
 
 pub struct Engine {
-    clips: Vec<Clip> = [], priv next: u64 = 1,
+    /// `dropped`: no unit holds them any more; the loader frees them.
+    clips: Vec<Clip> = [], dropped: Vec<Clip> = [], priv next: u64 = 1,
     noise: Noise = Noise {}, priv surface: Vec<f32> = [],
     cd: CdDeck = CdDeck {}, tt: Turntable = Turntable {}, tuner: Receiver = Receiver {}, lt: Practice = Practice {}, deck: TapeDeck = TapeDeck {},
     eq: Equalizer = Equalizer {}, amp: Amplifier = Amplifier {},
@@ -158,7 +159,7 @@ pub fn Engine.add(mut e: Engine, move pcm: Vec<i16>) -> u64 {
 /// Drops the clips that are in none of the lists the units still hold.
 pub fn Engine.keep_only(mut e: Engine, used: Set<u64>) {
     let i: u64 = 0
-    while i < e.clips.len() { if used.contains(e.clips[i].id) { i += 1 } else { drop_at(mut e.clips, i) } }
+    while i < e.clips.len() { if used.contains(e.clips[i].id) { i += 1 } else { e.dropped.push(e.clips.remove(i) catch { _ => return }) } }
 }
 pub fn Engine.click(mut e: Engine, vol: f32) { e.knocks.push(Knock.click(0.0, 2500.0, vol, 0.03)) }
 
@@ -275,10 +276,10 @@ priv fn Turntable.rustle(mut t: Turntable, surface: Vec<f32>, mut out: [f32], mu
 }
 
 priv fn Receiver.run(mut t: Receiver, mut n: Noise, mut out: [f32], mut tmp: [f32]) {
-    if !t.flowing && t.queue.len() > RATE { t.flowing = true }
+    if !t.flowing && t.queue.len() > t.cushion { t.flowing = true }
     if t.flowing {
         for i in 0..tmp.len { tmp[i] = t.queue.pop_front() ?? 0.0 }
-        if t.queue.len() == 0 { t.flowing = false }
+        if t.queue.len() == 0 { t.flowing = false; t.cushion = 4 * RATE }
         scale(mut tmp, mut t.signal)
         t.treble.run(mut tmp)
         let (s, ds) = t.stereo.block()

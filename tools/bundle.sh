@@ -5,7 +5,7 @@
 #   tools/bundle.sh release    for others: signed ad hoc, so that no personal certificate is in it, and as a disk image
 set -euo pipefail
 cd "$(dirname "$0")/.."
-version=0.9.1
+version=0.9.2
 release=; [ "${1:-}" = release ] && release=1
 app="build/KAYATO Blood.app"; [ -n "$release" ] && app="build/release/KAYATO Blood.app"
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT

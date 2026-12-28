@@ -38,6 +38,7 @@ static _Atomic uint32_t g_rate; // most pictures a second; 0 = as many as the sc
 static _Atomic bool g_covered; // nobody can see the window
 static _Atomic bool g_coarse; // a plain screen: the grooves are finer than its pixels
 static NSUInteger g_samples = 4; // edges of the model are smoothed over so many samples a pixel
+static _Atomic uint32_t g_shown, g_late, g_longest; // pictures on the screen, late ones, longest time between two in microseconds
 static NSLock *g_lock; // pictures come from the main thread while the other one draws
 
 static id<MTLRenderPipelineState> way(id<MTLLibrary> l, NSString *corner, NSString *colour, bool blend, MTLPixelFormat to, NSUInteger samples, bool deep, NSError **e) {
@@ -261,7 +262,19 @@ void kayato_stage_draw(const float *look, size_t len) {
         [r drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         [r endEncoding];
         uint32_t rate = atomic_load(&g_rate);
+        [to addPresentedHandler:^(id<MTLDrawable> d) { // one after the other, on a thread of the system
+            static CFTimeInterval last;
+            CFTimeInterval now = d.presentedTime, gap = now - last;
+            if (now <= 0) return;
+            last = now;
+            atomic_fetch_add(&g_shown, 1);
+            if (gap > 0.2) return; // nothing had moved, so there was nothing to draw
+            uint32_t us = (uint32_t)(gap * 1e6);
+            if (us > atomic_load(&g_longest)) atomic_store(&g_longest, us);
+            if (us > 25000) atomic_fetch_add(&g_late, 1);
+        }];
         if (rate) [c presentDrawable:to afterMinimumDuration:1.0 / rate]; else [c presentDrawable:to];
         [c commit];
     }
 }
+void kayato_stage_health(double *out) { out[0] = atomic_exchange(&g_shown, 0); out[1] = atomic_exchange(&g_longest, 0) / 1000.0; out[2] = atomic_exchange(&g_late, 0); }

@@ -141,3 +141,18 @@ test "gaps between pieces are silent and the motor runs down" {
     let _ = play(mut e, 60)
     assert(!e.cd.play.playing)
 }
+
+test "sound that no unit holds goes to the loader, and a station that ran dry waits longer" {
+    let e = Engine.new()
+    let a = e.add([1i16, 2])
+    let b = e.add([3i16, 4])
+    let used: Set<u64> = Set.new()
+    used.insert(b)
+    e.keep_only(used)
+    assert e.clips.len() == 1 && e.clips[0].id == b
+    assert e.dropped.len() == 1 && e.dropped[0].id == a
+    let out = zeros(BLOCK * 2)
+    for _ in 0..RATE + 2 { e.tuner.queue.push_back(0.0) }
+    for _ in 0..100u64 { e.render(mut out) }
+    assert !e.tuner.flowing && e.tuner.cushion == 4 * RATE
+}

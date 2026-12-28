@@ -9,7 +9,7 @@ test "the analyzer shows a tone in its band and on its side only" {
     let e = engine.Engine.new()
     let q = Eq { power: true }
     feed(mut e.eq, 1000.0)
-    for _ in 0..20u64 { q.listen(e.eq) }
+    for _ in 0..20u64 { q.apply(mut e.eq); q.measure() }
     for b in 0..10u64 { if b != 5 { assert q.level[b] < q.level[5] - 0.3 } }
     // -23 dB as a browser measures this tone, on a scale of 60 dB
     assert std.f32.abs(q.level[5] - 0.78) < 0.02

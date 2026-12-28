@@ -111,6 +111,20 @@ pub fn save(dir: str, s: Settings) needs { std.sys.Fs } {
     } catch { _ => {} }
 }
 
+/// What the window hands over to be written.
+pub struct Desk { dir: str = "", want: Option<Settings> = .None, quit: bool = false }
+/// Writes the settings until the program ends; the window does not wait for the disk.
+pub fn help(desk: std.sync.Shared<std.sync.Mutex<Desk>>) needs { std.sys.Fs, std.sys.Clock } {
+    let dir = std.sync.Shared.with_mutex(desk) { mut d => d.dir.clone() }
+    loop {
+        let (quit, want): (bool, Option<Settings>) = (false, .None)
+        std.sync.Shared.with_mutex(desk) { mut d => quit = d.quit; std.mem.swap(mut want, mut d.want) }
+        if want is .Some(s) { save(dir, s) }
+        if quit { return }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+}
+
 /// Is this an entity of Home Assistant in `domain`? Empty is allowed: not set.
 pub fn is_entity(domain: str, e: str) -> bool {
     if e.is_empty() { return true }

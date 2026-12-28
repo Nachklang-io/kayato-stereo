@@ -4,6 +4,10 @@
 #import <AudioToolbox/AudioToolbox.h>
 #import <WebKit/WebKit.h>
 #import <QuartzCore/QuartzCore.h>
+#import <mach/mach.h>
+#import <mach/mach_time.h>
+#import <pthread.h>
+#import <stdatomic.h>
 #include "../kayato_host.h"
 
 // ---- sound output: an audio queue whose buffers are filled in turn. The queue gives them back in the
@@ -14,9 +18,13 @@ static AudioQueueBufferRef g_buffers[MAX_BUFFERS];
 static dispatch_semaphore_t g_free;
 static uint32_t g_count, g_next, g_bytes, g_filled;
 static bool g_running;
+static _Atomic int g_ahead, g_least = MAX_BUFFERS, g_gaps; // blocks in hand, the fewest of late, and how often there was none
 
 static void buffer_done(void *user, AudioQueueRef q, AudioQueueBufferRef b) {
     (void)user; (void)q; (void)b;
+    int left = atomic_fetch_sub(&g_ahead, 1) - 1;
+    if (left < atomic_load(&g_least)) atomic_store(&g_least, left);
+    if (left == 0) atomic_fetch_add(&g_gaps, 1);
     dispatch_semaphore_signal(g_free);
 }
 
@@ -31,6 +39,7 @@ int32_t kayato_out_open(uint32_t rate, uint32_t frames, uint32_t count) {
     g_free = dispatch_semaphore_create(0);
     OSStatus e = AudioQueueNewOutput(&f, buffer_done, NULL, NULL, NULL, 0, &g_queue);
     if (e) { g_queue = NULL; return e; }
+    atomic_store(&g_ahead, 0);
     g_bytes = frames * 8; g_count = count; g_next = 0; g_filled = 0; g_running = false;
     for (uint32_t i = 0; i < count; i++) {
         e = AudioQueueAllocateBuffer(g_queue, g_bytes, &g_buffers[i]);
@@ -47,6 +56,7 @@ int32_t kayato_out_push(const float *pcm, size_t len) {
     g_next = (g_next + 1) % g_count;
     memcpy(b->mAudioData, pcm, g_bytes);
     b->mAudioDataByteSize = g_bytes;
+    atomic_fetch_add(&g_ahead, 1);
     OSStatus e = AudioQueueEnqueueBuffer(g_queue, b, 0, NULL);
     if (e) return e;
     if (!g_running && ++g_filled == g_count) { // start with every buffer full
@@ -60,6 +70,30 @@ void kayato_out_close(void) {
     if (!g_queue) return;
     AudioQueueDispose(g_queue, true);
     g_queue = NULL;
+}
+
+// ---- running in time
+void kayato_rank(uint32_t kind) {
+    if (kind) { pthread_set_qos_class_self_np(kind == 1 ? QOS_CLASS_USER_INTERACTIVE : QOS_CLASS_USER_INITIATED, 0); return; }
+    // a block of 256 frames every 5.3 ms, far less than 2 ms of work for it
+    mach_timebase_info_data_t t;
+    mach_timebase_info(&t);
+    double ms = 1e6 * t.denom / t.numer;
+    thread_time_constraint_policy_data_t p = { .period = (uint32_t)(5.333 * ms), .computation = (uint32_t)(2 * ms), .constraint = (uint32_t)(5 * ms), .preemptible = TRUE };
+    if (thread_policy_set(pthread_mach_thread_np(pthread_self()), THREAD_TIME_CONSTRAINT_POLICY, (thread_policy_t)&p, THREAD_TIME_CONSTRAINT_POLICY_COUNT) != KERN_SUCCESS)
+        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+}
+void kayato_awake(int32_t on) {
+    static id<NSObject> held;
+    if (on && !held) held = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical reason:@"The stack plays"];
+    else if (!on && held) { [NSProcessInfo.processInfo endActivity:held]; held = nil; }
+}
+void kayato_stage_health(double *out); // kayato_stage.m
+void kayato_health(double *out, size_t len) {
+    if (len < 5) return;
+    out[0] = atomic_exchange(&g_gaps, 0);
+    out[1] = atomic_exchange(&g_least, MAX_BUFFERS);
+    kayato_stage_health(out + 2);
 }
 
 // ---- audio files

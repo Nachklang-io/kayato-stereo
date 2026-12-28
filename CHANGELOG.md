@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.9.2 – 2026-12-28
+
+The sound no longer breaks off while the Mac is busy with other things.
+
+- The sound thread runs with a fixed share of time and has 64 ms in hand; opening devices has a thread of its own
+- The units catch up after a pause, so that Spotify is not set to another place because of it
+- Radio keeps up to twenty seconds in hand, and a larger cushion after a station ran dry
+- Settings are written, and sound that is no longer used is freed, outside the window's thread
+- The system does not slow the app down while it plays covered by other windows
+- `KAYATO_WATCH=1` prints every ten seconds how evenly sound and pictures came
+
 ## 0.9.1 – 2026-12-27
 
 Less work for the Mac.

@@ -309,6 +309,7 @@ pub fn main() -> u8 {
         s.model.prints = prints(dir)
         let studio = std.sync.Shared.new_mutex(sound.Studio.new())
         let player = std.sys.Thread.spawn(studio.share(), std.sys.Thread.Options { name: .Some("sound") }, { move st => sound.play(st); std.sync.Shared.release_mutex(move st) })
+        let liner = std.sys.Thread.spawn(studio.share(), std.sys.Thread.Options { name: .Some("lines") }, { move st => sound.connect(st); std.sync.Shared.release_mutex(move st) })
         let loader = std.sys.Thread.spawn(studio.share(), std.sys.Thread.Options { name: .Some("loader") }, { move st => sound.load(st); std.sync.Shared.release_mutex(move st) })
         let tuner = std.sys.Thread.spawn(studio.share(), std.sys.Thread.Options { name: .Some("radio") }, { move st => sound.tune(st); std.sync.Shared.release_mutex(move st) })
         let finder = std.sys.Thread.spawn(studio.share(), std.sys.Thread.Options { name: .Some("stations") }, { move st => sound.look_up(st); std.sync.Shared.release_mutex(move st) })
@@ -324,6 +325,8 @@ pub fn main() -> u8 {
         let keeper = std.sys.Thread.spawn(house.share(), std.sys.Thread.Options { name: .Some("home") }, { move d => home.help(d); std.sync.Shared.release_mutex(move d) })
         let shelf = std.sync.Shared.new_mutex(tube.Desk {})
         let seeker = std.sys.Thread.spawn(shelf.share(), std.sys.Thread.Options { name: .Some("youtube") }, { move d => tube.help(d); std.sync.Shared.release_mutex(move d) })
+        let drawers = std.sync.Shared.new_mutex(setup.Desk { dir: kept_in.clone() })
+        let writer = std.sys.Thread.spawn(drawers.share(), std.sys.Thread.Options { name: .Some("settings") }, { move d => setup.help(d); std.sync.Shared.release_mutex(move d) })
         if s.set.own_logo { s.logo_changed = true }
         let ready = false
         let (dressed, on_top, fitted, stood) = (false, false, true, 4u64)
@@ -333,6 +336,9 @@ pub fn main() -> u8 {
         let only_list = (std.sys.Env.var("KAYATO_MENU") ?? "") == "list"
         let size = s.window()
         s.stepped = host.Sys.clock()
+        // for checks: every ten seconds how evenly sound and pictures came
+        let watched = std.sys.Env.var("KAYATO_WATCH").is_some()
+        let (slowest, told, awake): (f32, f64, bool) = (0.0, s.stepped, false)
         loop {
             let more = r.next(mut s,
                 { s, mut sh =>
@@ -351,13 +357,26 @@ pub fn main() -> u8 {
                     if m is .Tick {
                         // the same clock as the graphics card's thread: `stepped` is the moment that the parts are right for
                         let now = host.Sys.clock()
-                        s.dt = std.num.clamp((now - s.stepped).to_f32(), 0.0, if s.calm() { 0.3 } else { 0.1 })
+                        // after a pause everything catches up in steps, or the units would fall behind Spotify, which
+                        // plays on: that ends in a jump
+                        let (gap, most): (f32, f32) = (std.num.clamp((now - s.stepped).to_f32(), 0.0, 2.0), if s.calm() { 0.3 } else { 0.1 })
+                        slowest = std.num.max(slowest, gap)
                         s.stepped = now
+                        while gap > most { s.dt = most; rack.update(mut s, .Tick); gap -= most }
+                        s.dt = gap
                     }
                     rack.update(mut s, move m)
                 },
             )
             if !more || s.quit || (ready && !r.is_open(Win.Main)) { break }
+            if awake == s.calm() { awake = !awake; host.Sys.awake(if awake { 1 } else { 0 }) }
+            if watched && s.stepped - told > 10.0 {
+                told = s.stepped
+                let h: [f64; 5] = [0.0; 5]
+                host.Sys.health(mut h)
+                std.sys.Stdio.eprintln("sound: ${h[0]} gaps, least in hand ${h[1]} blocks; turntable: ${h[2]} pictures, longest ${h[3]} ms, ${h[4]} late; window: longest ${slowest * 1000.0} ms")
+                slowest = 0.0
+            }
             // the list's window: where it was, and where it is
             if s.list.open {
                 let title = std.bytes.of_str(s.list_title())
@@ -420,7 +439,7 @@ pub fn main() -> u8 {
             if !kept_in.is_empty() && s.stepped - save_at > 2.0 {
                 save_at = s.stepped
                 let k = s.keep()
-                if k != saved { setup.save(kept_in, k); saved = move k }
+                if k != saved { std.sync.Shared.with_mutex(drawers) { mut d => d.want = .Some(k.clone()) }; saved = move k }
             }
             if s.carry is .Some(start) { host.Sys.window_carry(if start { 1 } else { 0 }); s.carry = .None }
             if s.window() != size { size = s.window(); fitted = false; stood = 0 } else { fitted = true; if stood < 4 { stood += 1 } }
@@ -435,6 +454,7 @@ pub fn main() -> u8 {
             for i in 0..4u64 { s.beyond[i] = out[i].to_f32() }
             if s.on_top != on_top { on_top = s.on_top; host.Sys.window_on_top(if on_top { 1 } else { 0 }) }
             let fade = std.sync.Shared.with_mutex(studio) { mut st => s.sync(mut st); st.engine.cd.fade.cur }
+            s.eq.measure()
             std.sync.Shared.with_mutex(desk) { mut d => s.talk(mut d, fade) }
             s.show()
             if s.ask is .Some(unit) {
@@ -496,6 +516,9 @@ pub fn main() -> u8 {
                 r.invalidate_all()
             }
         }
+        std.sync.Shared.with_mutex(drawers) { mut d => d.quit = true }
+        finish(move writer)
+        std.sync.Shared.release_mutex(move drawers)
         if !kept_in.is_empty() { let k = s.keep(); if k != saved { setup.save(kept_in, k) } }
         // a running recording is finished before the program ends
         s.deck.stop()
@@ -514,6 +537,7 @@ pub fn main() -> u8 {
         std.sync.Shared.release_mutex(move easel)
         std.sync.Shared.release_mutex(move stage)
         finish(move player)
+        finish(move liner)
         finish(move loader)
         finish(move recorder)
         finish(move tuner)

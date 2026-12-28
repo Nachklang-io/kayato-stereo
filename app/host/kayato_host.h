@@ -67,6 +67,9 @@ uint64_t kayato_stage_changes(void); // counts changes of place, size and pictur
 int32_t kayato_stage_next(void); // waits for the next free picture; 0 = none now
 void kayato_stage_draw(const float *look, size_t len); // draws into it and shows it
 double kayato_clock(void); // seconds of a clock that never jumps
+void kayato_rank(uint32_t kind); // what the calling thread does: 0 sound, which must be ready in time, 1 pictures, 2 a helper that shares their locks
+void kayato_awake(int32_t on); // main thread; on: something plays or moves, so the system shall not slow the app down while it is covered
+void kayato_health(double *out, size_t len); // since the last call: times the sound ran dry, fewest blocks in hand, pictures of the turntable, longest time between two in ms, pictures that came late
 
 // ---- the sleeves that lean against the wall behind the stack, in a window of their own; all on the main thread
 // One line of text as coverage, w x h bytes, as large as it fits; `font` is a file. 0 = not possible. Any thread.
@@ -85,7 +88,7 @@ int64_t kayato_devices(int32_t inputs, uint8_t *into, size_t len);
 int32_t kayato_out_default(const uint8_t *uid, size_t uid_len); // makes it the Mac's output; 0 = done
 // A second output beside the main one: slot 0 for A+B, slot 1 for PHONES.
 int32_t kayato_side_open(uint32_t slot, const uint8_t *uid, size_t uid_len, uint32_t rate, uint32_t frames, uint32_t count);
-void kayato_side_push(uint32_t slot, const float *pcm, size_t len); // never waits: a block without a free buffer is dropped
+void kayato_side_push(uint32_t slot, const float *pcm, size_t len); // never waits: a block without a free buffer is dropped, and so is one while the output opens or closes
 void kayato_side_close(uint32_t slot);
 // Sound that comes in: feed 0 is every other app of this Mac (they fall silent while it runs), feed 1 a sound card input.
 int32_t kayato_apps_start(void);  // 0 running, 1 waiting for the permission, 2 no permission, 3 not possible

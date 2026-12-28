@@ -2,6 +2,11 @@
 /// the video window. On Linux they are stand-ins for development.
 namespace host
 
+/// What a thread does, for [[Sys.rank]]: the system then lets it run in time.
+pub const SOUND: u32 = 0
+pub const PICTURE: u32 = 1
+pub const HELPER: u32 = 2
+
 pub shareable extern service Sys {
     fn out_open(rate: u32, frames: u32, count: u32) -> i32 = "kayato_out_open";
     fn out_push(pcm: [f32]) -> i32 = "kayato_out_push";
@@ -29,6 +34,9 @@ pub shareable extern service Sys {
     fn stage_next() -> i32 = "kayato_stage_next";
     fn stage_draw(look: [f32]) = "kayato_stage_draw";
     fn clock() -> f64 = "kayato_clock";
+    fn rank(kind: u32) = "kayato_rank";
+    fn awake(on: i32) = "kayato_awake";
+    fn health(mut out: [f64]) = "kayato_health";
     fn text(text: [u8], font: [u8], w: u32, h: u32, middle: i32, mut into: [u8]) -> i32 = "kayato_text";
     fn picture(path: [u8], max_w: u32, max_h: u32, mut into: [u8], mut size: [i32]) -> i32 = "kayato_picture";
     fn wall_sleeve(key: u64, title: [u8], rgba: [u8], w: u32, h: u32, wide: f64, high: f64) = "kayato_wall_sleeve";

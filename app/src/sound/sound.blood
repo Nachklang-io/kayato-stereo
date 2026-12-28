@@ -35,6 +35,8 @@ pub struct Studio {
     radio: radio.Desk = radio.Desk {}, lines: Lines = Lines {}, mac: i32 = -1, aux: i32 = -1,
     /// The Spotify app of this Mac plays into the stack: then its own volume stays full and the amplifier sets the level.
     carries: bool = false,
+    /// Which of those lines are open: the other apps, the input, the second output, the headphones.
+    open: [bool; 4] = [false; 4],
     /// The sound output's error, or 0.
     fault: i32 = 0,
 }
@@ -87,33 +89,47 @@ priv fn Desk.follow(mut d: Desk, studio: std.sync.Shared<std.sync.Mutex<Studio>>
     }
     d.now = move want
     let (mac, aux) = (if d.tried_mac { host.Sys.feed_state(0) } else { -1 }, if d.tried_aux { host.Sys.feed_state(1) } else { -1 })
-    // the system's list of programs with sound takes a while: every two seconds will do
-    if d.asked % 10 == 0 || mac != 0 { d.spotify = mac == 0 && host.Sys.apps_spotify() != 0 }
+    // the system's list of programs with sound takes a while, up to a second on a busy Mac: every two seconds will do,
+    // and every ten once Spotify is there
+    if d.asked % (if d.spotify { 50 } else { 10 }) == 0 || mac != 0 { d.spotify = mac == 0 && host.Sys.apps_spotify() != 0 }
     d.asked += 1
     let carries = d.spotify
     let (r0, r1) = (host.Sys.feed_rate(0), host.Sys.feed_rate(1))
     std.sync.Shared.with_mutex(studio) { mut s =>
         s.mac = mac; s.aux = aux; s.carries = carries; s.engine.apart = d.sides[1]
+        s.open = [d.tried_mac, d.tried_aux, d.sides[0], d.sides[1]]
         if r0 > 0.0 { s.engine.mac.rate = r0 }
         if r1 > 0.0 { s.engine.aux.rate = r1 }
     }
 }
 
-/// Eight buffers of 256 frames: 43 ms ahead of the loudspeaker.
-const AHEAD: u32 = 8
+/// Opens and closes the lines besides the main output, until the program ends. The system may take a while for that,
+/// so it has a thread of its own: the sound does not wait for it.
+pub fn connect(studio: std.sync.Shared<std.sync.Mutex<Studio>>) needs { host.Sys, std.sys.Clock } {
+    host.Sys.rank(host.HELPER)
+    let desk = Desk {}
+    loop {
+        let quit = std.sync.Shared.with_mutex(studio) { mut s => s.quit }
+        if quit { break }
+        desk.follow(studio)
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+    std.sync.Shared.with_mutex(studio) { mut s => s.open = [false; 4] }
+    host.Sys.feed_stop(0); host.Sys.feed_stop(1); host.Sys.side_close(0); host.Sys.side_close(1)
+}
+
+/// Twelve buffers of 256 frames: 64 ms ahead of the loudspeaker.
+const AHEAD: u32 = 12
 
 /// Renders and plays until the program ends. A device that went away is opened again.
 pub fn play(studio: std.sync.Shared<std.sync.Mutex<Studio>>) needs { host.Sys, std.sys.Clock } {
     let b = engine.zeros(engine.BLOCK * 2)
-    let (open, turn): (bool, u64) = (false, 0)
-    let desk = Desk {}
+    host.Sys.rank(host.SOUND)
+    let open = false
     let part: [f32; 4096] = [0.0; 4096]
     let ears = engine.zeros(engine.BLOCK * 2)
     loop {
-        // five times a second
-        if turn % 38 == 0 { desk.follow(studio) }
-        turn += 1
-        let quit = std.sync.Shared.with_mutex(studio) { mut s => s.quit }
+        let (quit, lines) = std.sync.Shared.with_mutex(studio) { mut s => (s.quit, s.open) }
         if quit { break }
         if !open {
             let e = host.Sys.out_open(engine.RATE.to_u32(), engine.BLOCK.to_u32(), AHEAD)
@@ -123,21 +139,21 @@ pub fn play(studio: std.sync.Shared<std.sync.Mutex<Studio>>) needs { host.Sys, s
         }
         engine.clear(mut b)
         for i in 0..2u64 {
-            if !(if i == 0 { desk.tried_mac } else { desk.tried_aux }) { continue }
+            if !lines[i] { continue }
             let n = host.Sys.feed_read(i.to_u32(), mut part)
             if n > 0 { std.sync.Shared.with_mutex(studio) { mut s => if i == 0 { s.engine.mac.add(part[0..n.to_u64()]) } else { s.engine.aux.add(part[0..n.to_u64()]) } } }
         }
-        std.sync.Shared.with_mutex(studio) { mut s => s.engine.render(mut b); if desk.sides[1] { engine.copy(mut ears, s.engine.phones) } }
-        if desk.sides[0] { host.Sys.side_push(0, b) }
-        if desk.sides[1] { host.Sys.side_push(1, ears) }
+        std.sync.Shared.with_mutex(studio) { mut s => s.engine.render(mut b); if lines[3] { engine.copy(mut ears, s.engine.phones) } }
+        if lines[2] { host.Sys.side_push(0, b) }
+        if lines[3] { host.Sys.side_push(1, ears) }
         if host.Sys.out_push(b) != 0 { host.Sys.out_close(); open = false }
     }
-    host.Sys.feed_stop(0); host.Sys.feed_stop(1); host.Sys.side_close(0); host.Sys.side_close(1)
     if open { host.Sys.out_close() }
 }
 
 /// Follows the tuner to its stations, and answers questions to the directory, until the program ends.
 pub fn tune(studio: std.sync.Shared<std.sync.Mutex<Studio>>) needs { host.Sys, std.sys.Clock } {
+    host.Sys.rank(host.HELPER)
     let on: Vec<radio.Reception> = [] // none or one
     let turn: u64 = 0
     let sent: f64 = 0.0
@@ -145,8 +161,8 @@ pub fn tune(studio: std.sync.Shared<std.sync.Mutex<Studio>>) needs { host.Sys, s
         let (quit, wait, wish): (bool, bool, Option<radio.Wish>) = (false, false, .None)
         std.sync.Shared.with_mutex(studio) { mut s =>
             quit = s.quit; wish = s.radio.wish.clone()
-            // four seconds in hand are enough: the station is held back
-            wait = s.engine.tuner.queue.len() > 4 * 96000
+            // twenty seconds in hand are enough: the station is held back
+            wait = s.engine.tuner.queue.len() > 20 * 96000
         }
         let now = if wish is .Some(w) { w.turn } else { 0 }
         if quit || now != turn {
@@ -154,7 +170,7 @@ pub fn tune(studio: std.sync.Shared<std.sync.Mutex<Studio>>) needs { host.Sys, s
             on = []
             if quit { return }
             turn = now
-            std.sync.Shared.with_mutex(studio) { mut s => s.engine.tuner.queue = std.VecDeque.new(); s.engine.tuner.flowing = false; s.radio.turn = turn; s.radio.title = ""; s.radio.sub = ""; s.radio.state = if turn == 0 { .Silent } else { .Coming } }
+            std.sync.Shared.with_mutex(studio) { mut s => s.engine.tuner.queue = std.VecDeque.new(); s.engine.tuner.flowing = false; s.engine.tuner.cushion = engine.RATE; s.radio.turn = turn; s.radio.title = ""; s.radio.sub = ""; s.radio.state = if turn == 0 { .Silent } else { .Coming } }
             if wish is .Some(w) {
                 let sub = ""
                 match try radio.receive(w, mut sub) {
@@ -186,6 +202,7 @@ pub fn tune(studio: std.sync.Shared<std.sync.Mutex<Studio>>) needs { host.Sys, s
 /// Helper that asks the directory of stations. It has a thread of its own so that a long search does not hold up the
 /// station that plays.
 pub fn look_up(studio: std.sync.Shared<std.sync.Mutex<Studio>>) needs { host.Sys, std.sys.Clock } {
+    host.Sys.rank(host.HELPER)
     loop {
         let (quit, ask): (bool, Option<radio.Ask>) = (false, .None)
         std.sync.Shared.with_mutex(studio) { mut s =>
@@ -217,11 +234,15 @@ pub fn title_of(path: str) -> str {
 
 /// Decodes what the units ask for until the program ends.
 pub fn load(studio: std.sync.Shared<std.sync.Mutex<Studio>>) needs { host.Sys, std.sys.Clock } {
+    host.Sys.rank(host.HELPER)
     loop {
         let quit = false
         let job: Option<Want> = .None
+        // sound that no unit holds any more is freed here, after the lock: that takes a while for a whole album
+        let old: Vec<engine.Clip> = []
         std.sync.Shared.with_mutex(studio) { mut s =>
             quit = s.quit
+            std.mem.swap(mut old, mut s.engine.dropped)
             if !s.want.is_empty() { s.busy = true;  job = .Some(s.want.remove(0) catch { _ => return }) }
         }
         if quit { return }
@@ -290,7 +311,8 @@ priv fn new_file(folder: str, name: str, mut fault: str) -> str needs { std.sys.
 }
 
 /// Follows the record head until the program ends, and finishes what is still open then.
-pub fn record(studio: std.sync.Shared<std.sync.Mutex<Studio>>) needs { std.sys.Fs, std.sys.Clock } {
+pub fn record(studio: std.sync.Shared<std.sync.Mutex<Studio>>) needs { host.Sys, std.sys.Fs, std.sys.Clock } {
+    host.Sys.rank(host.HELPER)
     let tape: Option<Tape> = .None
     loop {
         let (id, name, folder, closed, quit) = (0u64, "", "", false, false)

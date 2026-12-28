@@ -59,6 +59,8 @@ pub struct Eq {
     priv level: [f32; 22] = [0.0; 22],
     priv peak: [f32; 22] = [0.0; 22],
     priv rest: [f32; 22] = [0.0; 22],
+    /// The last sound, as the engine kept it.
+    priv spy: Vec<f32> = [], priv spy_at: u64 = 0, priv fresh: bool = false,
     priv re: Vec<f32> = [],
     priv im: Vec<f32> = [],
     /// The window over the samples, and the turns of the transform: worked out once.
@@ -235,12 +237,19 @@ pub fn Eq.apply(mut q: Eq, mut e: engine.Equalizer) {
     e.input.go(if mon { 0.0 } else { 1.0 })
     e.monitor.go(if mon { 1.0 } else { 0.0 })
     for i in 0..20u64 { e.band[i].tune(.Peak, engine.BANDS[i % 10], 1.4, q.value[i] * 10.0) }
-    if q.power { q.listen(e) } else { q.level = [0.0; 22]; q.power_of = [0.0; 22] }
+    if q.power { if q.spy.len() != e.spy.len() { q.spy = engine.zeros(e.spy.len()) }; engine.copy(mut q.spy, e.spy); q.spy_at = e.spy_at; q.fresh = true } else { q.fresh = false; q.level = [0.0; 22]; q.power_of = [0.0; 22] }
+}
+
+/// Measures what [[Eq.apply]] took along. That happens after the sound engine is free again, which must not wait for it.
+pub fn Eq.measure(mut q: Eq) {
+    if !q.fresh { return }
+    q.fresh = false
+    q.listen()
 }
 
 const N: u64 = 4096
 /// Measures the spectrum of the last 4096 frames in octaves. Both channels go through one transform.
-pub fn Eq.listen(mut q: Eq, e: engine.Equalizer) {
+priv fn Eq.listen(mut q: Eq) {
     if q.re.len() != N {
         q.re = Vec.filled(N, 0.0f32); q.im = Vec.filled(N, 0.0f32)
         for i in 0..N {
@@ -254,8 +263,8 @@ pub fn Eq.listen(mut q: Eq, e: engine.Equalizer) {
     }
     let loud = false
     for i in 0..N {
-        let at = (e.spy_at + i * 2) % e.spy.len()
-        let (l, r) = (e.spy[at], e.spy[at + 1])
+        let at = (q.spy_at + i * 2) % q.spy.len()
+        let (l, r) = (q.spy[at], q.spy[at + 1])
         if l != 0.0 || r != 0.0 { loud = true }
         q.re[i] = l * q.shade[i]
         q.im[i] = r * q.shade[i]

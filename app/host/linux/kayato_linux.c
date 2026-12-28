@@ -151,6 +151,10 @@ int32_t kayato_stage_next(void) { return 0; }
 void kayato_stage_draw(const float *look, size_t len) { (void)look; (void)len; }
 double kayato_clock(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec + (double)t.tv_nsec * 1e-9; }
 
+void kayato_rank(uint32_t kind) { (void)kind; }
+void kayato_awake(int32_t on) { (void)on; }
+void kayato_health(double *out, size_t len) { for (size_t i = 0; i < len; i++) out[i] = 0; }
+
 // No letters, no other picture kinds and no window for the sleeves here.
 int32_t kayato_text(const uint8_t *text, size_t text_len, const uint8_t *font, size_t font_len, uint32_t w, uint32_t h, int32_t middle, uint8_t *into, size_t into_len) { (void)text; (void)text_len; (void)font; (void)font_len; (void)w; (void)h; (void)middle; (void)into; (void)into_len; return 0; }
 int32_t kayato_picture(const uint8_t *path, size_t path_len, uint32_t max_w, uint32_t max_h, uint8_t *into, size_t into_len, int32_t *size, size_t size_len) { (void)path; (void)path_len; (void)max_w; (void)max_h; (void)into; (void)into_len; (void)size; (void)size_len; return 0; }
