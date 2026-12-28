@@ -12,7 +12,9 @@ test "a unit's song is sent once, followed, and paused with the unit" {
     assert plays == 1 && volumes == 1
     assert p.next(60.0, .Some(wish("spotify:track:a", 120000.0))) == .Seek { ms: 120000 }
     assert p.next(62.0, .None) == .Pause
-    assert p.next(64.0, .None) == .Nothing
+    assert p.next(62.4, .None) == .Nothing && p.next(64.0, .None) == .Look
+    p.heard(64.1, Heard { uri: "spotify:track:a", paused: true, ms: 0.0 })
+    assert p.rests() && p.next(70.0, .None) == .Nothing
 }
 
 test "another release of the song is not sent again, and somebody else's music is left alone" {
@@ -21,7 +23,9 @@ test "another release of the song is not sent again, and somebody else's music i
     p.heard(1.0, Heard { uri: "spotify:track:b", name: "Song - 2011 Remaster", secs: 240.0, paused: false, ms: 1000.0 })
     for i in 0..30u64 { let t = 2.0 + i.to_f64() * 0.1; let o = p.next(t, .Some(wish("spotify:track:a", t * 1000.0))); assert !(o is .Play { .. }) }
     p.heard(6.0, Heard { uri: "spotify:track:x", name: "Other", secs: 99.0, paused: false, ms: 0.0 })
-    assert p.next(9.0, .None) == .Nothing
+    assert p.next(9.0, .None) == .Nothing && !p.rests()
+    for i in 0..60u64 { let o = p.next(9.1 + i.to_f64() * 0.1, .None); assert o == .Nothing || o == .Look }
+    assert p.rests()
 }
 
 test "lists from Spotify are read" {
@@ -50,10 +54,38 @@ test "a song's facts are read" {
 test "a pause that did not arrive is sent again" {
     let p = Pilot {}
     let _ = p.next(0.0, .Some(wish("spotify:track:a", 0.0)))
-    assert p.next(5.0, .None) == .Pause && p.rests()
+    assert p.next(5.0, .None) == .Pause
     p.failed(5.1)
-    assert !p.rests() && p.next(5.2, .None) == .Nothing
-    assert p.next(5.7, .None) == .Pause && p.rests()
+    assert p.next(5.2, .None) == .Nothing
+    assert p.next(5.7, .None) == .Pause
     p.refused(5.8)
-    assert p.rests() && p.next(9.0, .None) == .Nothing
+    p.heard(6.0, Heard { uri: "spotify:track:a", paused: true, ms: 0.0 })
+    assert p.rests() && p.next(12.0, .None) == .Nothing && p.next(13.0, .None) == .Nothing
+}
+
+test "a needle that is set down and lifted again quickly leaves no song running" {
+    // down for a moment, up for a moment, in many rhythms. Spotify takes 0.4 s to begin a song, and says what it did
+    // a little late
+    for down in 1..16u64 { for up in 1..16u64 { for apart in 0..3u64 {
+        let p = Pilot {}
+        let (plays, ms): (bool, f64) = (false, 0.0)
+        let begins: f64 = -1.0
+        let answer: f64 = -1.0
+        for i in 0..240u64 { // twelve seconds
+            let t = 10.0 + i.to_f64() * 0.05
+            let touches = i < down + up + down && (i < down || i >= down + up)
+            let at = (if i < down + up { 5000.0 } else { 5000.0 + apart.to_f64() * 2000.0 }) + i.to_f64() * 50.0
+            if begins >= 0.0 && t >= begins { plays = true; begins = -1.0 }
+            if answer >= 0.0 && t >= answer { answer = -1.0; p.heard(t, Heard { uri: "spotify:track:a", name: "Song", secs: 200.0, paused: !plays, ms }) }
+            match p.next(t, if touches { .Some(wish("spotify:track:a", at)) } else { .None }) {
+                .Play { ms: to, .. } => { begins = t + 0.4; ms = to.to_f64() },
+                .Resume => { begins = t + 0.4 },
+                .Seek { ms: to } => { ms = to.to_f64() },
+                .Pause => { plays = false },
+                .Look => { answer = t + 0.15 },
+                _ => {},
+            }
+        }
+        assert !plays && begins < 0.0 && p.rests()
+    } } }
 }

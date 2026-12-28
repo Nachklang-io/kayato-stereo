@@ -217,3 +217,32 @@ test "the settings lead to the versions and to the source" {
     s.option(.Repo)
     assert s.link == "https://github.com/Nachklang-io/kayato-stereo"
 }
+
+test "a lifted arm that is moved about quickly keeps everything silent" {
+    for cue in [false, true] {
+        let (s, st) = new_stack()
+        press(mut s, "ampPower")
+        s.amp.input = 2; s.amp.vol = 1.0; s.amp.relay = true
+        st.carries = true; st.lines.mac = true
+        s.tt.set(tt.Record.press("LP", [sound.Track { title: "One", secs: 300.0, uri: "spotify:track:1" }]))
+        s.tt.start()
+        for _ in 0..400u64 { s.tt.step(0.03) }
+        let d = spotify.Desk.new("")
+        for _ in 0..40u64 { s.amp.step(0.033); s.sync(mut st); s.talk(mut d, 1.0) }
+        assert s.tt.m.down && d.wish.is_some()
+        st.mac = 0; d.resting = false // Spotify still sends
+        if cue { s.tt.cue() }
+        for round in 0..20u64 {
+            s.tt.m.take()
+            for i in 0..12u64 {
+                s.tt.m.pull(((i * 37 + round * 13) % 60).to_f32())
+                s.tt.step(0.008); s.sync(mut st); s.talk(mut d, 1.0)
+                assert !s.tt.m.down && d.wish.is_none()
+                if round == 0 { assert st.engine.into == .Nowhere }
+            }
+            s.tt.m.pull(30.0); s.tt.m.let_go()
+            // with ARM-ELEVATION up the needle stays up after the hand has gone, too
+            if cue { for _ in 0..60u64 { s.tt.step(0.008); s.sync(mut st); s.talk(mut d, 1.0); assert !s.tt.m.down && d.wish.is_none() } }
+        }
+    }
+}

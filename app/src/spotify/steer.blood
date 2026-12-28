@@ -35,9 +35,12 @@ pub struct Pilot {
     priv strayed: bool = false,
     /// The song that was just paused, until it is known that the order arrived.
     priv paused: Option<Wish> = .None,
+    /// The song that was let go last, watched until `watch_end`: a song that had only just been ordered may begin after the
+    /// order to pause. `calm`: Spotify said since then that it is quiet.
+    priv watch: Option<Wish> = .None, priv watch_end: f64 = 0.0, priv calm: bool = true,
 }
-/// Spotify plays nothing for a unit any more.
-pub fn Pilot.rests(p: Pilot) -> bool { p.sent.is_none() }
+/// Spotify plays nothing for a unit any more, as far as is known.
+pub fn Pilot.rests(p: Pilot) -> bool { p.sent.is_none() && (p.calm || p.watch.is_none()) }
 
 /// The name without additions such as "- 2011 Remaster" or "(Radio Edit)".
 priv fn plain(name: str) -> str {
@@ -52,8 +55,11 @@ priv fn plain(name: str) -> str {
 priv fn Pilot.plays(p: Pilot, w: Wish) -> bool {
     let .Some(n) = p.now else { return false }
     if n.uri == w.uri || n.other == w.uri { return true }
-    let .Some(s) = p.sent else { return false }
-    s.uri == w.uri && (std.f64.abs(n.secs - w.secs) < 1.5 || (!w.name.is_empty() && plain(n.name) == plain(w.name)))
+    let .Some(s) = p.sent else { return p.watch is .Some(o) && o.uri == w.uri && same(n, w) }
+    s.uri == w.uri && same(n, w)
+}
+priv fn same(n: Heard, w: Wish) -> bool {
+    (std.f64.abs(n.secs - w.secs) < 1.5 || (!w.name.is_empty() && plain(n.name) == plain(w.name)))
 }
 priv fn Pilot.ms(p: Pilot, t: f64) -> f64 { if p.now is .Some(n) { if n.paused { n.ms } else { n.ms + (t - p.at) * 1000.0 } } else { 0.0 } }
 
@@ -65,12 +71,20 @@ pub fn Pilot.next(mut p: Pilot, t: f64, wish: Option<Wish>) -> Order {
             if t - p.last < 0.25 { return .Nothing }
             let ours = p.plays(s) || p.strayed
             p.settle = 0.0; p.strayed = false
-            p.paused = p.sent.clone(); p.sent = .None; p.volume = -1.0
+            p.paused = p.sent.clone(); p.watch = p.sent.clone(); p.watch_end = t + 4.0; p.calm = false; p.look_at = t
+            p.sent = .None; p.volume = -1.0
             if ours && p.now is .Some(n) && !n.paused { p.last = t; p.now = .Some(Heard { paused: true, ms: p.ms(t), ..n.clone() }); p.at = t; return .Pause }
+        } else if p.watch is .Some(o) {
+            if t - p.last < 0.25 { return .Nothing }
+            // it began after all: once more
+            if p.now is .Some(n) && !n.paused && p.plays(o) { p.last = t; p.look_at = t; p.calm = false; p.watch_end = t + 4.0; p.now = .Some(Heard { paused: true, ms: p.ms(t), ..n.clone() }); p.at = t; return .Pause }
+            if t > p.watch_end { p.watch = .None } else if t - p.look_at > 0.6 { p.look_at = t; return .Look }
         }
         return .Nothing
     }
     p.paused = .None
+    // until this song is ordered or taken up, the last one is still watched
+    if p.sent.is_some() { p.watch = .None } else { p.watch_end = t + 4.0 }
     if p.settle > 0.0 && t >= p.settle && p.plays(w) {
         p.settle = 0.0; p.last = t; p.look_at = t - 4.0
         let ms = std.num.max(0.0, w.ms)
@@ -102,6 +116,8 @@ pub fn Pilot.next(mut p: Pilot, t: f64, wish: Option<Wish>) -> Order {
         return .Play { uri: w.uri.clone(), ms: ms.to_u64() }
     }
     let .Some(n) = p.now else { return .Nothing }
+    // the song is there already, after a short lift for example: from now on it is ours again, or nobody would stop it
+    p.sent = .Some(w.clone())
     if !w.bent && std.f64.abs(p.ms(t) - ms) > 3500.0 {
         p.last = t; p.now = .Some(Heard { ms, ..n.clone() }); p.at = t
         return .Seek { ms: ms.to_u64() }
@@ -114,6 +130,7 @@ pub fn Pilot.heard(mut p: Pilot, t: f64, move h: Heard) {
     // the device ignored a change of volume: it is sent again
     if h.level is .Some(v) && !h.paused && p.volume >= 0.0 && std.f32.abs(v - p.volume) > 0.03 { p.volume = -1.0 }
     if p.sent is .Some(s) && p.now is .Some(n) && !n.paused && p.plays(s) && n.secs > 0.0 && p.ms(t) > n.secs * 1000.0 - 5000.0 && n.uri != h.uri { p.strayed = true }
+    if p.sent.is_none() && h.paused { p.calm = true }
     p.now = .Some(move h); p.at = t
 }
 /// An order failed: the same is not tried again at once. Only a pause is, soon: a song whose needle is up must not go on.

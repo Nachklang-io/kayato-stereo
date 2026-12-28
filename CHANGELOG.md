@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.4 – 2026-12-28
+
+- A needle that is set down and lifted again quickly no longer leaves the song running in Spotify: the app checks that Spotify is really quiet, and pauses it again if the song began late
+
 ## 0.9.3 – 2026-12-28
 
 - The settings show the version at the top; a click opens the page with what is new. Below it is the link to the source on GitHub
