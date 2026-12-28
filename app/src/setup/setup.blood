@@ -92,6 +92,11 @@ pub struct Settings {
     recent: Vec<wall.Sleeve> = [], show_wall: bool = true,
 }
 
+/// This version, as the settings show it. The same stands in package.blood; tools/bundle.sh compares them.
+pub const VERSION: str = "0.9.3"
+/// Where the source and the versions are on GitHub.
+pub const REPO: str = "Nachklang-io/kayato-stereo"
+
 /// The folder of everything the app keeps.
 pub fn folder(home: str) -> str { "${home}/Library/Application Support/KAYATO Blood" }
 

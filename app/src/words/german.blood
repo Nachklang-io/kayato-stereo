@@ -1,7 +1,7 @@
 /// The German texts.
 namespace words
 
-pub const GERMAN: [(str, str); 239] = [
+pub const GERMAN: [(str, str); 240] = [
     (" of {n}", " von {n}"),
     (" · active now", " · jetzt aktiv"),
     (" · not in the programme", " · nicht im Programm"),
@@ -237,6 +237,7 @@ pub const GERMAN: [(str, str); 239] = [
     ("play", "spielen"),
     ("stored", "gespeichert"),
     ("unavailable", "nicht verfügbar"),
+    ("what is new", "was ist neu"),
     ("{n} input", "{n} Eingang"),
     ("{n} inputs", "{n} Eingänge"),
     ("{n} stations · choose, then a station key", "{n} Sender · wählen, dann Stationstaste"),

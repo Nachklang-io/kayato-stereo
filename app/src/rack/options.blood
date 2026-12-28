@@ -31,6 +31,9 @@ pub enum Opt {
     Gap { to: f64 }
     BandGap { to: f64 }
     Pod { to: f64 }
+    /// The page with all versions and what is new in them, and the one with the source.
+    News
+    Repo
 }
 /// Things only the program's main part can do: they show a dialog of the system.
 @derive(Copy, Eq)
@@ -64,6 +67,8 @@ pub fn Rack.option(mut s: Rack, o: Opt) {
         .Contrast { to } => { s.set.contrast = to; s.dress() },
         .Plain => { s.set.brightness = 100; s.set.contrast = 100; s.dress() },
         .Privacy => { s.errand = .Privacy },
+        .News => { s.link = "https://github.com/${setup.REPO}/releases" },
+        .Repo => { s.link = "https://github.com/${setup.REPO}" },
         .Logo => { s.errand = .Logo },
         .OwnLogoOff => { s.set.own_logo = false; s.logo_changed = true },
         .MacSound => { s.set.mac_sound = !s.set.mac_sound },
@@ -301,7 +306,10 @@ priv fn decimals(x: f64, n: u64) -> str {
 pub fn settings_panel(mut v: ui.View<Msg>, s: Rack) {
     let w = s.words
     let c = s.set
-    sheet(mut v, s, w.t("Settings"), 430.0, 1500.0) { mut v, k =>
+    sheet(mut v, s, w.t("Settings"), 430.0, 1580.0) { mut v, k =>
+        choice(mut v, k, "version", "Version", "${setup.VERSION} · ${w.t("what is new")}", .News)
+        choice(mut v, k, "repo", "GitHub", setup.REPO, .Repo)
+
         head(mut v, k, "language", w.t("Language"))
         let lang = words.Choice.of(c.language)
         row_of(mut v, k, "languages", [(w.t("Automatic"), lang == .Auto, .Language { c: .Auto }), ("English", lang == .English, .Language { c: .English }), ("Deutsch", lang == .German, .Language { c: .German })])

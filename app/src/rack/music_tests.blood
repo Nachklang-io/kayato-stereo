@@ -209,3 +209,11 @@ test "a needle that is lifted is silent at once: song, noise and what Spotify st
         if way < 2 { d.resting = true; for _ in 0..30u64 { s.talk(mut d, 1.0) }; s.sync(mut st); assert st.engine.into == .Line }
     }
 }
+
+test "the settings lead to the versions and to the source" {
+    let s = Rack.new()
+    s.option(.News)
+    assert s.link == "https://github.com/Nachklang-io/kayato-stereo/releases"
+    s.option(.Repo)
+    assert s.link == "https://github.com/Nachklang-io/kayato-stereo"
+}

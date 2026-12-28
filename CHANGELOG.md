@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.3 – 2026-12-28
+
+- The settings show the version at the top; a click opens the page with what is new. Below it is the link to the source on GitHub
+
 ## 0.9.2 – 2026-12-28
 
 The sound no longer breaks off while the Mac is busy with other things.
