@@ -3,8 +3,14 @@
 **English** · [Deutsch](README.de.md)
 
 A hi-fi stack for the Mac: turntable, equalizer, tuner, CD player, cassette deck, practice player, network player and
-amplifier, drawn like real units and connected like real units. A native macOS app, written in
-[Blood](https://github.com/anomalyco/blood). Version 0.9.4.
+amplifier, drawn like real units and connected like real units. A native macOS app. Version 0.9.4.
+
+<a href="https://blood-lang.org"><img src="docs/images/blood-icon.svg" alt="Blood" width="56" align="left" hspace="12"></a>
+
+**Made with [Blood](https://blood-lang.org).** Units, turntable, sound engine and MP3 encoder are written in the
+programming language Blood; only a thin layer to macOS is Objective-C and Metal. [How it is built](#architecture)
+
+<br clear="left">
 
 ![The whole stack](docs/images/stack.webp)
 
@@ -205,7 +211,8 @@ devices `pd7700`, `gr777` and `z5500`. Learn them in Home Assistant with `remote
 
 ## Developing
 
-You need Blood 0.0.25 and, on the Mac, the Xcode command line tools.
+The repository is a Blood workspace: `workspace.blood` in the root names the package, `app/package.blood` describes it.
+You need [Blood](https://blood-lang.org) 0.0.25 and, on the Mac, the Xcode command line tools.
 
 ```
 blood pkg fetch
@@ -226,5 +233,5 @@ How evenly it runs: `KAYATO_WATCH=1` prints every ten seconds how often the soun
 
 ## Licence
 
-[MIT](LICENSE). Fonts and other parts: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). This is a private project without
+[MIT](LICENSE). The Blood icon comes from the [Blood project](https://github.com/anomalyco/blood) (MIT). Fonts and other parts: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). This is a private project without
 any connection to the makers of the units, services and marks named here.

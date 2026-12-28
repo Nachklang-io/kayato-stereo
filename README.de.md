@@ -3,8 +3,14 @@
 [English](README.md) · **Deutsch**
 
 Eine Stereoanlage für den Mac: Plattenspieler, Equalizer, Tuner, CD-Player, Kassettendeck, Übungsplayer, Netzwerkplayer
-und Verstärker, gezeichnet wie echte Geräte und verkabelt wie echte Geräte. Eine native macOS-App, geschrieben in
-[Blood](https://github.com/anomalyco/blood). Version 0.9.4.
+und Verstärker, gezeichnet wie echte Geräte und verkabelt wie echte Geräte. Eine native macOS-App. Version 0.9.4.
+
+<a href="https://blood-lang.org"><img src="docs/images/blood-icon.svg" alt="Blood" width="56" align="left" hspace="12"></a>
+
+**Erstellt mit [Blood](https://blood-lang.org).** Geräte, Plattenspieler, Klangerzeugung und MP3-Encoder sind in der
+Programmiersprache Blood geschrieben; nur eine dünne Schicht zu macOS ist Objective-C und Metal. [So ist es gebaut](#architektur)
+
+<br clear="left">
 
 ![Die ganze Anlage](docs/images/stack.webp)
 
@@ -212,7 +218,8 @@ Quellen gedacht, die du aufnehmen darfst.
 
 ## Entwickeln
 
-Nötig sind Blood 0.0.25 und auf dem Mac die Xcode Command Line Tools.
+Das Repository ist ein Blood-Workspace: `workspace.blood` im Hauptverzeichnis nennt das Paket, `app/package.blood`
+beschreibt es. Nötig sind [Blood](https://blood-lang.org) 0.0.25 und auf dem Mac die Xcode Command Line Tools.
 
 ```
 blood pkg fetch
@@ -233,5 +240,5 @@ Wie gleichmäßig es läuft: `KAYATO_WATCH=1` schreibt alle zehn Sekunden, wie o
 
 ## Lizenz
 
-[MIT](LICENSE). Schriften und andere Teile: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Dies ist ein privates
+[MIT](LICENSE). Das Blood-Icon stammt aus dem [Blood-Projekt](https://github.com/anomalyco/blood) (MIT). Schriften und andere Teile: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Dies ist ein privates
 Projekt ohne Verbindung zu den Herstellern der hier genannten Geräte, Dienste und Marken.
