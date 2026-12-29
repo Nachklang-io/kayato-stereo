@@ -4,7 +4,15 @@ namespace archive
 
 /// A release at Discogs: its pictures in their order, the main one first, and its titles by their sides.
 @derive(Eq)
-pub struct Found { id: str, pics: Vec<str> = [], cuts: Vec<Cut> = [], records: u64 = 0 }
+pub struct Found { id: str, pics: Vec<str> = [], cuts: Vec<Cut> = [], records: u64 = 0, dyes: Vec<str> = [] }
+pub fn Found.is_picture(f: Found) -> bool { for d in f.dyes { if d == vinyl.PICTURE { return true } }; false }
+/// How many pages of answers there are.
+pub fn read_pages(text: [u8]) -> u64 fails { std.json.Bad } { if std.json.Cursor.new(text).opt_field("pagination")? is .Some(p) { if is_there(p) { return p.opt_u64("pages")? ?? 1 } }; 1 }
+/// What a format says about the vinyl: its free text, and "Picture Disc" among its descriptions.
+priv fn dye_in(f: std.json.Cursor) -> str fails { std.json.Bad } {
+    if list(f, "descriptions")? is .Some(l) { let rows = l; while rows.next_elem()? is .Some(d) { if d.as_str()? == vinyl.PICTURE { return vinyl.PICTURE } } }
+    f.opt_str("text")? ?? ""
+}
 
 pub fn is_number(s: str) -> bool { if s.is_empty() || s.len() > 12 { return false }; for i in 0..s.len() { if s.byte(i) < '0' || s.byte(i) > '9' { return false } }; true }
 /// Reads which releases a search found that have this name, those that most people own first.
@@ -27,13 +35,15 @@ pub fn read_hits(text: [u8], name: str, artist: str, single: bool) -> Vec<Versio
         if r.opt_field("community")? is .Some(c) { if is_there(c) { n = c.opt_u64("have")? ?? 0 } }
         let at: u64 = 0
         while at < marks.len() && marks[at] >= n { at += 1 }
+        let dye = ""
+        if list(r, "formats")? is .Some(l) { let f = l; while f.next_elem()? is .Some(x) { let t = dye_in(x)?; if dye.is_empty() && vinyl.read(t) is .Some(_) { dye = move t } } }
         let maker = ""
         if list(r, "label")? is .Some(l) { let f = l; if f.next_elem()? is .Some(w) { maker = w.as_str()? } }
         // the search gives the year as a text or as a number
         let year = try r.opt_str("year")
         let when = match year { .Ok(y) => y ?? "", .Err(_) => "${r.opt_u64("year")? ?? 0}" }
         let pic = r.opt_str("cover_image")? ?? ""
-        out.insert(at, Version { id, note: noted([move when, r.opt_str("country")? ?? "", move forms, move maker]), at: if is_discogs(pic) { pic } else { "" } }) catch { _ => {} }
+        out.insert(at, Version { id, note: noted([move when, r.opt_str("country")? ?? "", dye.clone(), move forms, move maker]), at: if is_discogs(pic) { pic } else { "" }, dye: dye.clone() }) catch { _ => {} }
         marks.insert(at, n) catch { _ => {} }
     }
     out
@@ -51,7 +61,20 @@ pub fn read_found(text: [u8]) -> Found fails { std.json.Bad } {
             if (p.opt_str("type")? ?? "") == "primary" { out.pics.insert(0, at) catch { _ => {} } } else { out.pics.push(at) }
         }
     }
-    if list(c, "formats")? is .Some(l) { let rows = l; while rows.next_elem()? is .Some(f) { if (f.opt_str("name")? ?? "") == "Vinyl" { out.records += std.num.parse_u64(f.opt_str("qty")? ?? "1") catch { _ => 1 } } } }
+    let every = ""
+    if list(c, "formats")? is .Some(l) { let rows = l; while rows.next_elem()? is .Some(f) { if (f.opt_str("name")? ?? "") == "All Media" { every = dye_in(f)? } else if (f.opt_str("name")? ?? "") == "Vinyl" {
+        let n = std.num.clamp(std.num.parse_u64(f.opt_str("qty")? ?? "1") catch { _ => 1 }, 1, 40)
+        out.records += n
+        let told = dye_in(f)?
+        let row = vinyl.share(told, n)
+        if row.is_empty() { for _ in 0..n { out.dyes.push("") } } else { for d in row { out.dyes.push(d.clone()) } }
+    } }
+    // what is said once about all of it
+    if vinyl.read(every) is .Some(_) { for i in 0..out.dyes.len() { if out.dyes[i].is_empty() { out.dyes[i] = every.clone() } } }
+    // black all through
+    let some = false
+    for d in out.dyes { if !d.is_empty() { some = true } }
+    if !some { out.dyes = [] } }
     if list(c, "tracklist")? is .Some(l) {
         let rows = l
         while rows.next_elem()? is .Some(t) {
@@ -68,10 +91,13 @@ pub fn read_found(text: [u8]) -> Found fails { std.json.Bad } {
 }
 /// Sorts a release's pictures into sleeve and labels. `round` says of each whether it shows a label or a disc.
 pub fn art_from(f: Found, round: Vec<bool>, k: Kind, faces: u64) -> Art {
-    let a = Art { asked: true, discogs: f.id.clone() }
+    let a = Art { asked: true, discogs: f.id.clone(), dyes: f.dyes.clone() }
+    let discs = f.is_picture()
     for i in 0..f.pics.len() {
-        if i > 0 && i < round.len() && round[i] { if k != .Tape && a.labels.len() < faces { a.labels.push(f.pics[i].clone()) } } else if a.pages.len() < PAGES && (i == 0 || k != .Tape) { a.pages.push(f.pics[i].clone()) }
+        if (i > 0 || discs) && i < round.len() && round[i] { if k != .Tape && a.labels.len() < faces { a.labels.push(f.pics[i].clone()) } } else if a.pages.len() < PAGES && (i == 0 || k != .Tape) { a.pages.push(f.pics[i].clone()) }
     }
+    // a picture disc is often sold without a sleeve: then it is seen itself
+    if a.pages.is_empty() && !f.pics.is_empty() { a.pages.push(f.pics[0].clone()) }
     a.back = a.pages.len() > 1
     a
 }

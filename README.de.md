@@ -3,10 +3,12 @@
 [English](README.md) · **Deutsch**
 
 Eine Stereoanlage für den Mac: Plattenspieler, Equalizer, Tuner, CD-Player, Kassettendeck, Übungsplayer, Netzwerkplayer
-und Verstärker, gezeichnet wie echte Geräte und verkabelt wie echte Geräte. Eine native macOS-App. Version 0.9.7.
+und Verstärker, gezeichnet wie echte Geräte und verkabelt wie echte Geräte. Eine native macOS-App. Version 0.9.8.
 
 **Ein Leckerbissen für alle Vinylnostalgiker: Leg nicht irgendein Exemplar auf, sondern [deine eigene Pressung](#leg-deine-pressung-auf), mit ihrer
-Hülle, ihren Mittelbildern und ihren Seiten.**
+Hülle, ihren Mittelbildern und ihren Seiten. Neu in 0.9.8: [auch in ihrer Farbe](#farbiges-vinyl-und-picture-discs).**
+
+![Rot mit schwarzem Splatter, blau-weiß marmoriert, orange in klar und eine Picture Disc auf dem PL-333; Album und Mittelbild sind für dieses Bild erfunden](docs/images/coloured-vinyl.webp)
 
 <a href="https://blood-lang.org"><img src="docs/images/blood-icon.svg" alt="Blood" width="56" align="left" hspace="12"></a>
 
@@ -18,6 +20,24 @@ Programmiersprache Blood geschrieben; nur eine dünne Schicht zu macOS ist Objec
 https://github.com/user-attachments/assets/054c372e-cf23-47ab-b56d-1386c6c46225
 
 ![Die ganze Anlage](docs/images/stack.webp)
+
+## Farbiges Vinyl und Picture Discs
+
+War deine rot und durchscheinend? Mit Splatter, marmoriert, halb und halb? Dann dreht sie sich genau so auf dem Teller,
+in 3D und mit Licht, das über die Rillen läuft.
+
+- **Die Farbe deiner Pressung.** Wähle die Pressung, die du besitzt, und die Platte bekommt die Farbe und das Muster, die
+  der Katalog für sie nennt. Durch klares und durchscheinendes Vinyl schimmert der Plattenteller.
+- **Sieben Arten.** Einfarbig, marmoriert, Splatter, geteilt, Strahlen, ein Kern in einer anderen Farbe und Picture Discs
+  mit ihrem Bild über die ganze Platte.
+- **Platte für Platte.** Hat ein Doppelalbum eine rote und eine blaue Platte, legst du eine rote und eine blaue auf.
+- **Schnell gefunden.** Farbige Pressungen tragen in der Liste eine kleine Platte in ihrer Farbe, und **Nur farbige** blendet
+  den Rest aus.
+- **Oder selbst gemischt.** **Farbe der Platte…** im Menü des Plattentellers: 14 Farben, jedes Muster, dauerhaft gemerkt.
+
+Das Muster wird nach den Worten des Katalogs gezeichnet, und jede Pressung bekommt ihr eigenes; es ist kein Foto deines
+Exemplars. Die meisten Farben kennt Discogs, dafür brauchst du einen [kostenlosen Schlüssel](#leg-deine-pressung-auf). Ohne
+deine Wahl bleibt eine Platte schwarz.
 
 ## Leg DEINE Pressung auf
 
@@ -55,12 +75,13 @@ dann kann sie sich auch auf deinem Plattenteller drehen.
 - **Ein Kassettendeck, das aufnimmt.** Was der Wahlschalter schickt, wird zur MP3 mit 320 kbit/s, mit einem in Blood
   geschriebenen Encoder.
 - **Üben mit A-B-Schleifen.** Tonhöhe und Tempo unabhängig voneinander, für Spotify, eigene Dateien und YouTube.
+- **Deine Favoriten.** Alben, Playlists und Lieder für Plattenspieler und CD-Player, in eigener Reihenfolge oder nach dem Alphabet.
 - **Platten an der Wand.** Die letzten zehn Cover lehnen maßstabsgerecht neben der Anlage und lassen sich wieder auflegen.
 - **Steuert echte Hi-Fi-Geräte.** Infrarot und geschaltete Steckdosen über Home Assistant.
 - **Ein natives Programm.** Kein eigener Server, keine Datensammlung. Die Anlage steht ohne Fensterrahmen
   auf dem Schreibtisch, scharf in jeder Größe.
 
-[Deine Pressung](#leg-deine-pressung-auf) · [Highlights](#highlights) · [Geräte](#geräte) · [Installieren](#installieren) · [Freigaben](#freigaben) · [Architektur](#architektur) ·
+[Farbiges Vinyl](#farbiges-vinyl-und-picture-discs) · [Deine Pressung](#leg-deine-pressung-auf) · [Highlights](#highlights) · [Geräte](#geräte) · [Installieren](#installieren) · [Freigaben](#freigaben) · [Architektur](#architektur) ·
 [Fehlerbehandlung](#fehlerbehandlung) · [FAQ](#faq) · [Entwickeln](#entwickeln)
 
 ## Geräte
@@ -96,7 +117,7 @@ wieder auflegen. Platte, CD und Kassette liegen nach einem Neustart wieder in ih
 
 Nötig ist ein Mac mit Apple-Chip und macOS 15 oder neuer.
 
-1. `KAYATO-Blood-0.9.7.dmg` unter [Releases](../../releases) laden, öffnen und **KAYATO Blood** auf **Applications** ziehen.
+1. `KAYATO-Blood-0.9.8.dmg` unter [Releases](../../releases) laden, öffnen und **KAYATO Blood** auf **Applications** ziehen.
 2. Die App ist ad hoc signiert und **nicht von Apple beglaubigt**. Beim ersten Start meldet macOS, dass es die App nicht
    prüfen kann. **Fertig** wählen, **Systemeinstellungen → Datenschutz & Sicherheit** öffnen, neben dem Hinweis zu
    KAYATO Blood auf **Dennoch öffnen** klicken und bestätigen. Das ist einmal je Version nötig.
@@ -175,7 +196,7 @@ das Fenster gerade beschäftigt ist.
 | `app/src/tt`, `eq`, `tuner`, `cd`, `deck`, `loops`, `netplay`, `pod`, `amp` | je Gerät ein Ordner: Zustand, Tasten, Anzeigen |
 | `app/src/engine`, `sound`, `mp3` | Ton-Engine; die Threads darum herum; MP3-Encoder in Blood |
 | `app/src/front`, `scene`, `wall` | gezeichnete Fronten; 3D-Modell; Hüllen an der Wand |
-| `app/src/spotify`, `radio`, `tube`, `home`, `archive` | Spotify, TuneIn, YouTube-Suche, Home Assistant, echte Hüllen |
+| `app/src/spotify`, `radio`, `tube`, `home`, `archive`, `vinyl` | Spotify, TuneIn, YouTube-Suche, Home Assistant, echte Hüllen, farbiges Vinyl |
 | `app/src/setup`, `words` | die Einstellungsdatei; Englisch und Deutsch |
 | `app/host/mac` | die dünne Schicht in Objective-C für alles, was Blood nicht erreicht: Tonausgabe und -eingang, Dekodieren, HTTPS, Schlüsselbund, Fenster, Metal |
 | `app/host/linux` | Platzhalter, damit Tests und Bilder unter Linux laufen |

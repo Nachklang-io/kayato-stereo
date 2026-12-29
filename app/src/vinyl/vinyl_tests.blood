@@ -1,0 +1,54 @@
+namespace vinyl
+
+priv fn told(text: str, strict: bool = false) -> str {
+    let .Some(d) = read(text, strict) else { return "-" }
+    let out = "${d.look}"
+    for i in d.inks { out.push(" ${i.c[0].to_u64()},${i.c[1].to_u64()},${i.c[2].to_u64()}"); if i.thick < 0.99 { out.push(if i.thick < 0.3 { "*" } else { "~" }) } }
+    out
+}
+test "the words of a catalogue" {
+    for (text, want) in [
+        ("", "-"), ("180 Gram, Gatefold", "-"), ("Black", "-"), ("Red Labels", "-"), ("White Label", "-"), ("Gold stamped sleeve", "-"), ("Blue Note", "-"),
+        ("Red", "Look.Plain 198,22,28"), ("Red, 180 Gram", "Look.Plain 198,22,28"), ("Red Translucent", "Look.Plain 198,22,28~"), ("Translucent Red", "Look.Plain 198,22,28~"), ("Blue [Translucent Blue]", "Look.Plain 28,84,190~"),
+        ("Clear", "Look.Plain 226,232,234*"), ("Coke Bottle Clear", "Look.Plain 128,176,160~"), ("Clear Red", "Look.Plain 198,22,28~"), ("Smoke", "Look.Plain 70,72,76~"),
+        ("Clear With Red Splatter", "Look.Splatter 226,232,234* 198,22,28"), ("Clear Red Splatter", "Look.Splatter 226,232,234* 198,22,28"), ("Red Splatter On White", "Look.Splatter 238,238,234 198,22,28"),
+        ("Orange/Black Splatter", "Look.Splatter 240,112,20 12,12,13"), ("Red Translucent With White Splatter", "Look.Splatter 198,22,28~ 238,238,234"), ("Splatter", "-"),
+        ("Pink Marbled", "Look.Marble 244,132,176 161,100,127"), ("Red / Black", "Look.Marble 198,22,28 12,12,13"), ("Half Red/Half White", "Look.Halves 198,22,28 238,238,234"),
+        ("Red In Clear", "Look.Rings 226,232,234* 198,22,28"), ("Black / White Starburst", "Look.Rays 12,12,13 238,238,234"), ("Picture Disc", "Look.Picture"), ("Light Blue", "Look.Plain 130,160,219"),
+    ] { assert "${text}: ${told(text)}" == "${text}: ${want}" }
+    // about a whole release a colour alone may mean the sleeve
+    assert told("red cover", true) == "-"
+    assert told("blue", true) == "-"
+    assert told("translucent red vinyl", true) == "Look.Plain 198,22,28~"
+}
+test "two records of two colours" {
+    assert share("Red / Blue", 2) == ["Red", "Blue"]
+    assert share("Red / Blue Marbled", 2) == ["Red / Blue Marbled", "Red / Blue Marbled"]
+    assert share("White", 2) == ["White", "White"]
+    assert share("180 Gram", 2).is_empty()
+}
+test "what the panel puts together is understood" {
+    for look in [Look.Splatter, Look.Marble, Look.Halves, Look.Rays, Look.Rings] {
+        for a in COLOURS { for b in COLOURS {
+            if a == b { continue }
+            for through in [false, true] {
+                let .Some(d) = read(say(look, a, b, through)) else { assert false; return }
+                assert d.look == look && d.inks.len() == 2
+                assert d.inks[1].thick == (if b == "Clear" { BARE.thick } else { 1.0 })
+            }
+        } }
+    }
+    assert read(say(.Plain, "Black", "", false)) is .None
+    assert read(say(.Plain, "Blue", "", true)) is .Some(_)
+}
+test "the picture is always the same and has no seam" {
+    let .Some(d) = read("White With Red Splatter") else { assert false; return }
+    let (a, b) = (d.paint(64, 150.0, 7), d.paint(64, 150.0, 7))
+    assert a.px == b.px
+    assert a.px != d.paint(64, 150.0, 8).px
+    // left of the spindle the angle jumps from one end to the other
+    for look in ["White With Red Splatter", "Red / White Marbled", "Red / White Ring"] {
+        let .Some(e) = read(look) else { continue }
+        for r in 60..140u64 { let (p, q) = (e.ink(0.0 - r.to_f32(), 0.0001, 150.0, 7), e.ink(0.0 - r.to_f32(), -0.0001, 150.0, 7)); assert std.f32.abs(p.c[1] - q.c[1]) < 4.0 }
+    }
+}

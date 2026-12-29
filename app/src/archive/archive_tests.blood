@@ -123,3 +123,37 @@ test "the versions of a cover: those for the unit first, each with what is known
     assert c.len() == 2 && c[0].id == disc && c[0].fits
     assert is_pick(ID) && is_pick("77") && is_pick(SPOTIFY) && !is_pick("") && !is_pick("../x")
 }
+test "Discogs says what the vinyl looks like, for each record of the album" {
+    let text = bytes("{\"pagination\":{\"pages\":3},\"results\":[{\"id\":5,\"title\":\"Band - Time\",\"country\":\"US\",\"format\":[\"Vinyl\",\"LP\"],\"formats\":[{\"name\":\"Vinyl\",\"qty\":\"1\",\"text\":\"Red Translucent\",\"descriptions\":[\"LP\"]}]},${hit(6, "Band - Time", "LP", 0)},{\"id\":7,\"title\":\"Band - Time\",\"format\":[\"Vinyl\"],\"formats\":[{\"name\":\"Vinyl\",\"text\":\"180 Gram\",\"descriptions\":[\"LP\",\"Picture Disc\"]}]}]}")
+    let hits = read_hits(text, "Time", "Band", false)?
+    assert read_pages(text)? == 3 && hits.len() == 3
+    assert hits[0].dye == "Red Translucent" && hits[0].note == "US · Red Translucent · Vinyl, LP" && hits[1].dye == "" && hits[2].dye == vinyl.PICTURE
+    let f = read_found(bytes("{\"id\":7,\"formats\":[{\"name\":\"Vinyl\",\"qty\":\"2\",\"text\":\"Red / Blue\"},{\"name\":\"Vinyl\",\"qty\":\"1\",\"text\":\"180 Gram\"},{\"name\":\"CD\",\"qty\":\"1\"}]}"))?
+    assert f.records == 3 && f.dyes == ["Red", "Blue", ""]
+    let a = art_from(f, [], .Vinyl, 6)
+    assert a.dye(0) == "Red" && a.dye(1) == "Blue" && a.dye(2) == "" && a.dye(9) == ""
+    assert read_found(bytes("{\"id\":7,\"formats\":[{\"name\":\"Vinyl\",\"qty\":\"2\"}]}"))?.dyes.is_empty()
+}
+test "what Discogs says about all media counts for each record" {
+    let f = read_found(bytes("{\"id\":7,\"formats\":[{\"name\":\"Vinyl\",\"qty\":\"2\"},{\"name\":\"Vinyl\",\"qty\":\"1\"},{\"name\":\"All Media\",\"qty\":\"1\",\"text\":\"Blue Opaque, 180 Gram\"}]}"))?
+    assert f.dyes.len() == 3 && vinyl.read(f.dyes[2]) == vinyl.read("Blue")
+}
+test "a picture disc is seen itself, also when there is no sleeve" {
+    let img = "https://i.discogs.com/"
+    let f = Found { id: "7", pics: ["${img}a", "${img}b"], records: 1, dyes: [vinyl.PICTURE.clone()] }
+    let a = art_from(f, [true, true], .Vinyl, 2)
+    assert a.labels == ["${img}a", "${img}b"] && a.pages == ["${img}a"] && a.dye(0) == vinyl.PICTURE
+}
+test "a release at MusicBrainz names its vinyl and the same one at Discogs" {
+    let (about, id) = read_about(bytes("{\"disambiguation\":\"translucent red vinyl\",\"relations\":[{\"type\":\"purchase\",\"url\":{\"resource\":\"https://x.example/1\"}},{\"type\":\"discogs\",\"url\":{\"resource\":\"https://www.discogs.com/release/4711\"}}]}"))?
+    assert about == "translucent red vinyl" && id == "4711"
+    let (none, no) = read_about(bytes("{\"disambiguation\":\"red label\",\"relations\":[{\"type\":\"discogs\",\"url\":{\"resource\":\"https://www.discogs.com/release/4711?x=1\"}}]}"))?
+    assert none == "" && no == ""
+}
+test "the label is found in the middle of a coloured record" {
+    let p = scene.Photo { w: 300, h: 300, px: Vec.filled(300 * 300 * 4, 200u8) }
+    for y in 0..300u64 { for x in 0..300u64 { let (dx, dy) = (x.to_f32() - 150.0, y.to_f32() - 150.0); let i = (y * 300 + x) * 4; if dx * dx + dy * dy < 51.0 * 51.0 { p.px[i] = 30; p.px[i + 1] = 60 } else { p.px[i + 1] = 40; p.px[i + 2] = 40 } } }
+    let r = find_in_record(p, 0.342) ?? 0.0
+    assert r > 0.155 && r < 0.185
+    assert find_in_record(scene.Photo { w: 300, h: 300, px: Vec.filled(300 * 300 * 4, 90u8) }, 0.342) is .None
+}

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.8 – 2026-12-29
+
+- Coloured vinyl: a record takes the colour of the pressing that was chosen for it, as Discogs or MusicBrainz describe it: one colour, translucent, marbled, with splatter, in halves, as a starburst or with a core of another colour. An album of several records has each in its own colour. Picture discs show their picture over the whole record. The pattern is made up after the words, each pressing has its own; a pressing that was not chosen by hand stays black
+- **Choose the version of the cover…** marks coloured pressings with a small record and can show only these. It looks at up to 500 releases at Discogs instead of 50
+- **Colour of the vinyl…** in the menu of the platter: any colour and pattern by hand, kept for good
+- Favorites for the turntable and the CD player, apart for albums, playlists and songs: the heart beside an entry or in the menus of platter and tray, the list under **Favorites** in the Spotify panel. In your own order, A to Z or Z to A
+
 ## 0.9.7 – 2026-12-29
 
 - The version of a cover can be chosen: **Choose the version of the cover…** in the menu of the platter, of the CD tray, and of the right button on a sleeve at the wall. It shows the releases of the album with pictures, year, country, format and label, and Spotify's cover. The choice counts for sleeve, labels and the print of the CD, and is kept for good; "Chosen automatically" leads back

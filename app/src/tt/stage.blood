@@ -27,6 +27,9 @@ pub const LABEL: u32 = 1
 pub const UNDER: u32 = 2
 pub const STICKER: u32 = 3
 pub const STRIP: u32 = 4
+/// Coloured vinyl, as the sides A and B show it.
+pub const INK: u32 = 5
+pub const INK_UNDER: u32 = 6
 
 /// Opens the stage in the main window and hands over what never changes. False without a graphics card.
 pub fn open_stage(program: [u8], prints: scene.Prints) -> bool needs { host.Sys } {
@@ -96,7 +99,7 @@ pub fn look(m: Motion, paint: scene.Paint, bright: f32, high: f32) -> Vec<f32> {
     row(mut rows, l.up, l.cy)
     row(mut rows, l.ahead, l.k)
     four(mut rows, f.w * f.res, f.h * f.res, m.spin, 0.0)
-    row(mut rows, sun, 0.0)
+    row(mut rows, sun, m.ink.to_f32())
     row(mut rows, scene.paint_colour(paint, bright), if paint == .Black { 1.0 } else { 0.0 })
     // the groove under the raised needle
     let r = scene.needle_radius(m.yaw)

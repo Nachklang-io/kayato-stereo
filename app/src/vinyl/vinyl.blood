@@ -1,0 +1,258 @@
+/// Records that are not black: what the words of a catalogue say about their colour, and a picture of such a vinyl.
+/// The words are all there is ("Red Translucent With White Splatter"), so that the pattern is made up after them; each
+/// record gets its own, and always the same.
+namespace vinyl
+
+/// How the colours lie in the vinyl.
+@derive(Copy, Eq, Show)
+pub enum Look { Plain, Marble, Splatter, Halves, Rays, Rings,
+    /// A picture under clear vinyl.
+    Picture }
+/// A colour from 0 to 255, and how much of what lies behind it covers, 0 to 1.
+@derive(Copy, Eq)
+pub struct Ink { c: [f32; 3], thick: f32 = 1.0 }
+/// The first ink is the ground, or the outer ring.
+@derive(Eq)
+pub struct Dye { look: Look, inks: Vec<Ink> = [] }
+
+/// Stands for a picture disc.
+pub const PICTURE: str = "Picture Disc"
+/// Chosen by hand against what the catalogue says.
+pub const BLACK: str = "Black"
+/// Stained vinyl still hides something; vinyl without any colour hardly.
+const STAINED: f32 = 0.42
+const BARE: Ink = Ink { c: [226.0, 232.0, 234.0], thick: 0.07 }
+
+/// The colours that the panel offers, by the names that catalogues use.
+pub const COLOURS: [str; 14] = ["Black", "White", "Clear", "Grey", "Red", "Orange", "Yellow", "Gold", "Green", "Turquoise", "Blue", "Purple", "Pink", "Brown"]
+
+priv fn rgb(w: str) -> Option<[f32; 3]> {
+    .Some(match w {
+        "black" => [12.0, 12.0, 13.0], "white" | "milky" | "snow" => [238.0, 238.0, 234.0], "cream" | "ivory" => [238.0, 226.0, 196.0], "bone" | "beige" | "sand" | "tan" => [222.0, 206.0, 172.0],
+        "grey" | "gray" | "ash" => [132.0, 134.0, 138.0], "silver" | "platinum" | "aluminum" | "aluminium" => [182.0, 186.0, 192.0], "gold" | "golden" => [196.0, 150.0, 52.0], "bronze" | "copper" => [168.0, 98.0, 52.0],
+        "red" | "ruby" | "cherry" | "crimson" | "scarlet" | "blood" => [198.0, 22.0, 28.0], "maroon" | "burgundy" | "oxblood" | "wine" => [112.0, 18.0, 34.0], "orange" | "tangerine" => [240.0, 112.0, 20.0], "amber" | "honey" => [226.0, 138.0, 18.0],
+        "peach" | "salmon" | "coral" | "apricot" => [246.0, 146.0, 116.0], "yellow" | "lemon" | "canary" => [246.0, 212.0, 32.0], "mustard" => [204.0, 158.0, 36.0], "lime" => [156.0, 214.0, 44.0], "olive" => [110.0, 114.0, 44.0],
+        "green" | "emerald" => [26.0, 138.0, 66.0], "mint" | "seafoam" => [150.0, 220.0, 188.0], "turquoise" | "teal" | "aqua" | "cyan" | "aquamarine" => [28.0, 168.0, 176.0], "blue" => [28.0, 84.0, 190.0], "cobalt" | "navy" | "sapphire" => [20.0, 44.0, 132.0],
+        "purple" | "grape" | "plum" => [100.0, 38.0, 142.0], "violet" => [122.0, 66.0, 182.0], "lavender" | "lilac" => [186.0, 160.0, 220.0], "pink" => [244.0, 132.0, 176.0], "magenta" | "fuchsia" | "raspberry" => [214.0, 34.0, 122.0], "rose" => [226.0, 110.0, 134.0],
+        "brown" | "chocolate" | "coffee" => [96.0, 56.0, 34.0], "glow" => [208.0, 228.0, 182.0], _ => return .None,
+    })
+}
+/// What makes a colour that stands before it say nothing about the vinyl.
+priv fn is_paper(w: str) -> bool { match w { "label" | "labels" | "sleeve" | "sleeves" | "cover" | "covers" | "jacket" | "obi" | "sticker" | "stickers" | "stamp" | "stamped" | "foil" | "print" | "printed" | "text" | "lettering" | "letters" | "logo" | "inner" | "inners" | "note" | "series" | "barcode" | "border" | "font" | "numbered" | "numbers" | "box" | "back" | "spine" | "insert" => true, _ => false } }
+priv fn is_through(w: str) -> bool { match w { "clear" | "translucent" | "transparent" | "trans" | "crystal" | "transluscent" => true, _ => false } }
+priv fn mixed(a: [f32; 3], b: [f32; 3], k: f32) -> [f32; 3] { [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k] }
+priv fn words_of(text: str) -> Vec<str> {
+    let (out, w): (Vec<str>, str) = ([], "")
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if std.text.is_ascii_alpha(b) { w.push(std.text.ascii_lower_str("${text[i..i + 1]}")) } else {
+            if !w.is_empty() { out.push(w.clone()); w = "" }
+            if b == '/' || b == '&' || b == '+' { out.push("/") }
+        }
+    }
+    if !w.is_empty() { out.push(move w) }
+    out
+}
+
+/// Reads what a catalogue says about the vinyl; none when it is black or nothing is said. `strict`: the words are about
+/// the whole release, so that a colour counts only when they speak of the vinyl.
+pub fn read(text: str, strict: bool = false) -> Option<Dye> {
+    let w = words_of(text)
+    let n = w.len()
+    let look = Look.Plain
+    let (inks, spoken): (Vec<Ink>, bool) = ([], false)
+    // a clear word waits for the colour that it belongs to; `loose` counts those that found none
+    let (through, smoke, turned): (bool, bool, bool) = (false, false, false)
+    let shade: f32 = 0.0
+    for i in 0..n {
+        let next: str = if i + 1 < n { w[i + 1].clone() } else { "" }
+        match w[i] {
+            "splatter" | "splattered" | "splatters" | "spatter" | "speckled" | "speckle" | "speckles" | "splash" | "spots" => { look = .Splatter; spoken = true },
+            "marble" | "marbled" | "marbling" | "swirl" | "swirled" | "swirls" | "galaxy" | "cloudy" | "ecomix" | "nebula" | "mix" | "mixed" => { if look == .Plain { look = .Marble }; spoken = true },
+            "smoke" | "smoky" | "smokey" | "smoked" => { smoke = true; spoken = true },
+            "half" | "halves" | "split" | "striped" | "stripes" | "stripe" | "tricolor" | "tricolour" | "bicolor" | "bicolour" => { if look == .Plain { look = .Halves; spoken = true } },
+            "starburst" | "sunburst" | "pinwheel" | "cornetto" | "burst" | "quad" => { look = .Rays; spoken = true },
+            "ring" | "rings" | "blob" | "bullseye" | "centre" | "center" => { look = .Rings; spoken = true },
+            // "red in clear", "white splatter on blue": the ground comes last
+            "on" | "in" => { if !inks.is_empty() && next != "the" && next != "a" { turned = true; if w[i] == "in" && look == .Plain { look = .Rings } } },
+            "vinyl" | "coloured" | "colored" | "wax" => { spoken = true },
+            "picture" => { if next == "disc" || next == "discs" || next == "disk" { return .Some(Dye { look: .Picture }) } },
+            "bottle" => { if next == "clear" || next == "green" { inks.push(Ink { c: [128.0, 176.0, 160.0], thick: 0.35 }); spoken = true } },
+            "light" | "pale" | "baby" | "pastel" | "sky" => { shade = 0.45 },
+            "dark" | "deep" | "midnight" => { shade = -0.45 },
+            _ => {
+                if is_through(w[i]) {
+                    spoken = spoken || w[i] != "clear"
+                    if i > 0 && w[i - 1] == "bottle" { continue }
+                    // "translucent red" and "red translucent", but "clear red splatter" has red drops in clear vinyl
+                    let coloured = rgb(next) is .Some(_) || next == "light" || next == "dark"
+                    let drops = w[i] == "clear" && (text.lower().contains("splatter") || text.lower().contains("marble") || text.lower().contains("swirl"))
+                    if coloured && !drops { through = true } else if i > 0 && rgb(w[i - 1]) is .Some(_) && !inks.is_empty() && !drops && inks[inks.len() - 1].thick == 1.0 { inks[inks.len() - 1].thick = STAINED } else { inks.push(BARE) }
+                    continue
+                }
+                let .Some(c) = rgb(w[i]) else { shade = 0.0; continue }
+                if is_paper(next) || (next == "and" && i + 3 < n && is_paper(w[i + 3])) || (next == "ice" && w[i] == "black") { if next == "ice" { inks.push(Ink { c: [40.0, 42.0, 46.0], thick: 0.6 }) }; shade = 0.0; through = false; continue }
+                let d: [f32; 3] = if shade > 0.0 { mixed(c, [255.0, 255.0, 255.0], shade) } else { mixed(c, [0.0, 0.0, 0.0], 0.0 - shade) }
+                inks.push(Ink { c: d, thick: if through { STAINED } else { 1.0 } })
+                through = false; shade = 0.0
+            },
+        }
+    }
+    if strict && !spoken { return .None }
+    if inks.is_empty() && !smoke { return .None }
+    if smoke { if inks.is_empty() { return .Some(Dye { look: .Plain, inks: [Ink { c: [70.0, 72.0, 76.0], thick: STAINED }] }) }; if look == .Plain { look = .Marble; inks.push(Ink { c: mixed(inks[0].c, [255.0, 255.0, 255.0], 0.5), thick: 0.4 }) } }
+    // "Blue [Translucent Blue]" is one colour
+    let once: Vec<Ink> = []
+    for x in inks { let there = false; for i in 0..once.len() { if once[i].c == x.c { there = true; once[i].thick = std.num.min(once[i].thick, x.thick) } }; if !there { once.push(x) } }
+    inks = move once
+    if turned && inks.len() > 1 { let last = inks.remove(inks.len() - 1) catch { _ => inks[0] }; inks.insert(0, last) catch { _ => {} } }
+    if inks.len() == 1 {
+        let a = inks[0]
+        match look {
+            .Splatter => { inks.insert(0, BARE) catch { _ => {} } },
+            .Marble => { inks.push(Ink { c: if a.c[0] + a.c[1] + a.c[2] > 540.0 { mixed(a.c, [60.0, 62.0, 68.0], 0.45) } else { mixed(a.c, [255.0, 255.0, 255.0], 0.42) }, thick: a.thick }) },
+            _ => { look = .Plain },
+        }
+    } else if look == .Plain { look = .Marble }
+    if look == .Plain && inks[0].thick == 1.0 && inks[0].c[0] < 20.0 && inks[0].c[1] < 20.0 { return .None }
+    while inks.len() > 6 { let _ = inks.pop() catch { _ => break } }
+    .Some(Dye { look, inks: move inks })
+}
+/// The words for each of `n` records: "Red / Blue" of two records means one of each. Empty when all are black.
+pub fn share(text: str, n: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(d) = read(text) else { return out }
+    let parts: Vec<str> = []
+    if n > 1 && d.look == .Marble && d.inks.len() == n {
+        let plain_words = true
+        for x in words_of(text) { match x { "marble" | "marbled" | "swirl" | "swirled" | "mix" | "mixed" | "smoke" | "smoky" | "galaxy" => { plain_words = false }, _ => {} } }
+        if plain_words { for p in text.replace("&", "/").replace(" and ", "/").replace("+", "/").replace(",", "/").split("/") { let x = "${std.text.trim(p)}"; if !x.is_empty() { parts.push(x) } } }
+    }
+    for i in 0..std.num.max(n, 1) { out.push(if parts.len() == n { parts[i].clone() } else { "${text}" }) }
+    out
+}
+/// The words for what was put together in the panel; [[read]] understands them.
+pub fn say(look: Look, a: str, b: str, through: bool) -> str {
+    let first = if through && a != "Clear" { "Translucent ${a}" } else { a.clone() }
+    match look { .Splatter => "${first} With ${b} Splatter", .Marble => "${first} / ${b} Marbled", .Halves => "${first} / ${b} Half", .Rays => "${first} / ${b} Starburst", .Rings => "${first} / ${b} Ring", _ => first.clone() }
+}
+
+// ---- the picture
+
+priv fn chance(x: i64, y: i64, seed: u64) -> f32 {
+    // the places are small, also below 0
+    let h = seed.wrapping_mul(0x9E3779B97F4A7C15) ^ (x + 1000003).to_u64().wrapping_mul(0xD6E8FEB86659FD93) ^ (y + 2000003).to_u64().wrapping_mul(0xC2B2AE3D27D4EB4F)
+    h = (h ^ (h >> 31)).wrapping_mul(0xBF58476D1CE4E5B9)
+    h = (h ^ (h >> 29)).wrapping_mul(0x94D049BB133111EB)
+    ((h ^ (h >> 32)) & 0xFFFFFF).to_f32() / 16777216.0
+}
+/// Smooth chance: 0 to 1, changing over a distance of 1.
+priv fn cloud(x: f32, y: f32, seed: u64) -> f32 {
+    let (fx, fy) = (std.f32.floor(x), std.f32.floor(y))
+    let (i, j, s, t) = (fx.to_i64(), fy.to_i64(), x - fx, y - fy)
+    s = s * s * (3.0 - 2.0 * s); t = t * t * (3.0 - 2.0 * t)
+    let low = chance(i, j, seed) * (1.0 - s) + chance(i + 1, j, seed) * s
+    let high = chance(i, j + 1, seed) * (1.0 - s) + chance(i + 1, j + 1, seed) * s
+    low * (1.0 - t) + high * t
+}
+priv fn clouds(x: f32, y: f32, seed: u64) -> f32 { cloud(x, y, seed) * 0.5 + cloud(x * 2.1 + 7.0, y * 2.1, seed) * 0.27 + cloud(x * 4.3, y * 4.3 + 3.0, seed) * 0.15 + cloud(x * 8.9, y * 8.9, seed) * 0.08 }
+priv fn soft(a: f32, b: f32, x: f32) -> f32 { std.f32.smoothstep(a, b, x) }
+priv fn blend(a: Ink, b: Ink, k: f32) -> Ink {
+    // an ink that hides more also gives more of its colour
+    let t = a.thick + (b.thick - a.thick) * k
+    let q = if t > 0.001 { b.thick * k / t } else { k }
+    Ink { c: mixed(a.c, b.c, q), thick: t }
+}
+/// Drops that were thrown on the soft vinyl and pressed outwards with it: `n` places round the record, `long` mm apart.
+priv fn drops(turn: f32, r: f32, n: i64, long: f32, seed: u64, kinds: u64) -> (f32, u64) {
+    let a = (turn / 6.2831853 + 0.5) * n.to_f32()
+    let b = r / long
+    let (i, j) = (std.f32.floor(a).to_i64(), std.f32.floor(b).to_i64())
+    let (best, kind): (f32, u64) = (0.0, 0)
+    for dj in -1i64..2i64 { for di in -1i64..2i64 {
+        let (p, q) = (i + di, j + dj)
+        let home = (p + n) % n
+        let luck = chance(home, q, seed)
+        if luck > 0.42 { continue }
+        let (u, v, size) = (chance(home, q, seed + 1), chance(home, q, seed + 2), chance(home, q, seed + 3))
+        let across = (a - p.to_f32() - u) / n.to_f32() * 6.2831853 * r
+        let along = r - (q.to_f32() + v) * long
+        let wide = long * (0.05 + 0.17 * size * size)
+        // the further out, the more it was drawn out; the tail points outwards
+        let far = wide * (1.2 + r / 70.0) * (if along > 0.0 { 1.9 } else { 0.9 })
+        let rough = 0.75 + 0.5 * cloud(across / wide * 1.3 + home.to_f32() * 9.0, along / far * 2.0 + q.to_f32() * 5.0, seed + 4)
+        let d = std.f32.sqrt(across * across / (wide * wide) + along * along / (far * far)) * rough
+        let k = 1.0 - soft(1.0 - 0.25 / wide, 1.0 + 0.25 / wide, d)
+        if k > best { best = k; kind = (chance(home, q, seed + 5) * kinds.to_f32()).to_u64() }
+    } }
+    (best, kind)
+}
+/// The colour at a place `x`, `y` millimetres from the spindle of a record with the radius `rim`.
+fn Dye.ink(d: Dye, x: f32, y: f32, rim: f32, seed: u64) -> Ink {
+    let n = d.inks.len()
+    if n == 0 { return Ink { c: [12.0, 12.0, 13.0] } }
+    if n == 1 { return d.inks[0] }
+    let r = std.f32.sqrt(x * x + y * y)
+    let turn = std.f32.atan2(y, x)
+    match d.look {
+        .Marble => {
+            // the vinyl flows outwards from the middle when it is pressed
+            let (px, py) = (x / (26.0 + r * 0.22), y / (26.0 + r * 0.22))
+            let (wx, wy) = (clouds(px + 11.0, py + 5.0, seed + 20) - 0.5, clouds(px + 3.0, py + 17.0, seed + 21) - 0.5)
+            let v = clouds(px * 1.1 + wx * 5.0, py * 1.1 + wy * 5.0, seed + 22)
+            let out = d.inks[0]
+            for i in 1..n {
+                let w = if i == 1 { v } else { clouds(px * 1.3 + wy * 4.0 + 31.0 * i.to_f32(), py * 1.3 - wx * 4.0, seed + 23 + i) }
+                let fine = clouds(px * 4.0 + wx * 9.0, py * 4.0 + wy * 9.0, seed + 30) - 0.5
+                out = blend(out, d.inks[i], soft(0.44, 0.58, w + fine * 0.16))
+            }
+            out
+        },
+        .Splatter => {
+            let out = d.inks[0]
+            let kinds = n - 1
+            for (places, long, s) in [(150i64, 8.0f32, 40u64), (64i64, 17.0f32, 50u64), (24i64, 38.0f32, 60u64)] {
+                let (k, kind) = drops(turn, r + 2.0 * cloud(x * 0.2, y * 0.2, seed + 9), places, long, seed + s, kinds)
+                if k > 0.0 { out = blend(out, d.inks[1 + std.num.min(kind, kinds - 1)], k) }
+            }
+            out
+        },
+        .Halves | .Rays => {
+            let parts = if d.look == .Halves { n } else { n * std.num.max(1, 10 / n) }
+            let sway = (clouds(x / 22.0, y / 22.0, seed + 70) - 0.5) * (if d.look == .Halves { 9.0 } else { 14.0 }) / std.num.max(r, 8.0)
+            let a = (turn + sway) / 6.2831853 + 1.0 + chance(1, 2, seed)
+            let p = (a - std.f32.floor(a)) * parts.to_f32()
+            let i = std.num.min(p.to_u64(), parts - 1)
+            // the border runs a little into the next colour
+            let left = (p - i.to_f32()) * 6.2831853 * r / parts.to_f32()
+            let run = 0.6 + 1.6 * cloud(x / 5.0, y / 5.0, seed + 71)
+            blend(d.inks[(i + parts - 1) % parts % n], d.inks[i % n], soft(0.0 - run, run, left))
+        },
+        .Rings => {
+            let out = d.inks[0]
+            for i in 1..n {
+                let edge = 50.0 / 150.0 * rim + (rim * 0.62) * (n - i).to_f32() / n.to_f32() * 1.05
+                let sway = (clouds(std.f32.cos(turn) * 1.6 + 4.0, std.f32.sin(turn) * 1.6 + 4.0, seed + 80 + i) - 0.5) * 34.0 + (clouds(x / 9.0, y / 9.0, seed + 90) - 0.5) * 7.0
+                out = blend(out, d.inks[i], 1.0 - soft(-0.9, 0.9, r - edge - sway))
+            }
+            out
+        },
+        _ => d.inks[0],
+    }
+}
+/// A picture of the vinyl, `n` pixels square, which the record fills; how much it covers is in the fourth value.
+pub fn Dye.paint(d: Dye, n: u64, rim: f32, seed: u64) -> scene.Photo {
+    let p = scene.Photo { px: Vec.filled(n * n * 4, 0u8), w: n, h: n }
+    let k = 2.0 * rim / n.to_f32()
+    for j in 0..n { for i in 0..n {
+        let (x, y) = ((i.to_f32() + 0.5) * k - rim, (j.to_f32() + 0.5) * k - rim)
+        if x * x + y * y > (rim + 2.0) * (rim + 2.0) { continue }
+        let q = d.ink(x, y, rim, seed)
+        let at = (j * n + i) * 4
+        for c in 0..3u64 { p.px[at + c] = std.num.clamp(q.c[c] + 0.5, 0.0, 255.0).to_u8() }
+        p.px[at + 3] = std.num.clamp(q.thick * 255.0 + 0.5, 0.0, 255.0).to_u8()
+    } }
+    p
+}
+/// Something behind it can be seen.
+pub fn Dye.see_through(d: Dye) -> bool { for i in d.inks { if i.thick < 0.99 { return true } }; false }

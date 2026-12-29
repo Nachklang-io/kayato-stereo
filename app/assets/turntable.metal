@@ -23,7 +23,7 @@ static inline float depth_at(Depths t, float2 uv) { return t.sample(smooth_print
 #define UP 2        // direction, front edge in the picture
 #define AHEAD 3     // direction, pixels a millimetre
 #define SIZE 4      // width, height, turn of the platter, seconds
-#define SUN 5       // direction to the main light
+#define SUN 5       // direction to the main light; the vinyl: 0 black, 1 coloured, 2 something behind it can be seen, 3 a picture
 #define PAINT 6     // colour of the plinth, 1 when it is black
 #define AIM 7       // radius and angle of the groove under the raised needle, its strength, number of titles
 #define DISC 8      // first and last radius of the grooves, radius of the label, how much of the record shows
@@ -99,8 +99,15 @@ static inline float groove_gap(LOOK u, float r) { // bare rings: between the tit
     return g;
 }
 
+// Vinyl of another colour, from its picture; the fourth value is how much it hides.
+static inline float4 stain(LOOK u, Picture ink, float3 local, bool under) {
+    float4 c = look_up(ink, F2(local.x, under ? -local.z : local.z) / (2 * u[MISC].y) + 0.5f);
+    float bright = 0.42f - 0.10f * min(c.x, min(c.y, c.z)); // white vinyl swallows more than white paper
+    return F4(c.xyz * bright, u[SUN].w > 1.5f && u[SUN].w < 2.5f ? c.w : 1.0f);
+}
+
 // What a mirror ray meets near by: the record, the platter's rim, the plinth; else the room.
-static inline float3 around(LOOK u, float3 o, float3 d, float soft, Picture art) {
+static inline float3 around(LOOK u, float3 o, float3 d, float soft, Picture art, Picture ink) {
     float3 far = room(d, soft);
     float best = 1e6f;
     float3 c = far;
@@ -124,6 +131,10 @@ static inline float3 around(LOOK u, float3 o, float3 d, float soft, Picture art)
             if (u[MISC].x > 0.5f && r < u[DISC].z) {
                 float s = sin(u[SIZE].z), w = cos(u[SIZE].z);
                 c = label_print(art, F3(h.x * w + h.y * s, 0, h.y * w - h.x * s), u[DISC].z, false) * 0.7f;
+            } else if (u[MISC].x > 0.5f && r < u[MISC].y && u[SUN].w > 0.5f) {
+                float s = sin(u[SIZE].z), w = cos(u[SIZE].z);
+                float4 v = stain(u, ink, F3(h.x * w + h.y * s, 0, h.y * w - h.x * s), false);
+                c = v.xyz * (0.75f * v.w);
             } else if (u[MISC].x > 0.5f && r < u[MISC].y) c = F3(1, 1, 1) * (0.010f + 0.03f * edge(0.96f, 1.0f, fabs(dot(h / r, normalize(F2(-0.42f, 0.39f))))));
             else c = F3(1, 1, 1) * (r > 146 ? 0.30f : 0.016f);
         }
@@ -145,7 +156,7 @@ static inline float passages(float turn, float r, float n, float wide) {
 }
 // The colour of a point as linear light. `see` runs from the eye to it; `local` and `turn` are the point and the
 // axes in the frame of its own part.
-static inline float3 colour(LOOK u, int skin, float3 p, float3 n, float3 see, float3 local, float light, Picture art, Picture under, Picture sticker, Picture strip) {
+static inline float3 colour(LOOK u, int skin, float3 p, float3 n, float3 see, float3 local, float light, Picture art, Picture under, Picture sticker, Picture strip, Picture ink, Picture ink_under) {
     float3 base = F3(0.0085f, 0.0085f, 0.0085f), extra = F3(0, 0, 0);
     float metal = 0, soft = 0.3f, dark = 1;
     switch (skin) {
@@ -203,17 +214,25 @@ static inline float3 colour(LOOK u, int skin, float3 p, float3 n, float3 see, fl
             // the flanks split the light a little: warm on one side of a fan, cool on the other
             float3 warm = F3(1 + 0.8f * t1, 0.98f, 0.95f - 0.8f * t1);
             extra = (warm * (fan1 * light) + F3(0.9f, 0.96f, 1.0f) * fan2 + F3(1, 1, 1) * (0.0015f + 0.0075f * edge(0.45f, 0.95f, broad) * (0.6f + 0.4f * light))) * (loud * gap * cut);
+            if (u[SUN].w > 0.5f) {
+                // in light vinyl the grooves are seen as fine shadows, and the light goes into it instead of off it
+                float4 v = stain(u, skin == Vinyl ? ink : ink_under, local, skin == VinylUnder);
+                float deep = max(v.x, max(v.y, v.z)) * v.w;
+                base = v.xyz * v.w * (gap > 0.5f ? 0.62f + 0.26f * loud + 0.20f * cut : 1.12f);
+                extra = extra * (1 - 0.35f * clamp(deep * 2.4f, 0.0f, 1.0f)) + v.xyz * (0.10f * v.w * light * edge(0.2f, 0.9f, dot(normalize(see + n * (2 * max(0.0f, -dot(n, see)))), F3(-0.421f, 0.822f, 0.391f))));
+            }
             soft = gap > 0.5f ? 0.10f : 0.03f;
             // dust turns with the record
             float2 cell = F2(floor(r * 1.4f), floor(turn * r * 0.7f));
             float2 in = F2(r * 1.4f, turn * r * 0.7f) - cell - 0.5f;
-            if (hash2(cell.x, cell.y) > 0.9965f) extra += F3(1, 1, 1) * (0.05f * light * edge(0.22f, 0.05f, length(in)));
-        }
+            if (hash2(cell.x, cell.y) > 0.9965f && u[SUN].w < 0.5f) extra += F3(1, 1, 1) * (0.05f * light * edge(0.22f, 0.05f, length(in)));
+        } else if (u[SUN].w > 0.5f) { float4 v = stain(u, skin == Vinyl ? ink : ink_under, local, skin == VinylUnder); base = v.xyz * v.w; }
     }
     if (skin == Label || skin == LabelUnder) {
         float r = length(F2(local.x, local.z)), size = u[DISC].z;
         base = label_print(skin == Label ? art : under, local, size, skin == LabelUnder);
-        base *= 0.93f + 0.14f * hash2(floor(local.x * 7), floor(local.z * 7)); // paper
+        if (u[SUN].w > 2.5f) base = stain(u, skin == Label ? ink : ink_under, local, skin == LabelUnder).xyz;
+        else base *= 0.93f + 0.14f * hash2(floor(local.x * 7), floor(local.z * 7)); // paper
         float press = fabs(r - size * 0.71f); // the ring the pressing leaves
         if (press < 0.5f) n = normalize(n + F3(local.x, 0, local.z) / max(r, 0.1f) * (0.35f * (r < size * 0.71f ? 1.0f : -1.0f)));
     }
@@ -236,7 +255,7 @@ static inline float3 colour(LOOK u, int skin, float3 p, float3 n, float3 see, fl
     }
     float face = max(0.0f, -dot(n, see)), back = 1 - face, rise = back * back * back * back * back;
     float3 to = normalize(see + n * (2 * face));
-    float3 mirror = (soft < 0.45f && skin != Vinyl && skin != VinylUnder ? around(u, p + n * 0.3f, to, soft, art) : room(to, soft))
+    float3 mirror = (soft < 0.45f && skin != Vinyl && skin != VinylUnder ? around(u, p + n * 0.3f, to, soft, art, ink) : room(to, soft))
         + F3(1, 1, 1) * (metal * (windows(to) * 0.55f * (1 - soft) + 0.10f + 0.16f * max(0.0f, to.z) + 0.10f * max(0.0f, to.y)));
     float sky = (0.55f + 0.45f * n.y) * dark, sun = max(0.0f, dot(n, u[SUN].xyz)) * light;
     float3 dull = base * ((1 - metal) * (sky * 0.42f + sun * 2.1f));
@@ -253,12 +272,12 @@ static inline float3 colour(LOOK u, int skin, float3 p, float3 n, float3 see, fl
 }
 
 // ---- a pane of the cover: what it adds to the picture and, in w, how much it takes away
-static inline float4 pane(LOOK u, int i, float3 p, float3 see, Picture badge, Picture art) {
+static inline float4 pane(LOOK u, int i, float3 p, float3 see, Picture badge, Picture art, Picture ink) {
     float3 f = p - u[PANES + i * 4].xyz, own = u[PANES + i * 4 + 3].xyz;
     float lon = u[PANES + i * 4].w, wid = u[PANES + i * 4 + 1].w, s = dot(f, u[PANES + i * 4 + 1].xyz), t = dot(f, u[PANES + i * 4 + 2].xyz);
     float3 n = dot(see, own) > 0 ? -own : own;
     float face = max(0.02f, -dot(see, n)), x = 1 - face, bounce = 0.04f + 0.96f * x * x * x * x * x;
-    float3 glare = around(u, p + n * 0.2f, normalize(see + n * (2 * face)), 0.012f, art) * (bounce * 0.8f);
+    float3 glare = around(u, p + n * 0.2f, normalize(see + n * (2 * face)), 0.012f, art, ink) * (bounce * 0.8f);
     // fine wiping marks catch the big light
     float wipe = 0.5f + 0.5f * sin(s * 0.11f + 3 * sin(t * 0.021f + s * 0.004f)) * sin(t * 0.07f + s * 0.013f);
     glare += F3(1, 0.985f, 0.95f) * (0.006f * wipe * edge(0.55f, 0.98f, dot(normalize(see + n * (2 * face)), F3(-0.421f, 0.822f, 0.391f))));
@@ -308,8 +327,14 @@ vertex Spot corner_place(uint i [[vertex_id]], const device Corner *v [[buffer(0
     o.skin = int(v[i].skin + 0.5);
     return o;
 }
-fragment float4 solid(Spot s [[stage_in]], LOOK u [[buffer(1)]], constant uint &part [[buffer(2)]], Depths map [[texture(0)]], Picture art [[texture(1)]], Picture under [[texture(2)]], Picture sticker [[texture(3)]], Picture strip [[texture(4)]]) {
+fragment float4 solid(Spot s [[stage_in]], LOOK u [[buffer(1)]], constant uint &part [[buffer(2)]], Depths map [[texture(0)]], Picture art [[texture(1)]], Picture under [[texture(2)]], Picture sticker [[texture(3)]], Picture strip [[texture(4)]], Picture ink [[texture(5)]], Picture ink_under [[texture(6)]]) {
     float3 n = normalize(s.n), see = normalize(s.p - u[EYE].xyz);
+    // clear vinyl: only what faces the eye, or its far side would count twice
+    float hides = 1;
+    if (part == 3 && u[SUN].w > 1.5 && u[SUN].w < 2.5) {
+        if (dot(n, see) > 0.05) return float4(0);
+        if (s.skin == Vinyl || s.skin == VinylUnder) hides = stain(u, s.skin == Vinyl ? ink : ink_under, s.local, s.skin == VinylUnder).w;
+    }
     float light = reach(u, map, s.p + n * 0.7, hash2(s.at.x, s.at.y));
     float3 c = 0;
     if (part == 3 && u[MISC].w > 0.5) {
@@ -318,10 +343,10 @@ fragment float4 solid(Spot s [[stage_in]], LOOK u [[buffer(1)]], constant uint &
         const float2 o[4] = { {-0.125, -0.375}, {0.375, -0.125}, {-0.375, 0.125}, {0.125, 0.375} };
         for (int i = 0; i < 4; i++) {
             float3 p = s.p + px * o[i].x + py * o[i].y;
-            c += colour(u, s.skin, p, n, normalize(p - u[EYE].xyz), s.local + lx * o[i].x + ly * o[i].y, light, art, under, sticker, strip) / 4;
+            c += colour(u, s.skin, p, n, normalize(p - u[EYE].xyz), s.local + lx * o[i].x + ly * o[i].y, light, art, under, sticker, strip, ink, ink_under) / 4;
         }
-    } else c = colour(u, s.skin, s.p, n, see, s.local, light, art, under, sticker, strip);
-    return float4(c, 1) * (part == 3 ? u[DISC].w : 1);
+    } else c = colour(u, s.skin, s.p, n, see, s.local, light, art, under, sticker, strip, ink, ink_under);
+    return float4(c, hides) * (part == 3 ? u[DISC].w : 1);
 }
 // the shadow map: the model as the main light sees it
 vertex float4 corner_shade(uint i [[vertex_id]], const device Corner *v [[buffer(0)]], LOOK u [[buffer(1)]], constant uint &part [[buffer(2)]]) {
@@ -336,8 +361,8 @@ vertex Glass corner_pane(uint i [[vertex_id]], LOOK u [[buffer(1)]], constant ui
     o.at = on_picture(u, o.p);
     return o;
 }
-fragment float4 glass(Glass s [[stage_in]], LOOK u [[buffer(1)]], constant uint &k [[buffer(2)]], Picture badge [[texture(0)]], Picture art [[texture(1)]]) {
-    return pane(u, int(k), s.p, normalize(s.p - u[EYE].xyz), badge, art);
+fragment float4 glass(Glass s [[stage_in]], LOOK u [[buffer(1)]], constant uint &k [[buffer(2)]], Picture badge [[texture(0)]], Picture art [[texture(1)]], Picture ink [[texture(2)]]) {
+    return pane(u, int(k), s.p, normalize(s.p - u[EYE].xyz), badge, art, ink);
 }
 // the finished picture: light to screen values, colours multiplied by their cover as the window server wants them
 vertex float4 corner_all(uint i [[vertex_id]]) { return float4(float2(i & 1, i >> 1) * 4 - 1, 0, 1); }

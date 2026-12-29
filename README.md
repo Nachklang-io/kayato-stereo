@@ -3,10 +3,12 @@
 **English** · [Deutsch](README.de.md)
 
 A hi-fi stack for the Mac: turntable, equalizer, tuner, CD player, cassette deck, practice player, network player and
-amplifier, drawn like real units and connected like real units. A native macOS app. Version 0.9.7.
+amplifier, drawn like real units and connected like real units. A native macOS app. Version 0.9.8.
 
 **A treat for everybody who misses vinyl: put on not just any copy of an album, but [your own pressing](#put-on-your-pressing), with its
-sleeve, its labels and its sides.**
+sleeve, its labels and its sides. New in 0.9.8: [in its colour, too](#coloured-vinyl-and-picture-discs).**
+
+![Red with black splatter, blue and white marbled, orange in clear, and a picture disc on the PL-333; album and label are made up for this picture](docs/images/coloured-vinyl.webp)
 
 <a href="https://blood-lang.org"><img src="docs/images/blood-icon.svg" alt="Blood" width="56" align="left" hspace="12"></a>
 
@@ -18,6 +20,22 @@ programming language Blood; only a thin layer to macOS is Objective-C and Metal.
 https://github.com/user-attachments/assets/054c372e-cf23-47ab-b56d-1386c6c46225
 
 ![The whole stack](docs/images/stack.webp)
+
+## Coloured vinyl and picture discs
+
+Did yours come in translucent red? With splatter, marbled, half and half? Then that is how it turns on the platter, in 3D,
+with light running over the grooves.
+
+- **The colour of your pressing.** Choose the pressing that you own, and the record takes the colour and pattern that the
+  catalogue describes for it. Clear and translucent vinyl lets the platter shine through.
+- **Seven looks.** One colour, marbled, splatter, halves, starburst, a core of another colour, and picture discs with their
+  picture over the whole record.
+- **Record by record.** If a double album has one red and one blue record, one red and one blue record go on.
+- **Quickly found.** Coloured pressings carry a small record in their colour in the list, and **Coloured only** hides the rest.
+- **Or mix your own.** **Colour of the vinyl…** in the menu of the platter: 14 colours, any pattern, remembered for good.
+
+The pattern is drawn after the words of the catalogue, and each pressing gets its own; it is no photo of your copy. Most
+colours are known to Discogs, for which you need a [free key](#put-on-your-pressing). Without a choice of yours, a record stays black.
 
 ## Put on YOUR pressing
 
@@ -53,11 +71,12 @@ turn on your platter.
   hear. The sound of other Mac apps can run through the stack too.
 - **A cassette deck that records.** Whatever the selector sends becomes an MP3 with 320 kbit/s, by an encoder written in Blood.
 - **Practising with A-B loops.** Pitch and tempo apart from each other, for Spotify, your own files and YouTube.
+- **Your favorites.** Albums, playlists and songs for turntable and CD player, in your own order or by the alphabet.
 - **Records leaning at the wall.** The last ten covers stand beside the stack, true to scale, ready to be put on again.
 - **It steers real hi-fi units.** Infrared and switched sockets through Home Assistant.
 - **One native program.** No server of its own, no data collection. The stack stands on the desktop without a window frame, sharp at every size.
 
-[Your pressing](#put-on-your-pressing) · [Highlights](#highlights) · [Units](#units) · [Installing](#installing) · [Permissions](#permissions) · [Architecture](#architecture) ·
+[Coloured vinyl](#coloured-vinyl-and-picture-discs) · [Your pressing](#put-on-your-pressing) · [Highlights](#highlights) · [Units](#units) · [Installing](#installing) · [Permissions](#permissions) · [Architecture](#architecture) ·
 [Error handling](#error-handling) · [FAQ](#faq) · [Developing](#developing)
 
 ## Units
@@ -93,7 +112,7 @@ after a restart; nothing starts by itself.
 
 You need a Mac with Apple silicon and macOS 15 or later.
 
-1. Download `KAYATO-Blood-0.9.7.dmg` from [Releases](../../releases), open it and drag **KAYATO Blood** onto **Applications**.
+1. Download `KAYATO-Blood-0.9.8.dmg` from [Releases](../../releases), open it and drag **KAYATO Blood** onto **Applications**.
 2. The app is signed ad hoc and **not notarised by Apple**. On the first start macOS says that it cannot check the app.
    Choose **Done**, open **System Settings → Privacy & Security**, click **Open Anyway** next to the message about
    KAYATO Blood and confirm. This is needed once per version.
@@ -171,7 +190,7 @@ to the moment of each screen refresh, so that arm, platter and cover move evenly
 | `app/src/tt`, `eq`, `tuner`, `cd`, `deck`, `loops`, `netplay`, `pod`, `amp` | one folder per unit: state, keys, displays |
 | `app/src/engine`, `sound`, `mp3` | sound engine; the threads around it; MP3 encoder written in Blood |
 | `app/src/front`, `scene`, `wall` | drawn fronts; 3D model; sleeves at the wall |
-| `app/src/spotify`, `radio`, `tube`, `home`, `archive` | Spotify, TuneIn, YouTube search, Home Assistant, real sleeves |
+| `app/src/spotify`, `radio`, `tube`, `home`, `archive`, `vinyl` | Spotify, TuneIn, YouTube search, Home Assistant, real sleeves, coloured vinyl |
 | `app/src/setup`, `words` | the settings file; English and German |
 | `app/host/mac` | the thin layer in Objective-C for what Blood cannot reach: sound output and input, decoding, HTTPS, keychain, windows, Metal |
 | `app/host/linux` | stand-ins, so that tests and pictures run on Linux |

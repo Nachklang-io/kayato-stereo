@@ -268,7 +268,7 @@ pub fn show_lines(mut v: ui.View<Msg>, k: Ink, name: str, lines: Vec<Line>) {
     }
 }
 priv fn head(mut v: ui.View<Msg>, k: Ink, name: str, text: str) {
-    v.spacer("${name}s", .Fixed { pt: 1.0 }, .Fixed { pt: 4.0 })
+    v.spacer("${name}-over", .Fixed { pt: 1.0 }, .Fixed { pt: 4.0 })
     v.text_box(name, text, .Fill, .Hug, k.sub)
 }
 /// A line with what is set at its right end.

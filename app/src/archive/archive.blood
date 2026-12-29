@@ -24,7 +24,12 @@ pub struct Art {
     /// The version that a hand has chosen: a release at MusicBrainz or Discogs, or [[SPOTIFY]]; empty when it was
     /// chosen by itself.
     pick: str = "",
+    /// What the catalogue says about the vinyl of a chosen version, one line for each record, see [[vinyl.read]]; empty
+    /// when it is black. A version that was found by itself stays black.
+    dyes: Vec<str> = [],
 }
+/// The words for the vinyl of the album's record `i`, counted from 0.
+pub fn Art.dye(a: Art, i: u64) -> str { if a.dyes.is_empty() { "" } else { a.dyes[std.num.min(i, a.dyes.len() - 1)].clone() } }
 /// Chosen instead of a release: Spotify's cover.
 pub const SPOTIFY: str = "spotify"
 /// Whether it stands for a version that can be chosen.
@@ -84,7 +89,9 @@ pub struct Release { id: str, vinyl: u64 = 0, discs: u64 = 0, other: u64 = 0, tr
     /// How many pictures the archive has of it; none when the list does not say.
     count: Option<u64> = .None, front: bool = false, back: bool = false,
     /// When and where it came out, on what, and what is special about it.
-    note: str = "" }
+    note: str = "",
+    /// What it says about the vinyl, or empty.
+    dye: str = "" }
 pub fn Release.is_a(r: Release, k: Kind) -> bool { match k { .Vinyl => r.vinyl > 0, .Disc => r.discs > 0, .Tape => true } }
 
 /// A picture of a release.
@@ -184,6 +191,8 @@ pub fn read_releases(text: [u8], mut out: Vec<Release>) -> (u64, u64) fails { st
         let maker = ""
         if list(x, "label-info")? is .Some(l) { let row = l; while row.next_elem()? is .Some(i) { if maker.is_empty() { if i.opt_field("label")? is .Some(n) { if is_there(n) { maker = n.opt_str("name")? ?? "" } } } } }
         r.note = noted([year_of(x.opt_str("date")? ?? ""), x.opt_str("country")? ?? "", counted(forms), move maker, x.opt_str("disambiguation")? ?? ""])
+        let about = x.opt_str("disambiguation")? ?? ""
+        if r.vinyl > 0 && vinyl.read(about, true) is .Some(_) { r.dye = about.clone() }
         if is_id(r.id) { out.push(move r) }
     }
     (c.opt_u64("release-count")? ?? came, came)
@@ -208,12 +217,14 @@ priv fn counted(forms: Vec<str>) -> str {
 @derive(Eq)
 pub struct Version { id: str, note: str, at: str,
     /// It came out on what the unit plays, so that its labels or its print fit too.
-    fits: bool = true }
+    fits: bool = true,
+    /// What is said about its vinyl, when that is not black.
+    dye: str = "" }
 /// The releases with pictures: first those that fit the unit, in the order in which they are looked at.
 pub fn versions_of(all: Vec<Release>, k: Kind, songs: u64) -> Vec<Version> {
     let out: Vec<Version> = []
     let first = rank(all, k, songs)
-    for r in first { if r.front { out.push(Version { id: r.id.clone(), note: r.note.clone(), at: small_front(r.id) }) } }
+    for r in first { if r.front { out.push(Version { id: r.id.clone(), note: r.note.clone(), at: small_front(r.id), dye: r.dye.clone() }) } }
     for r in rank(all, .Tape, songs) { if r.front && !r.is_a(k) { out.push(Version { id: r.id.clone(), note: r.note.clone(), at: small_front(r.id), fits: false }) } }
     out
 }
@@ -341,6 +352,25 @@ pub fn Art.worth(a: Art, k: Kind) -> u64 {
     if !a.label(0).is_empty() { n += 30 }
     if k == .Vinyl && !a.label(1).is_empty() { n += 30 }
     n + std.num.min(5, a.pages.len())
+}
+
+/// What a release says about its vinyl, and the number of the same release at Discogs; either may be empty.
+pub fn read_about(text: [u8]) -> (str, str) fails { std.json.Bad } {
+    let c = std.json.Cursor.new(text)
+    let about = c.opt_str("disambiguation")? ?? ""
+    let id = ""
+    if list(c, "relations")? is .Some(l) {
+        let rows = l
+        while rows.next_elem()? is .Some(x) {
+            if (x.opt_str("type")? ?? "") != "discogs" { continue }
+            if x.opt_field("url")? is .Some(u) { if is_there(u) {
+                let at = u.opt_str("resource")? ?? ""
+                let no = "${at[(std.text.rfind(at, "/") ?? 0)..at.len()]}".replace("/", "")
+                if at.contains("discogs.com/release/") && is_number(no) { id = no.clone() }
+            } }
+        }
+    }
+    (if vinyl.read(about, true) is .Some(_) { about } else { "" }, move id)
 }
 
 /// Reads the titles of a release's records, side by side; empty when it has none or its sides have no letters.

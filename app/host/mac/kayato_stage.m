@@ -10,7 +10,7 @@ NSWindow *kayato_main_window(void); // kayato_mac.m
 double kayato_clock(void) { return CACurrentMediaTime(); }
 
 #define PARTS 5
-#define SLOTS 5
+#define SLOTS 7
 #define LOOKS 60 // rows of four numbers
 #define MAP 2048
 #define DISC 3
@@ -186,7 +186,7 @@ void kayato_stage_draw(const float *look, size_t len) {
         [g_lock lock];
         id<MTLTexture> art[SLOTS];
         for (int i = 0; i < SLOTS; i++) art[i] = g_picture[i];
-        if (rows[59 * 4 + 2] > 0.5f) { id<MTLTexture> a = art[1]; art[1] = art[2]; art[2] = a; } // side B faces up
+        if (rows[59 * 4 + 2] > 0.5f) { id<MTLTexture> a = art[1]; art[1] = art[2]; art[2] = a; a = art[5]; art[5] = art[6]; art[6] = a; } // side B faces up
         [g_lock unlock];
 
         MTLRenderPassDescriptor *p = [MTLRenderPassDescriptor new];
@@ -198,7 +198,7 @@ void kayato_stage_draw(const float *look, size_t len) {
         [r setRenderPipelineState:g_shade];
         [r setDepthStencilState:g_deep];
         [r setVertexBytes:rows length:sizeof rows atIndex:1];
-        for (uint32_t i = 0; i < PARTS; i++) if (g_mesh[i] && !(i == DISC && rows[35] < 0.5f)) {
+        for (uint32_t i = 0; i < PARTS; i++) if (g_mesh[i] && !(i == DISC && (rows[35] < 0.5f || (rows[23] > 1.5f && rows[23] < 2.5f)))) {
             [r setVertexBuffer:g_mesh[i] offset:0 atIndex:0];
             [r setVertexBytes:&i length:4 atIndex:2];
             [r drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:g_corners[i]];
@@ -220,13 +220,13 @@ void kayato_stage_draw(const float *look, size_t len) {
         [r setVertexBytes:rows length:sizeof rows atIndex:1];
         [r setFragmentBytes:rows length:sizeof rows atIndex:1];
         [r setFragmentTexture:g_map atIndex:0];
-        for (uint32_t i = 0; i < 4; i++) [r setFragmentTexture:art[i + 1] atIndex:i + 1];
+        for (uint32_t i = 0; i < SLOTS - 1; i++) [r setFragmentTexture:art[i + 1] atIndex:i + 1];
         // the record comes last: it may be half clear
         const uint32_t order[PARTS] = { 0, 1, 2, 4, DISC };
         for (int n = 0; n < PARTS; n++) {
             uint32_t i = order[n];
             if (!g_mesh[i] || (i == DISC && rows[35] <= 0)) continue;
-            [r setRenderPipelineState:i == DISC && rows[35] < 1 ? g_clear : g_solid];
+            [r setRenderPipelineState:i == DISC && (rows[35] < 1 || (rows[23] > 1.5f && rows[23] < 2.5f)) ? g_clear : g_solid];
             [r setVertexBuffer:g_mesh[i] offset:0 atIndex:0];
             [r setVertexBytes:&i length:4 atIndex:2];
             [r setFragmentBytes:&i length:4 atIndex:2];
@@ -237,6 +237,7 @@ void kayato_stage_draw(const float *look, size_t len) {
         [r setDepthStencilState:g_flat];
         [r setFragmentTexture:art[0] atIndex:0];
         [r setFragmentTexture:art[1] atIndex:1];
+        [r setFragmentTexture:art[5] atIndex:2];
         uint32_t pane[5] = { 0, 1, 2, 3, 4 };
         float far[5];
         for (int i = 0; i < 5; i++) {

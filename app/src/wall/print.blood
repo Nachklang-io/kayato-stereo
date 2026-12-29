@@ -89,9 +89,11 @@ priv fn cut_out(src: scene.Photo, x: f32, y: f32, r: f32) -> scene.Photo {
     } }
     p
 }
-/// The record's own label, as large as the label on the platter.
-priv fn real_label(src: scene.Photo) -> scene.Photo {
+/// The record's own label, as large as the label on the platter. `part`: how much of the record it takes when the vinyl
+/// is not black, else 0.
+priv fn real_label(src: scene.Photo, part: f32) -> scene.Photo {
     let p = plain(LABEL_PX, LABEL_PX, [0.0, 0.0, 0.0])
+    if part > 0.0 { let all = trimmed(src); if archive.find_in_record(all, part) is .Some(r) { let short = std.num.min(all.w, all.h).to_f32(); fill(mut p, cut_out(all, all.w.to_f32() / short * 0.5, all.h.to_f32() / short * 0.5, r), 0, 0, LABEL_PX, LABEL_PX); return p } }
     if archive.find_label(src) is .Some((x, y, r)) { fill(mut p, cut_out(src, x, y, r), 0, 0, LABEL_PX, LABEL_PX) } else { fill(mut p, trimmed(src), 0, 0, LABEL_PX, LABEL_PX) }
     p
 }

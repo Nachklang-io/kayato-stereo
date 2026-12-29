@@ -36,6 +36,8 @@ pub struct Motion {
     noise: f32 = 0.5,
     /// Size of the record: 30, 17, or 0 for none; the speed it was cut for, and the length of its side in seconds.
     record: u64 = 0,
+    /// Its vinyl: 0 black, 1 coloured, 2 something behind it can be seen, 3 a picture disc.
+    ink: u64 = 0,
     cut_for: f32 = 33.333,
     long: f32 = 1200.0,
     /// Side B faces up.

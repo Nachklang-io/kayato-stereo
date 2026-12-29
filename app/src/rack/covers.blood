@@ -53,10 +53,11 @@ pub fn Rack.want_labels(mut s: Rack) {
     let sleeve = wall.Sleeve { name: d.name.clone(), artist: d.artist.clone(), cover: d.cover.clone(), art: if s.set.archive { d.art.clone() } else { archive.Art {} }, ..wall.Sleeve.new(if d.size == 17 { .Single } else { .Album }) }
     // a record that is being put on comes into sight with its own label, not with the last one's
     if s.staged && s.tt.m.act == .Put && s.tt.m.act_at < 0.1 { s.tt.m.wait = 1.5 }
+    let dye = s.dye_of(d)
     for b in [false, true] {
         if b && !s.tt.can_flip() { continue }
         let title = if d.name.is_empty() { "KAYATO" } else { d.name.clone() }
-        s.paints.jobs.push(.Label { under: b, sleeve: sleeve.clone(), real: sleeve.art.label(d.lp * 2 + (if b { 1 } else { 0 })), title, side: "SIDE ${d.letter(b)}  ·  ${if d.rpm > 40.0 { "45" } else { "33⅓" }} RPM", print: s.tt.print })
+        s.paints.jobs.push(.Label { under: b, sleeve: sleeve.clone(), real: sleeve.art.label(d.lp * 2 + (if b { 1 } else { 0 })), title, side: "SIDE ${d.letter(b)}  ·  ${if d.rpm > 40.0 { "45" } else { "33⅓" }} RPM", print: s.tt.print, dye: dye.clone(), seed: std.hash.fnv1a("${d.key}|${d.lp}") % 1000003 })
     }
 }
 /// Has all sleeves of the row painted, the front one first.

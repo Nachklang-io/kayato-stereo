@@ -66,7 +66,14 @@ pub struct Media {
 /// A version of a cover, chosen for the sleeve with the number `key`: a release at MusicBrainz or Discogs, or Spotify's
 /// cover. `front`: only its front fits what the unit plays. `auto` is what was found by itself.
 @derive(std.Json, Eq)
-pub struct Pick { key: u64 = 0, id: str = "", front: bool = false, auto: archive.Art = archive.Art {} }
+pub struct Pick { key: u64 = 0, id: str = "", front: bool = false, auto: archive.Art = archive.Art {},
+    /// The colour of the vinyl that a hand has set, see [[vinyl.read]]; empty: as the version says.
+    dye: str = "" }
+
+/// Music from Spotify that was marked in the turntable or the CD player: an album, a playlist or a track by its number
+/// there.
+@derive(std.Json, Eq)
+pub struct Favorite { kind: str = "", id: str = "", name: str = "", artist: str = "", cover: str = "", secs: f64 = 0.0 }
 
 @derive(std.Json, Eq)
 pub struct Settings {
@@ -101,10 +108,12 @@ pub struct Settings {
     archive: bool = true,
     /// The versions of covers that were chosen by hand.
     covers: Vec<Pick> = [],
+    /// In the order in which the user has put them; `favorites_by`: "hand", "up" (A to Z) or "down".
+    favorites: Vec<Favorite> = [], favorites_by: str = "hand",
 }
 
 /// This version, as the settings show it. The same stands in package.blood; tools/bundle.sh compares them.
-pub const VERSION: str = "0.9.7"
+pub const VERSION: str = "0.9.8"
 /// Where the source and the versions are on GitHub.
 pub const REPO: str = "Nachklang-io/kayato-stereo"
 

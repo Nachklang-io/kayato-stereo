@@ -73,6 +73,9 @@ priv fn stage_files(dir: str, path: str) -> u8 needs { std.sys.Env, std.sys.Fs }
         for word in text.split(",") { if i < 6 { set[i] = (std.num.parse_f64(word) catch { _ => 0.0 }).to_f32() }; i += 1 }
     }
     let m = tt.Motion { open: true, lid: set[0], yaw: set[1], lift: set[2], record: set[3].to_u64(), act: if set[4] > 0.0 { .Put } else { .None }, act_at: set[4], spin: set[5], long: 1200.0, titles: 3 }
+    let said = std.sys.Env.var("KAYATO_VINYL") ?? ""
+    let dye = vinyl.read(said)
+    if dye is .Some(d) { m.ink = if d.see_through() { 2 } else { 1 } }
     m.starts[0] = 2.0; m.starts[1] = 405.0; m.starts[2] = 788.0
     let still = scene.Mesh.new()
     scene.body(mut still); scene.platter(mut still); scene.controls(mut still, scene.Knobs {})
@@ -87,6 +90,7 @@ priv fn stage_files(dir: str, path: str) -> u8 needs { std.sys.Env, std.sys.Fs }
     for (name, x) in [("badge", p.badge), ("sticker", p.sticker), ("strip", p.strip)] {
         std.sys.Fs.write("${path}/${name}-${x.w}x${x.h}.rgba", x.px.clone()) catch { _ => return 1 }
     }
+    if dye is .Some(d) { let x = d.paint(1024, scene.LP_R, 7); std.sys.Fs.write("${path}/ink-${x.w}x${x.h}.rgba", x.px.clone()) catch { _ => return 1 } }
     0
 }
 priv fn keep(path: str, name: str, v: Vec<f32>) -> bool needs { std.sys.Fs } {
@@ -130,7 +134,13 @@ priv fn hang(mut s: rack.Rack, mut r: ui.app.Runner<Win, rack.Msg>) -> bool need
                     if photo.w > 0 { host.Sys.page_show(photo.px.view_of(), photo.w.to_u32(), photo.h.to_u32(), std.bytes.of_str(words).view_of()) } else { s.tell(s.words.t("The picture cannot be loaded")) }
                 }
             },
-            .Label { under, photo } => { if s.staged { tt.show_photo(if under { tt.UNDER } else { tt.LABEL }, photo); if !under { s.tt.m.wait = 0.0 } } },
+            .Label { under, photo, ink, kind } => {
+                if s.staged {
+                    tt.show_photo(if under { tt.UNDER } else { tt.LABEL }, photo)
+                    if ink.w > 0 { if !under { tt.show_photo(tt.INK, ink) }; tt.show_photo(tt.INK_UNDER, ink) }
+                    if !under { s.tt.m.ink = kind; s.tt.m.wait = 0.0 }
+                }
+            },
             .Sleeve { key, title, form, photo } => {
                 let (wide, high) = form.size()
                 host.Sys.wall_sleeve(key, std.bytes.of_str(title).view_of(), photo.px.view_of(), photo.w.to_u32(), photo.h.to_u32(), wide.to_f64(), high.to_f64())
@@ -300,6 +310,13 @@ pub fn main() -> u8 {
         if std.sys.Env.var("KAYATO_MENU") is .Some(m) { if m == "settings" { s.option(.Open) } else if m == "stations" { s.seek(.Open) } else if m == "pod" { s.show_unit(.Zs); s.pod.press("zsOptical"); s.pod.press("zsVolUp"); s.pod.step(5.0) } else if m == "ir" { s.menu = .Infrared } else if m == "versions" {
             let x = wall.Sleeve { name: "T", artist: "B", kind: "album", id: "abc", ..wall.Sleeve.new(if std.sys.Env.var("KAYATO_DISC").is_some() { .Disc } else { .Album }) }
             s.chose(x); s.version(.Open { key: s.wall[0].key() })
+        } else if m == "dye" || m == "favorites" {
+            let x = wall.Sleeve { name: "T", artist: "B", kind: "album", id: "abc", ..wall.Sleeve.new(.Album) }
+            s.chose(x); s.version(.Dye)
+            if m == "favorites" {
+                for (n, a, i) in [("Evening Songs", "The Band", "1"), ("Another Album", "Someone", "2"), ("Zebra Crossing", "The Paper Moons", "3"), ("Morning Light", "A Choir", "4")] { s.set.favorites.push(setup.Favorite { kind: "album", id: i.clone(), name: n.clone(), artist: a.clone() }) }
+                s.music.signed_in = true; s.listen(.Open { unit: .Tt }); s.favor(.Show)
+            }
         } else if m == "net" || m == "netbig" {
             s.show_unit(.Np); s.net.press("npPower")
             s.net.use(netplay.List { name: "Evening mix", kind: "playlist", id: "x", songs: [spotify.Song { title: "A blue song – The Band", uri: "spotify:track:x", secs: 251.0 }, spotify.Song { title: "The next one – The Band", uri: "spotify:track:y", secs: 200.0 }] })
@@ -316,7 +333,7 @@ pub fn main() -> u8 {
             s.cd.open = show == "open"
             s.cd.disc = .Some(cd.Disc { title: "MY CD", tracks: [] })
             let long: Vec<(f64, sound.Track)> = [(2.0, sound.Track { title: "One", secs: 400.0 }), (405.0, sound.Track { title: "Two", secs: 380.0 }), (788.0, sound.Track { title: "Three", secs: 412.0 })]
-            s.tt.set(tt.Record { name: "MY RECORD", sides: [tt.Side { secs: 1200.0, cuts: move long }] })
+            s.tt.set(tt.Record { key: if s.wall.is_empty() { 0 } else { s.wall[0].key() }, name: "MY RECORD", sides: [tt.Side { secs: 1200.0, cuts: move long }] })
             s.eq.press("eqPower")
             s.tuner.press("tuPower")
             s.tuner.press("tuP2")

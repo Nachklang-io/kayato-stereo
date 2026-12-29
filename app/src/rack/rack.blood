@@ -36,6 +36,7 @@ pub enum Msg {
     Music { ear: Ear }
     /// The versions of a cover.
     Version { act: Ver }
+    Favor { act: Fav }
     TrayMenu
     Quit
 }
@@ -46,7 +47,7 @@ pub enum Act { RecordFiles, LabelTape, DiscTitle { n: u64 }, Flip, TakeOff, Disc
 
 /// The menu that is open.
 @derive(Copy, Eq)
-pub enum Menu { None, Units, Platter, Tray, Well, Titles, Music, Name, Settings, Devices, Stations, Places, Videos, Titles737, Queue, Artist, Big, Infrared, Disc, Versions }
+pub enum Menu { None, Units, Platter, Tray, Well, Titles, Music, Name, Settings, Devices, Stations, Places, Videos, Titles737, Queue, Artist, Big, Infrared, Disc, Versions, Dye }
 
 /// A knob in the hand: which one, and where it stood when it was taken.
 struct Grab { id: str, from: f32 }
@@ -310,6 +311,7 @@ pub fn update(mut s: Rack, move m: Msg) {
         .Room { which } => { if !s.options.has_token { s.option(.Open) } else if !s.home_busy { s.home_busy = true; s.home_asks.push(.Switch { which, on: s.home_now[which] != "on" }) } },
         .Music { ear } => s.listen(move ear),
         .Version { act } => s.version(act),
+        .Favor { act } => s.favor(act),
         .TrayMenu => { if s.cd.open { s.menu = .Tray } },
         .Quit => { s.quit = true },
         .UnitsMenu => { s.menu = if s.menu == .Units { .None } else { .Units } },
@@ -674,6 +676,7 @@ priv fn menu(mut v: ui.View<Msg>, s: Rack) {
         .Infrared => { infrared_panel(mut v, s); return },
         .Disc => { disc_panel(mut v, s); return },
         .Versions => { versions_panel(mut v, s); return },
+        .Dye => { dye_panel(mut v, s); return },
         .Big => { big_view(mut v, s); return },
         .Settings => { settings_panel(mut v, s); return },
         .Devices => { device_panel(mut v, s); return },
@@ -695,12 +698,15 @@ priv fn menu(mut v: ui.View<Msg>, s: Rack) {
                 if s.tt.m.record != 0 { lines.push(Line { text: w.t("Take off the record"), msg: .Pick { act: .TakeOff } }) }
             }
             if s.sleeve_in(.Tt) is .Some(key) { lines.push(Line { text: w.t("Choose the version of the cover…"), msg: .Version { act: .Open { key } } }) }
+            if s.tt.disc is .Some(d) && d.key != 0 { lines.push(Line { text: w.t("Colour of the vinyl…"), msg: .Version { act: .Dye } }) }
+            favorite_lines(s, .Tt, mut lines)
             if s.credit_of(.Tt) is .Some(_) { lines.push(Line { text: DISCOGS, msg: .Pick { act: .Source { unit: .Tt } } }) }
         },
         .Tray => {
             title = w.t("CD tray")
             if s.credit_of(.Cd) is .Some(_) { lines.push(Line { text: DISCOGS, msg: .Pick { act: .Source { unit: .Cd } } }) }
             if s.sleeve_in(.Cd) is .Some(key) { lines.push(Line { text: w.t("Choose the version of the cover…"), msg: .Version { act: .Open { key } } }) }
+            favorite_lines(s, .Cd, mut lines)
             lines.push(Line { text: w.t("CD from Spotify…"), msg: .Music { ear: .Open { unit: .Cd } } })
             lines.push(Line { text: w.t("Own audio files as a CD…"), msg: .Pick { act: .DiscFiles } })
             if s.cd.disc.is_some() { lines.push(Line { text: w.t("Take out the CD"), msg: .Pick { act: .DiscOut } }) }

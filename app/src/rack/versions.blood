@@ -11,6 +11,10 @@ const PICKS: u64 = 5000
 
 /// The panel's side of it. `key` is the number of the sleeve.
 pub struct Versions { key: u64 = 0, list: Vec<archive.Version> = [], page: u64 = 0,
+    /// Everything that was found; `list` is what is shown of it, only the coloured ones when `tinted`.
+    all: Vec<archive.Version> = [], tinted: bool = false,
+    /// The colour that is being put together by hand: places in [[vinyl.COLOURS]].
+    look: vinyl.Look = .Plain, first: u64 = 4, second: u64 = 1, through: bool = false,
     /// Still being looked for; somebody did not answer.
     busy: bool = false, short: bool = false,
     /// The small pictures on this page, and the addresses that they come from.
@@ -25,6 +29,10 @@ pub struct Versions { key: u64 = 0, list: Vec<archive.Version> = [], page: u64 =
 
 @derive(Copy, Eq)
 pub enum Ver { Open { key: u64 }, Take { i: u64 }, Page { on: bool }, Again,
+    /// Only pressings on coloured vinyl.
+    Tinted,
+    /// The panel for the colour of the vinyl, and what is chosen in it. `Told` goes back to what the pressing says.
+    Dye, Told, Black, Look { look: vinyl.Look }, First { i: u64 }, Second { i: u64 }, Through,
     /// Discogs' own page.
     Source }
 
@@ -36,6 +44,11 @@ pub fn Rack.sleeve_in(s: Rack, unit: front.Unit) -> Option<u64> {
     if unit == .Tt { if s.tt.disc is .Some(d) { key = d.key } } else if unit == .Cd { if s.cd.disc is .Some(d) { key = d.key } }
     let .Some(x) = s.sleeve_of(key) else { return .None }
     if x.kind == "album" || x.kind == "track" { .Some(key) } else { .None }
+}
+/// The words for the vinyl of a record: what a hand has set, or else what its pressing says.
+pub fn Rack.dye_of(s: Rack, d: tt.Record) -> str {
+    for p in s.set.covers { if p.key == d.key && d.key != 0 && !p.dye.is_empty() { return p.dye.clone() } }
+    if s.set.archive { d.art.dye(d.lp) } else { "" }
 }
 /// What a hand has chosen for this sleeve; empty when nothing.
 pub fn Rack.picked(s: Rack, key: u64) -> str { for p in s.set.covers { if p.key == key { return p.id.clone() } }; "" }
@@ -60,12 +73,20 @@ pub fn Rack.version(mut s: Rack, v: Ver) {
             if x.kind != "album" && x.kind != "track" { s.tell(s.words.t("Only albums and songs have versions of their cover")); return }
             if !s.set.archive { s.tell(s.words.t("Real sleeves are switched off in the settings")); return }
             s.menu = .Versions
-            if s.versions.key == key && !s.versions.list.is_empty() && !s.versions.short && s.clock - s.versions.asked < STALE { s.show_tiles(); return }
-            s.versions.asked = s.clock; s.versions.key = key; s.versions.list = []; s.versions.page = 0; s.versions.busy = true; s.versions.short = false
+            if s.versions.key == key && !s.versions.all.is_empty() && !s.versions.short && s.clock - s.versions.asked < STALE { s.show_tiles(); return }
+            s.versions.asked = s.clock; s.versions.key = key; s.versions.list = []; s.versions.all = []; s.versions.tinted = false; s.versions.page = 0; s.versions.busy = true; s.versions.short = false
             s.show_tiles()
             s.ask_version(x, true)
         },
         .Again => { let .Some(x) = s.sleeve_of(s.versions.key) else { return }; if !s.versions.busy { s.versions.busy = true; s.versions.short = false; s.versions.lost = []; s.show_tiles(); s.ask_version(x, true) } },
+        .Tinted => { s.versions.tinted = !s.versions.tinted; s.versions.page = 0; s.sift(); s.show_tiles() },
+        .Dye => { s.menu = .Dye; s.tt.m.open = true },
+        .Told => s.take_dye(""),
+        .Black => s.take_dye(vinyl.BLACK),
+        .Look { look } => { s.versions.look = look; s.put_dye() },
+        .First { i } => { s.versions.first = i; s.put_dye() },
+        .Second { i } => { s.versions.second = i; if s.versions.look == .Plain { s.versions.look = .Splatter }; s.put_dye() },
+        .Through => { s.versions.through = !s.versions.through; s.put_dye() },
         .Source => { s.link = "https://www.discogs.com" },
         .Page { on } => {
             let n = s.pages_of_versions()
@@ -78,6 +99,30 @@ pub fn Rack.version(mut s: Rack, v: Ver) {
         },
     }
 }
+/// The colour that was put together goes onto the record at once.
+priv fn Rack.put_dye(mut s: Rack) {
+    let q = s.versions
+    let n = vinyl.COLOURS.len()
+    s.take_dye(vinyl.say(q.look, vinyl.COLOURS[q.first % n], vinyl.COLOURS[q.second % n], q.through))
+}
+/// Sets the colour of the vinyl on the platter for good; empty takes back what was set.
+pub fn Rack.take_dye(mut s: Rack, dye: str) {
+    let .Some(d) = s.tt.disc else { return }
+    let key = d.key
+    if key == 0 { return }
+    let there = false
+    for i in 0..s.set.covers.len() { if s.set.covers[i].key == key { there = true; s.set.covers[i].dye = dye.clone(); if dye.is_empty() && s.set.covers[i].id.is_empty() { let _ = s.set.covers.remove(i) catch { _ => return } }; break } }
+    if !there && !dye.is_empty() { s.set.covers.push(setup.Pick { key, dye: dye.clone() }) }
+    s.tt.changes += 1
+    s.wake()
+}
+/// What the list shows of all that was found.
+priv fn Rack.sift(mut s: Rack) {
+    if !s.versions.tinted { s.versions.list = s.versions.all.clone(); return }
+    let some: Vec<archive.Version> = []
+    for v in s.versions.all { if !v.dye.is_empty() { some.push(v.clone()) } }
+    s.versions.list = move some
+}
 priv fn Rack.pages_of_versions(s: Rack) -> u64 { (s.versions.list.len() + 1) / TILES + 1 }
 
 /// Chooses a version for good; empty gives the choice back to the archive's part.
@@ -88,9 +133,9 @@ pub fn Rack.take_version(mut s: Rack, key: u64, id: str) {
     // what was found by itself is kept beside the choice, so that the way back is short
     let auto = if x.art.pick.is_empty() { x.art.lasting() } else { archive.Art {} }
     let front = false
-    for l in s.versions.list { if l.id == id { front = !l.fits } }
+    for l in s.versions.all { if l.id == id { front = !l.fits } }
     let rest: Vec<setup.Pick> = []
-    for p in s.set.covers { if p.key == key { auto = p.auto.clone() } else { rest.push(p.clone()) } }
+    for p in s.set.covers { if p.key == key { if !p.id.is_empty() { auto = p.auto.clone() } } else { rest.push(p.clone()) } }
     if !id.is_empty() { rest.push(setup.Pick { key, id: id.clone(), front, auto: auto.clone() }) }
     while rest.len() > PICKS { let _ = rest.remove(0) catch { _ => break } }
     s.set.covers = move rest
@@ -123,14 +168,14 @@ priv fn Rack.wear(mut s: Rack, key: u64, art: archive.Art) {
 /// The list of versions has come, or a part of it.
 pub fn Rack.told_versions(mut s: Rack, c: archive.Choice) {
     if c.key != s.versions.key { return }
-    s.versions.list = c.list.clone(); s.versions.busy = !c.end; s.versions.short = c.short
+    s.versions.all = c.list.clone(); s.sift(); s.versions.busy = !c.end; s.versions.short = c.short
     if s.versions.page >= s.pages_of_versions() { s.versions.page = 0 }
     if s.menu == .Versions { s.show_tiles() }
     s.wake()
 }
 priv fn Rack.tile_at(s: Rack, i: u64) -> str {
     if i == 0 { // what is chosen without a hand
-        for p in s.set.covers { if p.key == s.versions.key { return p.auto.front() } }
+        for p in s.set.covers { if p.key == s.versions.key && !p.id.is_empty() { return p.auto.front() } }
         return if s.sleeve_of(s.versions.key) is .Some(x) { x.art.front() } else { "" }
     }
     if i == 1 { return if s.sleeve_of(s.versions.key) is .Some(x) { x.cover.clone() } else { "" } }
@@ -194,6 +239,14 @@ priv fn versions_panel(mut v: ui.View<Msg>, s: Rack) {
                             front.plate(mut v, 1.0, "e", 0, 12.0, 8.0, 120.0, 120.0, ui.Style { bg: .Some(ui.Color.srgb(20, 20, 22, 1.0)) })
                             front.write(mut v, 1.0, "et", 0, 12.0, 58.0, 120.0, 20.0, if i == 0 { "AUTO" } else if at.is_empty() || q.lost.contains(at) { "–" } else { "…" }, 16.0, front.NARROW, ui.Color.srgb(150, 148, 142, 1.0), .Center)
                         }
+                        // the colour of the vinyl as a small record in the corner of the picture
+                        if i > 1 { if vinyl.read(q.list[i - 2].dye) is .Some(d) {
+                            let gold = ui.Color.srgb(221, 184, 102, 1.0)
+                            if d.look == .Picture { front.plate(mut v, 1.0, "disc", 0, 104.0, 100.0, 26.0, 26.0, ui.Style { radius: 13.0, border_w: 2.0, border: .Some(gold), bg: .Some(ui.Color.srgb(90, 60, 110, 1.0)) }) } else {
+                                front.plate(mut v, 1.0, "disc", 0, 104.0, 100.0, 26.0, 26.0, ui.Style { radius: 13.0, border_w: 1.0, border: .Some(ui.Color.srgb(12, 12, 13, 1.0)), bg: .Some(shade_of(d.inks[0])) })
+                                if d.inks.len() > 1 { front.plate(mut v, 1.0, "core", 0, 110.0, 106.0, 14.0, 14.0, ui.Style { radius: 7.0, bg: .Some(shade_of(d.inks[1])) }) }
+                            }
+                        } }
                         // the note on three lines of its own size
                         front.at(mut v, 1.0, "n", 0, 7.0, 132.0, 131.0, 52.0) { mut v =>
                             let words = v.style(ui.Style { color: .Some(if on { ui.Color.srgb(221, 184, 102, 1.0) } else { ui.Color.srgb(200, 198, 192, 1.0) }), font: ui.Font { face: front.NARROW, size_pt: 12.0, align: .Center } })
@@ -211,6 +264,9 @@ priv fn versions_panel(mut v: ui.View<Msg>, s: Rack) {
             if from_discogs { v.button_box("source", DISCOGS, .Fixed { pt: 176.0 }, .Fixed { pt: 30.0 }, k.key, .Version { act: .Source }) }
             v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
             if q.short && !q.busy { v.button_box("again", w.t("Ask again"), .Fixed { pt: 110.0 }, .Fixed { pt: 30.0 }, k.key, .Version { act: .Again }) }
+            let coloured = false
+            for l in q.all { if !l.dye.is_empty() { coloured = true } }
+            if coloured { v.button_box("tinted", w.t("Coloured only"), .Fixed { pt: 100.0 }, .Fixed { pt: 30.0 }, if q.tinted { k.chosen } else { k.key }, .Version { act: .Tinted }) }
             if n > 1 {
                 v.button_box("less", "◀", .Fixed { pt: 34.0 }, .Fixed { pt: 30.0 }, k.key, .Version { act: .Page { on: false } })
                 v.text_box("page", "${q.page + 1}/${n}", .Hug, .Hug, k.quiet)
@@ -218,5 +274,47 @@ priv fn versions_panel(mut v: ui.View<Msg>, s: Rack) {
             }
             v.button_box("ok", w.t("Done"), .Fixed { pt: 80.0 }, .Fixed { pt: 30.0 }, k.key, .CloseMenu)
         }
+    }
+}
+
+priv fn shade_of(i: vinyl.Ink) -> ui.Color {
+    // what can be seen through looks darker on the panel
+    let k = 0.45 + 0.55 * i.thick
+    ui.Color.srgb((i.c[0] * k).to_u8(), (i.c[1] * k).to_u8(), (i.c[2] * k).to_u8(), 1.0)
+}
+/// The panel for the colour of the vinyl: how the colours lie, and which.
+priv fn dye_panel(mut v: ui.View<Msg>, s: Rack) {
+    let w = s.words
+    let q = s.versions
+    let .Some(d) = s.tt.disc else { return }
+    let now = s.dye_of(d)
+    let set = false
+    for p in s.set.covers { if p.key == d.key && !p.dye.is_empty() { set = true } }
+    sheet(mut v, s, w.t("Colour of the vinyl"), 560.0, 250.0) { mut v, k =>
+        v.text_box("now", if now.is_empty() || now == vinyl.BLACK { w.t("Black vinyl") } else { now }, .Fill, .Hug, k.quiet)
+        v.row("how", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            v.button_box("told", w.t("As the pressing"), .Fill, .Fixed { pt: 30.0 }, if set { k.key } else { k.chosen }, .Version { act: .Told })
+            v.button_box("black", w.t("Black"), .Fill, .Fixed { pt: 30.0 }, if set && now == vinyl.BLACK { k.chosen } else { k.key }, .Version { act: .Black })
+            v.button_box("through", w.t("Translucent"), .Fill, .Fixed { pt: 30.0 }, if q.through { k.chosen } else { k.key }, .Version { act: .Through })
+        }
+        v.row("looks", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            let all: [(str, vinyl.Look); 6] = [("One colour", .Plain), ("Marbled", .Marble), ("Splatter", .Splatter), ("Halves", .Halves), ("Starburst", .Rays), ("Ring", .Rings)]
+            for i in 0..6u64 { v.row_at("k", i, ui.Box { w: .Fill, h: .Hug }) { mut v => v.button_box("b", w.t(all[i].0), .Fill, .Fixed { pt: 30.0 }, if q.look == all[i].1 { k.chosen } else { k.key }, .Version { act: .Look { look: all[i].1 } }) } }
+        }
+        for row in 0..2u64 {
+            v.text_box(if row == 0 { "a" } else { "b" }, if row == 0 { w.t("Colour") } else { w.t("Second colour") }, .Fill, .Hug, k.quiet)
+            v.row_at("colours", row, ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+                for i in 0..vinyl.COLOURS.len() {
+                    let on = i == (if row == 0 { q.first } else { q.second })
+                    let c: ui.Color = if vinyl.COLOURS[i] == "Black" { ui.Color.srgb(12, 12, 13, 1.0) } else if vinyl.read(vinyl.COLOURS[i]) is .Some(x) { shade_of(x.inks[0]) } else { ui.Color.srgb(12, 12, 13, 1.0) }
+                    let st = v.style(ui.Style { radius: 15.0, border_w: if on { 3.0 } else { 1.0 }, border: .Some(if on { ui.Color.srgb(221, 184, 102, 1.0) } else { ui.Color.srgb(90, 90, 94, 1.0) }), bg: .Some(c), color: .Some(ui.Color.srgb(0, 0, 0, 0.0)) })
+                    v.row_at("c", i, ui.Box { w: .Fixed { pt: 32.0 }, h: .Hug }) { mut v =>
+                        v.button_box("b", "", .Fixed { pt: 32.0 }, .Fixed { pt: 32.0 }, st, .Version { act: if row == 0 { .First { i } } else { .Second { i } } })
+                        v.describe_click_label(w.t(vinyl.COLOURS[i]))
+                    }
+                }
+            }
+        }
+        v.row("foot", ui.Box { w: .Fill, h: .Hug }) { mut v => v.spacer("gap", .Fill, .Fixed { pt: 1.0 }); v.button_box("ok", w.t("Done"), .Fixed { pt: 80.0 }, .Fixed { pt: 30.0 }, k.key, .CloseMenu) }
     }
 }

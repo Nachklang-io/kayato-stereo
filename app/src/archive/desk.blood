@@ -112,7 +112,7 @@ priv fn Helper.versions(mut h: Helper, a: Ask, desk: std.sync.Shared<std.sync.Mu
     let short = false
     // Discogs answers quickly
     if host.Sys.token_has(2) != 0 {
-        theirs = h.hits(a, desk) catch { _ => { short = true; [] } }
+        theirs = h.hits(a, desk, 5) catch { _ => { short = true; [] } }
         if !theirs.is_empty() { std.sync.Shared.with_mutex(desk) { mut d => d.lists.push(Choice { key: a.key, list: theirs.clone(), end: false, short: false }) } }
     }
     let group = h.group(a, desk) catch { _ => { short = true; "" } }
@@ -133,10 +133,19 @@ priv fn Helper.chosen(mut h: Helper, a: Ask, desk: std.sync.Shared<std.sync.Mute
     } else {
         let text = get("${CAA}/release/${a.pick}/")?
         art = art_of(a.pick, read_pictures(text) catch { _ => [] }, if a.front { .Tape } else { a.kind })
-        if a.kind == .Vinyl && !a.front && !a.songs.is_empty() {
-            let more = h.ask(desk, "/release/${a.pick}?inc=recordings&fmt=json") catch { _ => { h.short = true; [] } }
-            let cuts = read_cuts(more) catch { _ => [] }
-            if sides_of(cuts, a.songs) is .Some(s) { art.sides = s.clone() }
+        if a.kind == .Vinyl && !a.front {
+            let more = h.ask(desk, "/release/${a.pick}?inc=recordings%2Burl-rels&fmt=json") catch { _ => { h.short = true; [] } }
+            if !a.songs.is_empty() { let cuts = read_cuts(more) catch { _ => [] }; if sides_of(cuts, a.songs) is .Some(s) { art.sides = s.clone() } }
+            let (about, same) = read_about(more) catch { _ => ("", "") }
+            if !about.is_empty() { art.dyes = [move about] }
+            // Discogs tells the colour of the vinyl more often
+            if !same.is_empty() && host.Sys.token_has(2) != 0 && (art.dyes.is_empty() || (art.dye(0).lower().contains("picture disc") && art.labels.is_empty())) {
+                let d = h.look_up(Ask { had: Art { discogs: same.clone() }, ..a.clone() }, desk) catch { _ => { h.short = true; Art {} } }
+                if !d.dyes.is_empty() {
+                    art.dyes = d.dyes.clone(); art.discogs = move same
+                    if art.dye(0) == vinyl.PICTURE && !d.labels.is_empty() { art.labels = d.labels.clone() }
+                }
+            }
         }
     }
     if art.sides.is_empty() { art.sides = a.had.sides.clone() }
@@ -206,21 +215,37 @@ priv fn Helper.ask_discogs(mut h: Helper, desk: std.sync.Shared<std.sync.Mutex<D
     fail Gone {}
 }
 /// The releases at Discogs that have this name.
-priv fn Helper.hits(mut h: Helper, a: Ask, desk: std.sync.Shared<std.sync.Mutex<Desk>>) -> Vec<Version> needs { host.Sys, std.sys.Clock } fails { Gone } {
+priv fn Helper.hits(mut h: Helper, a: Ask, desk: std.sync.Shared<std.sync.Mutex<Desk>>, pages: u64 = 1) -> Vec<Version> needs { host.Sys, std.sys.Clock } fails { Gone } {
     let form = match a.kind { .Vinyl => "Vinyl", .Disc => "CD", .Tape => "Cassette" }
     let first = "${a.artist[0..std.text.find(a.artist, ",") ?? a.artist.len()]}"
     let name = "${a.name[0..std.text.find(a.name, " (") ?? a.name.len()]}"
     name = "${name[0..std.text.find(name, " - ") ?? name.len()]}"
     if plain(name).is_empty() || plain(first).is_empty() { return [] }
-    let text = h.ask_discogs(desk, "database/search?type=release&artist=${escape(first)}&release_title=${escape(name)}&format=${form}&per_page=50")?
-    read_hits(text, name, a.artist, a.single) catch { _ => [] }
+    let out: Vec<Version> = []
+    let (page, last): (u64, u64) = (1, 1)
+    while page <= last && page <= pages {
+        if quits(desk) { fail Gone {} }
+        let text = h.ask_discogs(desk, "database/search?type=release&artist=${escape(first)}&release_title=${escape(name)}&format=${form}&per_page=100&page=${page}")?
+        last = read_pages(text) catch { _ => 1 }
+        let more = read_hits(text, name, a.artist, a.single) catch { _ => [] }
+        for v in more { let there = false; for o in out { if o.id == v.id { there = true } }; if !there { out.push(v.clone()) } }
+        // there are hundreds of pressings of a famous record: what is there is shown while the rest comes
+        if a.list && page < last { std.sync.Shared.with_mutex(desk) { mut d => d.lists.push(Choice { key: a.key, list: out.clone(), end: false, short: false }) } }
+        page += 1
+    }
+    // a famous record has more pressings than were looked at: its picture discs are asked for by themselves
+    if a.list && a.kind == .Vinyl && last > pages {
+        let text = h.ask_discogs(desk, "database/search?type=release&artist=${escape(first)}&release_title=${escape(name)}&format=${escape(vinyl.PICTURE)}&per_page=100") catch { _ => [] }
+        for v in read_hits(text, name, a.artist, a.single) catch { _ => [] } { let there = false; for o in out { if o.id == v.id { there = true } }; if !there { out.push(v.clone()) } }
+    }
+    out
 }
 /// What Discogs has of this music. The release that shows the most sides is taken, among those that most people own.
 priv fn Helper.look_up(mut h: Helper, a: Ask, desk: std.sync.Shared<std.sync.Mutex<Desk>>) -> Art needs { host.Sys, std.sys.Clock } fails { Gone } {
     let ids: Vec<str> = []
     if is_number(a.had.discogs) { ids.push(a.had.discogs.clone()) } else { let found = h.hits(a, desk)?; for x in found { ids.push(x.id.clone()) } }
     let (best, worth): (Art, u64) = (Art {}, 0)
-    let sides: Vec<Vec<str>> = []
+    let (sides, dyes): (Vec<Vec<str>>, Vec<str>) = ([], [])
     let looked: u64 = 0
     for id in ids {
         if looked >= 4 { break }
@@ -230,19 +255,24 @@ priv fn Helper.look_up(mut h: Helper, a: Ask, desk: std.sync.Shared<std.sync.Mut
         let f = read_found(text) catch { _ => continue }
         if f.id != id { continue }
         if a.kind == .Vinyl && sides.is_empty() { if sides_of(f.cuts, a.songs) is .Some(s) { sides = s.clone() } }
-        let round: Vec<bool> = [false]
+        // the first one is the sleeve, except that a picture disc may be shown at once
+        let round: Vec<bool> = if f.is_picture() { [] } else { [false] }
         if a.kind != .Tape {
-            for i in 1..std.num.max(1, std.num.min(f.pics.len(), 10)) {
+            for i in round.len()..std.num.max(1, std.num.min(f.pics.len(), 10)) {
                 if quits(desk) { fail Gone {} }
+                if i >= f.pics.len() { break }
                 let raw = get(f.pics[i]) catch { _ => [] }
                 round.push(match try image.decode(raw, image.Caps.default()) { .Ok(p) => is_round(scene.Photo { w: p.w.to_u64(), h: p.h.to_u64(), px: p.pixels.clone() }), .Err(_) => false })
             }
         }
+        if dyes.is_empty() { dyes = f.dyes.clone() }
         let x = art_from(f, round, a.kind, if a.kind == .Vinyl { std.num.max(1, f.records) * 2 } else { 1 })
         let w = x.worth(a.kind)
         if w > worth { worth = w; best = move x }
         if !best.gaps(a.kind, 0) && (a.kind != .Vinyl || a.songs.is_empty() || !sides.is_empty()) { break }
     }
+    // one release was asked for: its vinyl is known even when it has no pictures
+    if ids.len() == 1 { best.dyes = move dyes }
     if !sides.is_empty() { best.sides = move sides; if best.discogs.is_empty() && !ids.is_empty() { best.discogs = ids[0].clone() } }
     best
 }

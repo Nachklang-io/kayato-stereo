@@ -19,6 +19,8 @@ pub struct Music {
     /// Music is on its way to the unit.
     coming: bool = false,
     note: str = "",
+    /// The favorites are shown instead of what Spotify offers.
+    favs: bool = false,
     priv places: u64 = 0,
 }
 
@@ -52,10 +54,11 @@ pub fn Rack.listen(mut s: Rack, move e: Ear) {
             s.music.unit = unit
             s.music.kind = if unit == .Deck { .Playlist } else { .Album }
             s.music.words.set("")
+            s.music.favs = false
             s.music.library()
         },
         .OpenAs { unit, kind } => { s.listen(.Open { unit }); s.music.kind = kind; s.music.library() },
-        .Kind { kind } => { s.music.kind = kind; if s.music.words.value.is_empty() { s.music.library() } else { s.listen(.Search) } },
+        .Kind { kind } => { s.music.kind = kind; if s.music.favs { return }; if s.music.words.value.is_empty() { s.music.library() } else { s.listen(.Search) } },
         .Words { change } => { let _ = s.music.words.apply_change(change) },
         .Client { change } => { let _ = s.music.client.apply_change(change) },
         .Search => {
@@ -189,6 +192,11 @@ priv fn music_panel(mut v: ui.View<Msg>, s: Rack) {
                     v.button_box("songs", w.t("Songs"), .Fill, .Fixed { pt: 30.0 }, if m.kind == .Track { chosen } else { key }, .Music { ear: .Kind { kind: .Track } })
                     if m.unit == .Np { v.button_box("artists", w.t("Artists"), .Fill, .Fixed { pt: 30.0 }, if m.kind == .Artist { chosen } else { key }, .Music { ear: .Kind { kind: .Artist } }) }
                 }
+                let tall = std.num.clamp(high - 270.0, 120.0, 420.0)
+                if has_favorites(m.unit) {
+                    v.button_box("favs", "${if m.favs { "♥" } else { "♡" }}  ${w.t("Favorites")}", .Fill, .Fixed { pt: 30.0 }, if m.favs { chosen } else { key }, .Favor { act: .Show })
+                }
+                if has_favorites(m.unit) && m.favs { favorites_part(mut v, s, key, chosen, quiet, tall) } else {
                 if m.kind == .Track && m.words.value.is_empty() {
                     v.row("whole", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
                         v.button_box("liked", w.t("All liked songs"), .Fill, .Fixed { pt: 30.0 }, key, .Music { ear: .Whole { kind: .Liked } })
@@ -200,15 +208,22 @@ priv fn music_panel(mut v: ui.View<Msg>, s: Rack) {
                     v.on_key(.Enter, ui.Mods {}, .Music { ear: .Search })
                     v.button_box("go", w.t("Search"), .Fixed { pt: 80.0 }, .Fixed { pt: 32.0 }, key, .Music { ear: .Search })
                 }
-                let tall = std.num.clamp(high - 230.0, 120.0, 420.0)
                 v.scroll("list", ui.Box { w: .Fill, h: .Fixed { pt: tall } }) { mut v => v.col("lines", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
                     for i in 0..m.entries.len() {
                         let e = m.entries[i]
-                        v.row_at("entry", i, ui.Box { w: .Fill, h: .Hug }) { mut v => v.button_box("b", if e.sub.is_empty() { e.name } else { "${e.name}  ·  ${e.sub}" }, .Fill, .Fixed { pt: 32.0 }, key, .Music { ear: .Choose { i } }) }
+                        v.row_at("entry", i, ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                            v.button_box("b", if e.sub.is_empty() { e.name } else { "${e.name}  ·  ${e.sub}" }, .Fill, .Fixed { pt: 32.0 }, key, .Music { ear: .Choose { i } })
+                            if has_favorites(m.unit) && (e.kind == .Album || e.kind == .Playlist || e.kind == .Track) {
+                                let on = s.is_favorite(e.kind.word(), if e.song is .Some(one) && !one.songs.is_empty() { track_id(one.songs[0].uri) } else { e.id })
+                                v.button_box("fav", if on { "♥" } else { "♡" }, .Fixed { pt: 32.0 }, .Fixed { pt: 32.0 }, key, .Favor { act: .Mark { i } })
+                                v.describe_click_label(w.t(if on { "remove from the favorites" } else { "add to the favorites" }))
+                            }
+                        }
                     }
                 } }
+                }
             }
-            let say = if m.coming { w.t("Loading…") } else if !m.note.is_empty() { w.t(m.note) } else if m.busy && m.signed_in { w.t("Asking Spotify…") } else if list && m.entries.is_empty() { if m.kind == .Artist && m.words.value.is_empty() { w.t("Search for an artist") } else { w.t("Nothing found") } } else { "" }
+            let say = if m.coming { w.t("Loading…") } else if !m.note.is_empty() { w.t(m.note) } else if m.busy && m.signed_in { w.t("Asking Spotify…") } else if list && !m.favs && m.entries.is_empty() { if m.kind == .Artist && m.words.value.is_empty() { w.t("Search for an artist") } else { w.t("Nothing found") } } else { "" }
             if !say.is_empty() { v.text_box("note", say, .Fill, .Hug, quiet) }
         }
         v.on_click(.Stay) // a click on the panel itself does not reach what lies under it

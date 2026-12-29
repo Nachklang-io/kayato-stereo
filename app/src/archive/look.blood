@@ -72,3 +72,26 @@ pub fn is_round(src: scene.Photo) -> bool {
     }
     false
 }
+/// The radius of the label in a picture of a whole record that fills it, in parts of the shorter side: a label takes about
+/// `part` of a record. None when the picture is the label itself. For vinyl that is not black.
+pub fn find_in_record(src: scene.Photo, part: f32) -> Option<f32> {
+    if src.w < 64 || src.h < 64 { return .None }
+    let short = std.num.min(src.w, src.h).to_f32()
+    let (mx, my) = (src.w.to_f32() / short * 0.5, src.h.to_f32() / short * 0.5)
+    let (best, at): (f32, f32) = (0.0, 0.0)
+    for ir in 0..21u64 {
+        let r = part * 0.5 * (0.90 + ir.to_f32() * 0.01)
+        let (sharp, step): (u64, f32) = (0, 0.0)
+        for i in 0..32u64 {
+            let turn = i.to_f32() * 0.19634954
+            let (c, s) = (std.f32.cos(turn), std.f32.sin(turn))
+            let near = dot(src, short, mx + c * r * 0.96, my + s * r * 0.96) ?? continue
+            let far = dot(src, short, mx + c * r * 1.05, my + s * r * 1.05) ?? continue
+            let k = apart(near, far)
+            step += k
+            if k > 16.0 { sharp += 1 }
+        }
+        if sharp >= 24 && step > best { best = step; at = r }
+    }
+    if best > 0.0 { .Some(at) } else { .None }
+}

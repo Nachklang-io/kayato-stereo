@@ -412,3 +412,121 @@ test "a disc comes down into the tray before it shuts, and the old one is lifted
     for _ in 0..80 { c.step(0.033) }
     assert !c.open && c.lies() is .None && !c.moves()
 }
+test "the vinyl takes the colour of the chosen pressing, and a hand may set another" {
+    let (s, st) = new_stack()
+    s.receive(.Tt, lp(4))
+    let _ = run(mut s, mut st, 4.0)
+    let key = s.wall[0].key()
+    let .Some(d) = s.tt.disc else { assert false; return }
+    assert s.dye_of(d) == ""
+    s.version(.Open { key })
+    s.told_versions(archive.Choice { key, list: [archive.Version { id: "76", note: "1980", at: "" }, archive.Version { id: "77", note: "1981", at: "", dye: "Red" }], end: true, short: false })
+    s.version(.Tinted)
+    assert s.versions.list.len() == 1
+    s.version(.Take { i: 2 })
+    assert s.picked(key) == "77"
+    s.told_art(key, archive.Art { dyes: ["Red"], ..other() })
+    if s.tt.disc is .Some(x) { assert s.dye_of(x) == "Red" }
+    s.paints.jobs = []
+    s.want_labels()
+    let red = false
+    for j in s.paints.jobs { if j is .Label { dye, .. } && dye == "Red" { red = true } }
+    assert red
+    s.version(.Look { look: .Marble }); s.version(.First { i: 10 }); s.version(.Second { i: 1 })
+    if s.tt.disc is .Some(x) { assert s.dye_of(x) == "Blue / White Marbled" }
+    // the choice of the pressing stays; it is known after a restart
+    let k = std.json.decode<setup.Settings>(std.json.encode(s.keep())) catch { _ => setup.Settings {} }
+    assert k.covers.len() == 1 && k.covers[0].id == "77" && k.covers[0].dye == "Blue / White Marbled"
+    s.version(.Told)
+    if s.tt.disc is .Some(x) { assert s.dye_of(x) == "Red" }
+    // without a chosen pressing the colour alone is kept, and what was found by itself is not lost
+    s.version(.Take { i: 0 })
+    s.told_art(key, known(4))
+    s.version(.Black)
+    assert s.set.covers.len() == 1 && s.picked(key) == ""
+    s.take_version(key, "77")
+    assert s.set.covers.len() == 1 && s.set.covers[0].auto == known(4) && s.set.covers[0].dye == ""
+}
+priv fn favs(s: Rack, kind: str) -> str { let out = ""; for i in s.favorites_of(kind) { out.push(s.set.favorites[i].name); out.push(" ") }; out }
+test "favorites: albums, songs and playlists apart, by hand and by the alphabet" {
+    let (s, st) = new_stack()
+    for (k, id, name) in [("album", "1", "Zebra"), ("playlist", "9", "Mix"), ("album", "2", "\u{c4}ther"), ("track", "5", "Song"), ("album", "3", "beta")] { s.set.favorites.push(setup.Favorite { kind: k.clone(), id: id.clone(), name: name.clone() }) }
+    assert favs(s, "album") == "Zebra \u{c4}ther beta " && favs(s, "playlist") == "Mix " && favs(s, "track") == "Song "
+    s.music.kind = .Album
+    s.favor(.Move { i: 2, down: false })
+    assert favs(s, "album") == "Zebra beta \u{c4}ther " && favs(s, "playlist") == "Mix "
+    s.favor(.Move { i: 2, down: true }); s.favor(.Move { i: 0, down: false })
+    assert favs(s, "album") == "Zebra beta \u{c4}ther "
+    s.favor(.By { by: 1 })
+    assert favs(s, "album") == "\u{c4}ther beta Zebra "
+    // by the alphabet nothing is moved by hand
+    s.favor(.Move { i: 0, down: true })
+    assert favs(s, "album") == "\u{c4}ther beta Zebra "
+    s.favor(.By { by: 2 })
+    assert favs(s, "album") == "Zebra beta \u{c4}ther "
+    s.favor(.Drop { i: 0 })
+    s.favor(.By { by: 0 })
+    assert favs(s, "album") == "beta \u{c4}ther " && s.set.favorites.len() == 4
+    // what lies on the platter, there and back
+    s.receive(.Tt, lp(4))
+    let _ = run(mut s, mut st, 4.0)
+    let .Some(f) = s.favorite_in(.Tt) else { assert false; return }
+    s.favor(.Whole { unit: .Tt })
+    assert s.is_favorite("album", f.id)
+    // and into the CD player
+    s.music.unit = .Cd; s.music.asks = []
+    s.favor(.Play { i: 2 })
+    assert s.music.asks.len() == 1
+    if s.music.asks[0] is .Fetch { entry, unit } { assert entry.id == f.id && entry.kind == .Album && unit == .Cd } else { assert false }
+    s.favor(.Whole { unit: .Tt })
+    assert !s.is_favorite("album", f.id)
+    let k = std.json.decode<setup.Settings>(std.json.encode(s.keep())) catch { _ => setup.Settings {} }
+    assert k.favorites == s.set.favorites
+}
+priv fn hears(mut s: Rack, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> { update(mut s, move m); c }
+/// A real click on a key of a line of the favorites.
+priv fn tap(mut w: ui.Scene<Msg>, mut s: Rack, line: u64, key: str) -> bool {
+    let sh = ui.FakeShell {}
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let id = ui.Id.root().child("all").child("veil").child("middle").child("music").child("chosen").child("lines").child("fav").index(line).child(key)
+    let .Some(ix) = w.slab.shown.find(id) else { return false }
+    let r = w.slab.shown.presented[ix]
+    let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5)
+    w.input_with(mut s, .Move { x, y }, draw, hears)
+    w.input_with(mut s, .Down { x, y }, draw, hears)
+    w.input_with(mut s, .Up { x, y }, draw, hears)
+    true
+}
+test "favorites: the keys of a line hear a click" {
+    let (s, _) = new_stack()
+    for (id, name) in [("1", "One"), ("2", "Two"), ("3", "Three")] { s.set.favorites.push(setup.Favorite { kind: "album", id: id.clone(), name: name.clone() }) }
+    s.music.signed_in = true; s.music.kind = .Album; s.music.unit = .Tt; s.music.favs = true; s.menu = .Music
+    let w = ui.Scene.open<Msg>(4000, 1400.0, 1300.0)
+    w.prefer(.Instant)
+    assert tap(mut w, mut s, 0, "d")
+    assert favs(s, "album") == "Two One Three "
+    assert tap(mut w, mut s, 2, "u")
+    assert favs(s, "album") == "Two Three One "
+    assert tap(mut w, mut s, 1, "b")
+    assert s.music.coming && s.music.asks.len() == 1
+}
+/// Two parts with one name take each other's clicks.
+priv fn twice(w: ui.Scene<Msg>) -> bool { let ids = w.slab.shown.id; for i in 0..ids.len() { if ids[i].is_none() { continue }; for k in i + 1..ids.len() { if ids[i] == ids[k] { return true } } }; false }
+test "no panel has two parts with one name" {
+    let (s, st) = new_stack()
+    s.receive(.Tt, lp(4)); s.receive(.Cd, lp(4))
+    let _ = run(mut s, mut st, 4.0)
+    for kind in ["album", "track"] { for n in 0..3u64 { s.set.favorites.push(setup.Favorite { kind: kind.clone(), id: "${n}", name: "N ${n}" }) } }
+    s.music.signed_in = true; s.music.kind = .Album
+    let menus: Vec<Menu> = [.None, .Units, .Platter, .Tray, .Well, .Titles, .Music, .Name, .Settings, .Devices, .Stations, .Places, .Videos, .Titles737, .Queue, .Artist, .Infrared, .Disc, .Versions, .Dye]
+    let found = ""
+    for favs in [false, true] { for at in 0..menus.len() { let m = menus[at]
+        s.music.favs = favs; s.menu = m
+        let w = ui.Scene.open<Msg>(8000, 1400.0, 1300.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        if twice(w) { found.push("${at} ") }
+    } }
+    assert found == ""
+}

@@ -1,0 +1,156 @@
+/// Favorites of the turntable and the CD player: albums, songs and playlists from Spotify, each kind in a list of its own,
+/// in the user's order or by the alphabet. Both units share them.
+namespace rack
+
+@derive(Copy, Eq)
+pub enum Fav {
+    /// The list instead of what Spotify offers.
+    Show
+    /// By the user's order, A to Z, Z to A.
+    By { by: u64 }
+    /// A line of the list: into the unit, one place up or down, out of the list.
+    Play { i: u64 }, Move { i: u64, down: bool }, Drop { i: u64 }
+    /// The heart beside a line of Spotify's list.
+    Mark { i: u64 }
+    /// What lies in a unit, and the song that plays in it.
+    Whole { unit: front.Unit }, Song { unit: front.Unit } }
+
+const MOST: u64 = 2000
+priv fn has_favorites(u: front.Unit) -> bool { u == .Tt || u == .Cd }
+priv fn track_id(uri: str) -> str { if uri.starts_with("spotify:track:") { "${uri[14..uri.len()]}" } else { "" } }
+
+pub fn Rack.is_favorite(s: Rack, kind: str, id: str) -> bool { for f in s.set.favorites { if f.kind == kind && f.id == id { return true } }; false }
+/// Puts it at the end of its list, or takes it out.
+priv fn Rack.mark_favorite(mut s: Rack, move f: setup.Favorite) {
+    if f.id.is_empty() || !(f.kind == "album" || f.kind == "playlist" || f.kind == "track") { return }
+    for i in 0..s.set.favorites.len() {
+        if s.set.favorites[i].kind != f.kind || s.set.favorites[i].id != f.id { continue }
+        let _ = s.set.favorites.remove(i) catch { _ => return }
+        s.tell("${f.name}: ${s.words.t("no favorite any more")}")
+        return
+    }
+    if s.set.favorites.len() >= MOST { return }
+    s.tell("${f.name}: ${s.words.t("now a favorite")}")
+    s.set.favorites.push(move f)
+}
+/// What lies in the unit; none for own files and an empty unit.
+pub fn Rack.favorite_in(s: Rack, unit: front.Unit) -> Option<setup.Favorite> {
+    let key: u64 = 0
+    if unit == .Tt { if s.tt.disc is .Some(d) { key = d.key } } else if unit == .Cd { if s.cd.disc is .Some(d) { key = d.key } }
+    let .Some(x) = s.sleeve_of(key) else { return .None }
+    if x.id.is_empty() || !(x.kind == "album" || x.kind == "playlist" || x.kind == "track") { return .None }
+    .Some(setup.Favorite { kind: x.kind.clone(), id: x.id.clone(), name: x.name.clone(), artist: x.artist.clone(), cover: x.cover.clone(), secs: if x.kind == "track" { x.secs } else { 0.0 } })
+}
+/// The song that plays in the unit, when it comes from Spotify.
+pub fn Rack.favorite_song(s: Rack, unit: front.Unit) -> Option<setup.Favorite> {
+    let now: Option<sound.Track> = .None
+    if unit == .Tt { if s.tt.song() is .Some((t, _, _)) { now = .Some(t.clone()) } } else if s.cd.power { if s.cd.song() is .Some((t, _)) { now = .Some(t.clone()) } }
+    let .Some(t) = now else { return .None }
+    let id = track_id(t.uri)
+    if id.is_empty() { return .None }
+    // "title – artist"
+    let cut = std.text.rfind(t.title, " – ") ?? t.title.len()
+    let whole = s.favorite_in(unit)
+    let artist = if cut < t.title.len() { "${t.title[cut + 5..t.title.len()]}" } else if whole is .Some(x) { x.artist.clone() } else { "" }
+    .Some(setup.Favorite { kind: "track", id, name: name_alone(t.title), artist, cover: if whole is .Some(x) && x.kind != "playlist" { x.cover.clone() } else { "" }, secs: t.secs })
+}
+/// The places of one kind in the order in which they are shown.
+pub fn Rack.favorites_of(s: Rack, kind: str) -> Vec<u64> {
+    let (out, names): (Vec<u64>, Vec<str>) = ([], [])
+    for i in 0..s.set.favorites.len() {
+        let f = s.set.favorites[i]
+        if f.kind != kind { continue }
+        if s.set.favorites_by == "hand" { out.push(i); continue }
+        let name = sort_name("${f.name} ${f.artist}")
+        let (lo, hi): (u64, u64) = (0, out.len())
+        while lo < hi { let m = (lo + hi) / 2; if names[m] <= name { lo = m + 1 } else { hi = m } }
+        out.insert(lo, i) catch { _ => {} }
+        names.insert(lo, name) catch { _ => {} }
+    }
+    if s.set.favorites_by == "down" { let back: Vec<u64> = []; for i in 0..out.len() { back.push(out[out.len() - 1 - i]) }; return back }
+    out
+}
+/// As a dictionary sorts: without case, and Ä beside A.
+priv fn sort_name(name: str) -> str {
+    let out = name.lower()
+    for (a, b) in [("ä", "a"), ("ö", "o"), ("ü", "u"), ("ß", "ss"), ("é", "e"), ("è", "e"), ("ê", "e"), ("á", "a"), ("à", "a"), ("â", "a"), ("å", "a"), ("ó", "o"), ("ô", "o"), ("ø", "o"), ("í", "i"), ("ú", "u"), ("ñ", "n"), ("ç", "c")] { out = out.replace(a, b) }
+    out
+}
+
+pub fn Rack.favor(mut s: Rack, act: Fav) {
+    let kind = s.music.kind.word().clone()
+    let list = s.favorites_of(kind)
+    match act {
+        .Show => { s.music.favs = !s.music.favs; if s.music.favs { if s.music.kind == .Artist { s.music.kind = .Album } } else { s.listen(.Kind { kind: s.music.kind }) } },
+        .By { by } => { s.set.favorites_by = match by { 1 => "up", 2 => "down", _ => "hand" } },
+        .Play { i } => {
+            if i >= list.len() || s.music.coming { return }
+            let f = s.set.favorites[list[i]].clone()
+            let k = spotify.Kind.of(f.kind) ?? return
+            let song: Option<spotify.Media> = if k == .Track { .Some(spotify.Media { name: f.name.clone(), artist: f.artist.clone(), cover: f.cover.clone(), songs: [spotify.Song { title: if f.artist.is_empty() { f.name.clone() } else { "${f.name} – ${f.artist}" }, uri: "spotify:track:${f.id}", secs: f.secs }] }) } else { .None }
+            s.music.coming = true
+            s.music.asks.push(.Fetch { entry: spotify.Entry { kind: k, id: f.id.clone(), name: f.name.clone(), song: move song }, unit: s.music.unit })
+        },
+        .Move { i, down } => {
+            // two neighbours of the same kind change places; the other kinds between them stay where they are
+            if s.set.favorites_by != "hand" || i >= list.len() || (down && i + 1 >= list.len()) || (!down && i == 0) { return }
+            let (a, b) = (list[i], list[if down { i + 1 } else { i - 1 }])
+            let f = s.set.favorites[a].clone()
+            s.set.favorites[a] = s.set.favorites[b].clone()
+            s.set.favorites[b] = move f
+        },
+        .Drop { i } => { if i < list.len() { let _ = s.set.favorites.remove(list[i]) catch { _ => return } } },
+        .Mark { i } => {
+            if i >= s.music.entries.len() { return }
+            let e = s.music.entries[i].clone()
+            let f = setup.Favorite { kind: e.kind.word().clone(), id: e.id.clone(), name: e.name.clone(), artist: if e.kind == .Album { e.sub.clone() } else { "" } }
+            if e.song is .Some(m) { f.artist = m.artist.clone(); f.cover = m.cover.clone(); if !m.songs.is_empty() { f.secs = m.songs[0].secs; f.id = track_id(m.songs[0].uri) } }
+            s.mark_favorite(move f)
+        },
+        .Whole { unit } => { s.menu = .None; if s.favorite_in(unit) is .Some(f) { s.mark_favorite(f.clone()) } },
+        .Song { unit } => { s.menu = .None; if s.favorite_song(unit) is .Some(f) { s.mark_favorite(f.clone()) } },
+    }
+}
+
+/// The lines of a unit's menu.
+priv fn favorite_lines(s: Rack, unit: front.Unit, mut lines: Vec<Line>) {
+    let w = s.words
+    if s.favorite_in(unit) is .Some(f) {
+        let on = s.is_favorite(f.kind, f.id)
+        let what = if f.kind == "album" { w.t("Album") } else if f.kind == "playlist" { w.t("Playlist") } else { w.t("Song") }
+        lines.push(Line { text: "${if on { "♥" } else { "♡" }}  ${what}: ${w.t(if on { "remove from the favorites" } else { "add to the favorites" })}", msg: .Favor { act: .Whole { unit } } })
+        if f.kind == "track" { return }
+    }
+    if s.favorite_song(unit) is .Some(f) {
+        let on = s.is_favorite("track", f.id)
+        lines.push(Line { text: "${if on { "♥" } else { "♡" }}  ${w.t("Song")} “${f.name}”: ${w.t(if on { "remove from the favorites" } else { "add to the favorites" })}", msg: .Favor { act: .Song { unit } } })
+    }
+}
+/// The list in the panel, with its order above it.
+priv fn favorites_part(mut v: ui.View<Msg>, s: Rack, key: ui.StyleId, chosen: ui.StyleId, quiet: ui.StyleId, tall: f32) {
+    let w = s.words
+    let by = s.set.favorites_by
+    v.row("order", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+        v.button_box("hand", w.t("My order"), .Fill, .Fixed { pt: 30.0 }, if by == "hand" { chosen } else { key }, .Favor { act: .By { by: 0 } })
+        v.button_box("up", "A – Z", .Fill, .Fixed { pt: 30.0 }, if by == "up" { chosen } else { key }, .Favor { act: .By { by: 1 } })
+        v.button_box("down", "Z – A", .Fill, .Fixed { pt: 30.0 }, if by == "down" { chosen } else { key }, .Favor { act: .By { by: 2 } })
+    }
+    let list = s.favorites_of(s.music.kind.word())
+    if list.is_empty() { v.text_box("none", w.t("No favorites here yet: the heart beside an entry adds it."), .Fill, .Hug, quiet); return }
+    v.scroll("chosen", ui.Box { w: .Fill, h: .Fixed { pt: std.num.min(tall, list.len().to_f32() * 36.0) } }) { mut v => v.col("lines", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+        for i in 0..list.len() {
+            let f = s.set.favorites[list[i]]
+            v.row_at("fav", i, ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                v.button_box("b", if f.artist.is_empty() { f.name } else { "${f.name}  ·  ${f.artist}" }, .Fill, .Fixed { pt: 32.0 }, key, .Favor { act: .Play { i } })
+                if by == "hand" {
+                    v.button_box("u", "▲", .Fixed { pt: 32.0 }, .Fixed { pt: 32.0 }, key, .Favor { act: .Move { i, down: false } })
+                    v.describe_click_label(w.t("Up"))
+                    v.button_box("d", "▼", .Fixed { pt: 32.0 }, .Fixed { pt: 32.0 }, key, .Favor { act: .Move { i, down: true } })
+                    v.describe_click_label(w.t("Down"))
+                }
+                v.button_box("x", "♥", .Fixed { pt: 32.0 }, .Fixed { pt: 32.0 }, key, .Favor { act: .Drop { i } })
+                v.describe_click_label(w.t("remove from the favorites"))
+            }
+        }
+    } }
+}
