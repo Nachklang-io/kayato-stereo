@@ -10,7 +10,8 @@ const RESERVE: [str; 6] = ["OFF", "OPEN", "ALL", "SINGLE", "RND", "SCAN"]
 /// Seconds of a tape's side that EDIT fills.
 const SIDE: u64 = 1792
 
-pub struct Disc { title: str, tracks: Vec<sound.Track> }
+/// `key` is the number of its sleeve, `print` the address of the picture that is printed on it.
+pub struct Disc { title: str, tracks: Vec<sound.Track>, key: u64 = 0, print: str = "" }
 
 /// What the engine has still to be told.
 @derive(Copy)
@@ -301,10 +302,10 @@ priv fn Cd.send(mut c: Cd, id: str) {
 priv fn digit(n: u64) -> str { if n == 0 { "num_10_0" } else { "num_${n}" } }
 
 /// Puts a disc of own files into the open tray, or takes it out.
-pub fn Cd.put(mut c: Cd, move tracks: Vec<sound.Track>, title: str = "MY CD") {
+pub fn Cd.put(mut c: Cd, move tracks: Vec<sound.Track>, title: str = "MY CD", key: u64 = 0, print: str = "") {
     if tracks.is_empty() { c.flash("NO FILE", 1.5); return }
     c.msg_left = 0.0
-    c.disc = .Some(Disc { title: title.clone(), tracks: move tracks })
+    c.disc = .Some(Disc { title: title.clone(), tracks: move tracks, key, print: print.clone() })
 }
 pub fn Cd.take_out(mut c: Cd) { if c.open { c.disc = .None } }
 pub fn Cd.loading(mut c: Cd) { c.flash("LOAD", 600.0) }

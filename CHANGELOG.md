@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.9.6 – 2026-12-29
+
+- Discogs as a second source for sleeves, labels and the sides of a record: with a free key of your own (⚙ → **Covers**) it is asked when MusicBrainz does not answer or something is missing there. Its name stands beside its data and leads to its page; its pictures are not stored
+- When MusicBrainz is busy, this is no longer taken for "nothing found": the app asks again later, and a sleeve that was found stays. Sleeves that were missed that way are looked up once more
+
+## 0.9.5 – 2026-12-29
+
+Records from Spotify get their real sleeves, labels and sides.
+
+- For every album and single the app looks at MusicBrainz for a release of which the Cover Art Archive shows as many sides as possible: front, back, both labels, or the print of the CD. Without pictures there, Spotify's cover stays
+- The titles lie on side A and B as on the real record. An album of several records is put on record by record; titles that the record does not have stay off it
+- A double click on the sleeve in front turns to its next picture, the right button offers the picture on the full screen
+- Can be switched off in the settings under "Covers"
+
 ## 0.9.4 – 2026-12-28
 
 - A needle that is set down and lifted again quickly no longer leaves the song running in Spotify: the app checks that Spotify is really quiet, and pauses it again if the song began late

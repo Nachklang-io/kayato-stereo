@@ -1,0 +1,70 @@
+/// The second source: Discogs, with the user's own key. It is asked when MusicBrainz does not answer or something is missing
+/// there. What Discogs allows is short: its name beside its data, and no picture kept for longer than it is shown.
+namespace archive
+
+/// A release at Discogs: its pictures in their order, the main one first, and its titles by their sides.
+@derive(Eq)
+pub struct Found { id: str, pics: Vec<str> = [], cuts: Vec<Cut> = [], records: u64 = 0 }
+
+pub fn is_number(s: str) -> bool { if s.is_empty() || s.len() > 12 { return false }; for i in 0..s.len() { if s.byte(i) < '0' || s.byte(i) > '9' { return false } }; true }
+/// Reads which releases a search found that have this name, those that most people own first.
+pub fn read_hits(text: [u8], name: str, artist: str, single: bool) -> Vec<str> fails { std.json.Bad } {
+    let (out, marks): (Vec<str>, Vec<u64>) = ([], [])
+    let rows = list(std.json.Cursor.new(text), "results")? ?? return out
+    while rows.next_elem()? is .Some(r) {
+        let id = "${r.opt_u64("id")? ?? 0}"
+        // "Artist (2) - Title"
+        let title = r.str_or("title", "")?
+        let cut = std.text.find(title, " - ") ?? continue
+        if !like("${title[cut + 3..title.len()]}", name) { continue }
+        let who = plain("${title[0..cut]}")
+        if who.is_empty() || !(plain(artist).contains(who) || who.contains(plain(artist))) { continue }
+        let small = false
+        if list(r, "format")? is .Some(l) { let f = l; while f.next_elem()? is .Some(w) { let x = w.as_str()?; if x == "Single" || x == "7\"" || x == "Maxi-Single" { small = true } } }
+        if small != single { continue }
+        let n: u64 = 0
+        if r.opt_field("community")? is .Some(c) { if is_there(c) { n = c.opt_u64("have")? ?? 0 } }
+        let at: u64 = 0
+        while at < marks.len() && marks[at] >= n { at += 1 }
+        out.insert(at, id) catch { _ => {} }
+        marks.insert(at, n) catch { _ => {} }
+    }
+    out
+}
+/// "4:05" or "1:02:03" in seconds.
+pub fn read_time(t: str) -> f64 { let n: f64 = 0.0; for p in t.split(":") { n = n * 60.0 + (std.num.parse_f64(p) catch { _ => return 0.0 }) }; n }
+pub fn read_found(text: [u8]) -> Found fails { std.json.Bad } {
+    let c = std.json.Cursor.new(text)
+    let out = Found { id: "${c.opt_u64("id")? ?? 0}" }
+    if list(c, "images")? is .Some(l) {
+        let rows = l
+        while rows.next_elem()? is .Some(p) {
+            let at = p.opt_str("uri")? ?? ""
+            if !is_discogs(at) { continue }
+            if (p.opt_str("type")? ?? "") == "primary" { out.pics.insert(0, at) catch { _ => {} } } else { out.pics.push(at) }
+        }
+    }
+    if list(c, "formats")? is .Some(l) { let rows = l; while rows.next_elem()? is .Some(f) { if (f.opt_str("name")? ?? "") == "Vinyl" { out.records += std.num.parse_u64(f.opt_str("qty")? ?? "1") catch { _ => 1 } } } }
+    if list(c, "tracklist")? is .Some(l) {
+        let rows = l
+        while rows.next_elem()? is .Some(t) {
+            let no = t.opt_str("position")? ?? ""
+            if no.is_empty() || (t.opt_str("type_")? ?? "track") == "heading" { continue }
+            let n: u64 = 0
+            while n < no.len() && std.text.is_ascii_alpha(no.byte(n)) { n += 1 }
+            // numbers alone say nothing about sides
+            if n == 0 { out.cuts = []; break }
+            out.cuts.push(Cut { side: std.text.ascii_upper_str("${no[0..n]}"), name: t.str_or("title", "")?, secs: read_time(t.opt_str("duration")? ?? "") })
+        }
+    }
+    out
+}
+/// Sorts a release's pictures into sleeve and labels. `round` says of each whether it shows a label or a disc.
+pub fn art_from(f: Found, round: Vec<bool>, k: Kind, faces: u64) -> Art {
+    let a = Art { asked: true, discogs: f.id.clone() }
+    for i in 0..f.pics.len() {
+        if i > 0 && i < round.len() && round[i] { if k != .Tape && a.labels.len() < faces { a.labels.push(f.pics[i].clone()) } } else if a.pages.len() < PAGES && (i == 0 || k != .Tape) { a.pages.push(f.pics[i].clone()) }
+    }
+    a.back = a.pages.len() > 1
+    a
+}

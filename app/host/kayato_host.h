@@ -77,7 +77,14 @@ int32_t kayato_text(const uint8_t *text, size_t text_len, const uint8_t *font, s
 void kayato_wall_sleeve(uint64_t key, const uint8_t *title, size_t title_len, const uint8_t *rgba, size_t len, uint32_t w, uint32_t h, double wide, double high); // its true size in millimetres
 void kayato_wall_row(const uint64_t *keys, size_t len); // from the front to the back; sleeves that are not named leave
 void kayato_wall_scale(double point, int32_t shown); // points a millimetre, as on the stack
-uint64_t kayato_wall_picked(void); // the sleeve that was clicked since the last call, or 0
+// What a hand did since the last call, and in key[0] with which sleeve: 0 nothing, 1 one click, 2 two clicks on the sleeve
+// in front, 3 "full screen" in the little menu of the right mouse button; on the full screen 4 next picture, 5 the one
+// before, 6 it was closed. 7 is a click on the line that names the source.
+int32_t kayato_wall_asked(uint64_t *key, size_t len);
+void kayato_wall_words(const uint8_t *text, size_t len); // the menu's two lines: full screen, next picture
+void kayato_wall_credit(const uint8_t *text, size_t len); // names the source of the sleeve in front, below it; empty takes the line away
+// Shows a picture alone on the whole screen that the stack is on, or takes the place of the one that is there.
+void kayato_page_show(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h, const uint8_t *words, size_t words_len);
 
 // ---- settings: language, pictures, devices, other apps' sound, inputs, Home Assistant's token
 int32_t kayato_german(void); // the first language of the Mac is German
@@ -104,5 +111,7 @@ int32_t kayato_token_ask(uint32_t which, const uint8_t *title, size_t title_len,
 int32_t kayato_token_has(uint32_t which);
 int32_t kayato_token_drop(uint32_t which);
 uint64_t kayato_tube_find(const uint8_t *query, size_t query_len); // a search for videos with the key from the keychain (which = 1 above; 0 is Home Assistant's token); query is percent-encoded; to be read like kayato_fetch
+// Asks api.discogs.com for a path without its first slash, with the key from the keychain (which = 2 above).
+uint64_t kayato_discogs_find(const uint8_t *path, size_t path_len);
 // A request to Home Assistant with the stored token; http is allowed here. Answer as in kayato_fetch.
 uint64_t kayato_home_fetch(const uint8_t *method, size_t method_len, const uint8_t *url, size_t url_len, const uint8_t *body, size_t body_len, uint32_t seconds);

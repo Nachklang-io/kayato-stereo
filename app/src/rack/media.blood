@@ -6,11 +6,11 @@ namespace rack
 pub fn Rack.lying(s: Rack) -> setup.Media {
     let m = setup.Media {}
     if s.tt.disc is .Some(d) {
-        m.name = d.name.clone(); m.artist = d.artist.clone(); m.cover = d.cover.clone(); m.size = d.size; m.rpm = f(d.rpm); m.back = s.tt.m.back
+        m.name = d.name.clone(); m.artist = d.artist.clone(); m.cover = d.cover.clone(); m.size = d.size; m.rpm = f(d.rpm); m.back = s.tt.m.back; m.lp = d.lp; m.key = d.key; m.art = d.art.lasting()
         for i in 0..d.sides.len() { for c in d.sides[i].cuts { m.record.push(setup.Song { title: c.1.title.clone(), uri: c.1.uri.clone(), file: c.1.file.clone(), secs: c.1.secs, start: c.0, side: i }) } }
     }
     if s.cd.disc is .Some(d) {
-        m.disc_name = d.title.clone()
+        m.disc_name = d.title.clone(); m.disc_key = d.key; m.disc_print = if archive.is_discogs(d.print) { "" } else { d.print.clone() }
         for t in d.tracks { m.disc.push(setup.Song { title: t.title.clone(), uri: t.uri.clone(), file: t.file.clone(), secs: t.secs }) }
     }
     if s.deck.cass is .Some(c) {
@@ -34,18 +34,24 @@ pub fn Rack.lying(s: Rack) -> setup.Media {
 pub fn Rack.lay_back(mut s: Rack, m: setup.Media) {
     let files: Vec<str> = []
     if !m.record.is_empty() {
-        let r = tt.Record { size: if m.size == 17 { 17 } else { 30 }, rpm: part(m.rpm, 30.0, 50.0), name: m.name.clone(), artist: m.artist.clone(), cover: m.cover.clone() }
-        for i in 0..2u64 {
+        let r = tt.Record { size: if m.size == 17 { 17 } else { 30 }, rpm: part(m.rpm, 30.0, 50.0), name: m.name.clone(), artist: m.artist.clone(), cover: m.cover.clone(), lp: m.lp, key: m.key, art: m.art.clone() }
+        // a record from before that was kept finds its sleeve by its name
+        if r.key == 0 { for x in s.wall { if r.key == 0 && x.kind != "files" && x.name == m.name && x.artist == m.artist && (x.shape() == .Album || x.shape() == .Single) { r.key = x.key() } } }
+        let last: u64 = 0
+        for x in m.record { last = std.num.max(last, std.num.min(x.side, 25)) }
+        for i in 0..last + 1 {
             let side = tt.Side {}
             for x in m.record { if x.side == i { side.cuts.push((x.start, track_of(x))); side.secs = x.start + x.secs; need(mut files, x.file) } }
+            for c in side.cuts { r.stock.push(c.1.clone()) }
             if !side.cuts.is_empty() { r.sides.push(move side) }
         }
+        if r.lp * 2 >= r.sides.len() { r.lp = 0 }
         s.tt.restore(move r, m.back)
     }
     if !m.disc.is_empty() {
         let tracks: Vec<sound.Track> = []
         for x in m.disc { tracks.push(track_of(x)); need(mut files, x.file) }
-        s.cd.put(move tracks, m.disc_name)
+        s.cd.put(move tracks, m.disc_name, m.disc_key, m.disc_print)
     }
     if m.tape > 0 {
         let c = deck.Cassette.blank(match m.tape { 1 => .Normal, 2 => .CrO2, _ => .Metal })

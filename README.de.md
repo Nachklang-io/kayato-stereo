@@ -3,7 +3,7 @@
 [English](README.md) · **Deutsch**
 
 Eine Stereoanlage für den Mac: Plattenspieler, Equalizer, Tuner, CD-Player, Kassettendeck, Übungsplayer, Netzwerkplayer
-und Verstärker, gezeichnet wie echte Geräte und verkabelt wie echte Geräte. Eine native macOS-App. Version 0.9.4.
+und Verstärker, gezeichnet wie echte Geräte und verkabelt wie echte Geräte. Eine native macOS-App. Version 0.9.6.
 
 <a href="https://blood-lang.org"><img src="docs/images/blood-icon.svg" alt="Blood" width="56" align="left" hspace="12"></a>
 
@@ -28,6 +28,9 @@ https://github.com/user-attachments/assets/054c372e-cf23-47ab-b56d-1386c6c46225
   geschriebenen Encoder.
 - **Üben mit A-B-Schleifen.** Tonhöhe und Tempo unabhängig voneinander, für Spotify, eigene Dateien und YouTube.
 - **Platten an der Wand.** Die letzten zehn Cover lehnen maßstabsgerecht neben der Anlage und lassen sich wieder auflegen.
+- **Echte Hüllen und Mittelbilder.** Vorderseite, Rückseite, beide Mittelbilder und die Titel von Seite A und B stammen von
+  der echten Veröffentlichung, aus MusicBrainz und dem Cover Art Archive, mit eigenem Schlüssel auch von Discogs. Ein Doppelklick blättert, die rechte Maustaste
+  zeigt das Bild im Vollbild.
 - **Steuert echte Hi-Fi-Geräte.** Infrarot und geschaltete Steckdosen über Home Assistant.
 - **Ein natives Programm.** Kein eigener Server, keine Datensammlung. Die Anlage steht ohne Fensterrahmen
   auf dem Schreibtisch, scharf in jeder Größe.
@@ -68,7 +71,7 @@ wieder auflegen. Platte, CD und Kassette liegen nach einem Neustart wieder in ih
 
 Nötig ist ein Mac mit Apple-Chip und macOS 15 oder neuer.
 
-1. `KAYATO-Blood-0.9.4.dmg` unter [Releases](../../releases) laden, öffnen und **KAYATO Blood** auf **Applications** ziehen.
+1. `KAYATO-Blood-0.9.6.dmg` unter [Releases](../../releases) laden, öffnen und **KAYATO Blood** auf **Applications** ziehen.
 2. Die App ist ad hoc signiert und **nicht von Apple beglaubigt**. Beim ersten Start meldet macOS, dass es die App nicht
    prüfen kann. **Fertig** wählen, **Systemeinstellungen → Datenschutz & Sicherheit** öffnen, neben dem Hinweis zu
    KAYATO Blood auf **Dennoch öffnen** klicken und bestätigen. Das ist einmal je Version nötig.
@@ -98,11 +101,14 @@ Was die App sich merkt, bleibt auf dem Mac:
 |---|---|
 | Einstellungen, Profile, Listen | `~/Library/Application Support/KAYATO Blood/settings.json` |
 | Spotify-Client-ID und Anmeldung | `spotify.json` im selben Ordner, nur für dich lesbar |
-| Zugriffstoken für Home Assistant, YouTube-Schlüssel | im Schlüsselbund von macOS, sonst nirgends |
+| Zugriffstoken für Home Assistant, YouTube-Schlüssel, Discogs-Schlüssel | im Schlüsselbund von macOS, sonst nirgends |
 | Aufnahmen | `~/Music/KAYATO Aufnahmen` |
 
 Die App hat keinen eigenen Server und sammelt nichts. Sie spricht mit Spotify, TuneIn und den Sendern, YouTube und deinem
-Home Assistant, und zwar jeweils nur, wenn du sie benutzt.
+Home Assistant, und zwar jeweils nur, wenn du sie benutzt. Für echte Hüllen schickt sie Künstler, Titel und Strichcode eines
+Albums an MusicBrainz und lädt Bilder aus dem Cover Art Archive; sie liegen in `~/Library/Caches/KAYATO Blood`. Das lässt
+sich unter ⚙ → **Hüllen** abschalten. Mit einem Discogs-Schlüssel, den du dort eingibst, gehen Künstler und Titel auch an
+Discogs, wenn etwas fehlt; dessen Bilder werden nicht gespeichert.
 
 ## Architektur
 
@@ -121,7 +127,7 @@ flowchart LR
     state --> stage{{Bühne}}
     studio <--> engine[Ton: Engine, EQ, Verstärker]
     studio <--> files[Lader · Radio · Aufnahme]
-    desks <--> net[Spotify · Home Assistant · YouTube]
+    desks <--> net[Spotify · Home Assistant · YouTube<br/>MusicBrainz · Cover Art Archive · Discogs]
     desks <--> painter[Maler: Fronten, Etiketten, Hüllen]
     stage --> metal[Plattenspieler: Metal, bei jedem Bildwechsel]
 ```
@@ -144,7 +150,7 @@ das Fenster gerade beschäftigt ist.
 | `app/src/tt`, `eq`, `tuner`, `cd`, `deck`, `loops`, `netplay`, `pod`, `amp` | je Gerät ein Ordner: Zustand, Tasten, Anzeigen |
 | `app/src/engine`, `sound`, `mp3` | Ton-Engine; die Threads darum herum; MP3-Encoder in Blood |
 | `app/src/front`, `scene`, `wall` | gezeichnete Fronten; 3D-Modell; Hüllen an der Wand |
-| `app/src/spotify`, `radio`, `tube`, `home` | Spotify, TuneIn, YouTube-Suche, Home Assistant |
+| `app/src/spotify`, `radio`, `tube`, `home`, `archive` | Spotify, TuneIn, YouTube-Suche, Home Assistant, echte Hüllen |
 | `app/src/setup`, `words` | die Einstellungsdatei; Englisch und Deutsch |
 | `app/host/mac` | die dünne Schicht in Objective-C für alles, was Blood nicht erreicht: Tonausgabe und -eingang, Dekodieren, HTTPS, Schlüsselbund, Fenster, Metal |
 | `app/host/linux` | Platzhalter, damit Tests und Bilder unter Linux laufen |

@@ -20,6 +20,8 @@ pub struct Paints {
     made: Vec<u64> = [],
     /// The row at the wall changed.
     moved: bool = false,
+    /// The print of the disc in the tray that was asked for last.
+    priv disc: str = "",
     priv label: u64 = 0,
     priv print: bool = true,
 }
@@ -48,22 +50,32 @@ pub fn Rack.want_labels(mut s: Rack) {
     s.paints.label = s.tt.changes; s.paints.print = s.tt.print
     if again { s.want_sleeves() }
     let .Some(d) = s.tt.disc else { return }
-    let sleeve = wall.Sleeve { name: d.name.clone(), artist: d.artist.clone(), cover: d.cover.clone(), ..wall.Sleeve.new(if d.size == 17 { .Single } else { .Album }) }
+    let sleeve = wall.Sleeve { name: d.name.clone(), artist: d.artist.clone(), cover: d.cover.clone(), art: if s.set.archive { d.art.clone() } else { archive.Art {} }, ..wall.Sleeve.new(if d.size == 17 { .Single } else { .Album }) }
     // a record that is being put on comes into sight with its own label, not with the last one's
     if s.staged && s.tt.m.act == .Put && s.tt.m.act_at < 0.1 { s.tt.m.wait = 1.5 }
     for b in [false, true] {
-        if b && d.sides.len() < 2 { continue }
+        if b && !s.tt.can_flip() { continue }
         let title = if d.name.is_empty() { "KAYATO" } else { d.name.clone() }
-        s.paints.jobs.push(.Label { under: b, sleeve: sleeve.clone(), title, side: "SIDE ${if b { "B" } else { "A" }}  ·  ${if d.rpm > 40.0 { "45" } else { "33⅓" }} RPM", print: s.tt.print })
+        s.paints.jobs.push(.Label { under: b, sleeve: sleeve.clone(), real: sleeve.art.label(d.lp * 2 + (if b { 1 } else { 0 })), title, side: "SIDE ${d.letter(b)}  ·  ${if d.rpm > 40.0 { "45" } else { "33⅓" }} RPM", print: s.tt.print })
     }
 }
 /// Has all sleeves of the row painted, the front one first.
-pub fn Rack.want_sleeves(mut s: Rack) { for x in s.wall { s.paints.jobs.push(.Sleeve { sleeve: x.clone(), print: s.tt.print }) } }
+pub fn Rack.want_sleeves(mut s: Rack) { for i in 0..s.wall.len() { s.want_sleeve(i) } }
+/// Has the sleeve at a place of the row painted, the front one with the page that it shows.
+pub fn Rack.want_sleeve(mut s: Rack, i: u64) {
+    let x = if s.set.archive { s.wall[i].clone() } else { s.wall[i].bare() }
+    s.paints.jobs.push(.Sleeve { page: if i == 0 { s.leaf % x.pages().len() } else { 0 }, sleeve: move x, print: s.tt.print })
+}
 
 /// The chosen music comes to the front of the row.
-pub fn Rack.chose(mut s: Rack, x: wall.Sleeve) {
+pub fn Rack.chose(mut s: Rack, move x: wall.Sleeve) {
+    for o in s.wall { if o.key() == x.key() { x.art = o.art.clone() } }
+    let turned = s.leaf != 0
+    s.leaf = 0
+    // the one that stood in front shows its front again when it goes back
+    if turned && !s.wall.is_empty() { s.want_sleeve(0) }
     wall.put_in_front(mut s.wall, x)
-    if !s.paints.made.contains(x.key()) { s.paints.jobs.push(.Sleeve { sleeve: x.clone(), print: s.tt.print }) }
+    if !s.paints.made.contains(x.key()) || turned { s.want_sleeve(0) }
     s.paints.moved = true
 }
 

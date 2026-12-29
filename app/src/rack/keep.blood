@@ -62,7 +62,7 @@ pub fn Rack.arrange(mut s: Rack, u: setup.Units) {
 pub fn Rack.keep(s: Rack) -> setup.Settings {
     let k = s.set.clone()
     k.units = s.stand(); k.on_top = s.on_top; k.show_wall = s.show_wall
-    k.recent = s.wall.clone(); k.loops = s.loops.keep(); k.net = s.net.keep(); k.pod = s.pod.m.clone(); k.list_open = s.list.open; k.eq_unit = s.eq.unit.clone()
+    k.recent = []; for x in s.wall { k.recent.push(wall.Sleeve { art: x.art.lasting(), ..x.clone() }) }; k.loops = s.loops.keep(); k.net = s.net.keep(); k.pod = s.pod.m.clone(); k.list_open = s.list.open; k.eq_unit = s.eq.unit.clone()
     k.levels = s.amp.learned(); k.media = s.lying()
     k
 }
@@ -75,6 +75,7 @@ pub fn Rack.take_over(mut s: Rack, move k: setup.Settings) {
     s.wall = s.set.recent.clone()
     s.lay_back(s.set.media)
     s.want_sleeves()
+    s.seek_all_art()
     s.dress()
     s.speak()
 }

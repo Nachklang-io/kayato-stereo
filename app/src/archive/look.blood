@@ -1,0 +1,74 @@
+/// What a picture shows, by its looks alone: Discogs does not say which of its pictures is a label.
+namespace archive
+
+/// How far two colours are from each other.
+pub fn apart(a: [f32; 3], b: [f32; 3]) -> f32 { (std.f32.abs(a[0] - b[0]) + std.f32.abs(a[1] - b[1]) + std.f32.abs(a[2] - b[2])) / 3.0 }
+/// The label in a picture that shows more of the record than the label: its middle and radius in parts of the shorter
+/// side. Round it lies black vinyl. None when the picture is the label itself.
+pub fn find_label(src: scene.Photo) -> Option<(f32, f32, f32)> {
+    if src.w < 64 || src.h < 64 { return .None }
+    let short = std.num.min(src.w, src.h).to_f32()
+    let (mx, my) = (src.w.to_f32() / short * 0.5, src.h.to_f32() / short * 0.5)
+    let (x, y, r, best): (f32, f32, f32, f32) = (mx, my, 0.0, 0.0)
+    // the middle need not be the picture's; coarse first, then finely round the best
+    for iy in 0..9u64 { for ix in 0..9u64 { for ir in 0..34u64 {
+        let (cx, cy, cr) = (mx + (ix.to_f32() - 4.0) * 0.02, my + (iy.to_f32() - 4.0) * 0.02, 0.12 + ir.to_f32() * 0.01)
+        let k = edge(src, short, cx, cy, cr)
+        if k > best { best = k; x = cx; y = cy; r = cr }
+    } } }
+    if best < 28.0 { return .None }
+    let (x0, y0, r0) = (x, y, r)
+    best = 0.0
+    for iy in 0..9u64 { for ix in 0..9u64 { for ir in 0..9u64 {
+        let (cx, cy, cr) = (x0 + (ix.to_f32() - 4.0) * 0.004, y0 + (iy.to_f32() - 4.0) * 0.004, r0 + (ir.to_f32() - 4.0) * 0.004)
+        let k = edge(src, short, cx, cy, cr, 0.985, 1.015)
+        if k > best { best = k; x = cx; y = cy; r = cr }
+    } } }
+    .Some((x, y, r))
+}
+/// How sharply the colour changes along a circle with black vinyl outside; 0 when that is not so.
+priv fn edge(src: scene.Photo, short: f32, cx: f32, cy: f32, r: f32, inner: f32 = 0.95, outer: f32 = 1.06) -> f32 {
+    let (step, black, there): (f32, u64, u64) = (0.0, 0, 0)
+    for i in 0..32u64 {
+        let turn = i.to_f32() * 0.19634954
+        let (c, s) = (std.f32.cos(turn), std.f32.sin(turn))
+        let .Some(near) = dot(src, short, cx + c * r * inner, cy + s * r * inner) else { continue }
+        let .Some(far) = dot(src, short, cx + c * r * outer, cy + s * r * outer) else { continue }
+        let more = dot(src, short, cx + c * r * 1.25, cy + s * r * 1.25) ?? far
+        there += 1
+        step += apart(near, far)
+        if dull(far) && dull(more) { black += 1 }
+    }
+    if there < 24 || black * 100 < there * 85 { 0.0 } else { step / there.to_f32() }
+}
+priv fn dull(c: [f32; 3]) -> bool { std.num.max(c[0], std.num.max(c[1], c[2])) < 95.0 && std.num.max(c[0], std.num.max(c[1], c[2])) - std.num.min(c[0], std.num.min(c[1], c[2])) < 30.0 }
+priv fn dot(p: scene.Photo, short: f32, x: f32, y: f32) -> Option<[f32; 3]> {
+    let (px, py) = (x * short, y * short)
+    if px < 0.0 || py < 0.0 || px >= p.w.to_f32() || py >= p.h.to_f32() { return .None }
+    let at = (py.to_u64() * p.w + px.to_u64()) * 4
+    .Some([p.px[at].to_f32(), p.px[at + 1].to_f32(), p.px[at + 2].to_f32()])
+}
+/// A round label or a disc that fills most of the picture, on paper or on black vinyl.
+pub fn is_round(src: scene.Photo) -> bool {
+    if src.w < 64 || src.h < 64 || src.w * 10 > src.h * 13 || src.h * 10 > src.w * 13 { return false }
+    if find_label(src) is .Some(_) { return true }
+    let short = std.num.min(src.w, src.h).to_f32()
+    let (mx, my) = (src.w.to_f32() / short * 0.5, src.h.to_f32() / short * 0.5)
+    // all four corners show the same paper
+    let paper = dot(src, short, 0.02, 0.02) ?? return false
+    for (x, y) in [(mx * 2.0 - 0.02, 0.02f32), (0.02f32, my * 2.0 - 0.02), (mx * 2.0 - 0.02, my * 2.0 - 0.02)] { if dot(src, short, x, y) is .Some(c) { if apart(c, paper) > 24.0 { return false } } }
+    for ir in 0..16u64 {
+        let r = 0.36 + ir.to_f32() * 0.01
+        let (there, hits): (u64, u64) = (0, 0)
+        for i in 0..48u64 {
+            let turn = i.to_f32() * 0.1308997
+            let (c, s) = (std.f32.cos(turn), std.f32.sin(turn))
+            let .Some(far) = dot(src, short, mx + c * r * 1.03, my + s * r * 1.03) else { continue }
+            let .Some(near) = dot(src, short, mx + c * r * 0.96, my + s * r * 0.96) else { continue }
+            there += 1
+            if apart(far, paper) < 24.0 && apart(near, paper) > 30.0 { hits += 1 }
+        }
+        if there >= 16 && hits * 100 >= there * 85 { return true }
+    }
+    false
+}

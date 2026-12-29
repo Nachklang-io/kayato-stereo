@@ -42,7 +42,10 @@ pub shareable extern service Sys {
     fn wall_sleeve(key: u64, title: [u8], rgba: [u8], w: u32, h: u32, wide: f64, high: f64) = "kayato_wall_sleeve";
     fn wall_row(keys: [u64]) = "kayato_wall_row";
     fn wall_scale(point: f64, shown: i32) = "kayato_wall_scale";
-    fn wall_picked() -> u64 = "kayato_wall_picked";
+    fn wall_asked(mut key: [u64]) -> i32 = "kayato_wall_asked";
+    fn wall_words(text: [u8]) = "kayato_wall_words";
+    fn wall_credit(text: [u8]) = "kayato_wall_credit";
+    fn page_show(rgba: [u8], w: u32, h: u32, words: [u8]) = "kayato_page_show";
     fn window_room(mut box: [f64]) = "kayato_window_room";
     fn window_foot(mut place: [f64]) = "kayato_window_foot";
     fn window_put(x: f64, y: f64, high: f64) = "kayato_window_put";
@@ -64,6 +67,7 @@ pub shareable extern service Sys {
     fn token_has(which: u32) -> i32 = "kayato_token_has";
     fn token_drop(which: u32) -> i32 = "kayato_token_drop";
     fn tube_find(query: [u8]) -> u64 = "kayato_tube_find";
+    fn discogs_find(path: [u8]) -> u64 = "kayato_discogs_find";
     fn window_raise(title: [u8]) = "kayato_window_raise";
     fn window_where(title: [u8], mut box: [f64]) -> i32 = "kayato_window_where";
     fn window_lay(title: [u8], box: [f64]) -> i32 = "kayato_window_lay";
@@ -107,6 +111,8 @@ pub fn ask_home(method: str, url: str, body: str, seconds: u32) -> Reply needs {
 }
 /// Asks YouTube for videos with the key from the keychain.
 pub fn ask_tube(query: str) -> Reply needs { Sys } { read_reply(Sys.tube_find(std.bytes.of_str(query).view_of())) }
+/// Asks Discogs with the key from the keychain.
+pub fn ask_discogs(path: str) -> Reply needs { Sys } { read_reply(Sys.discogs_find(std.bytes.of_str(path).view_of())) }
 priv fn read_reply(r: u64) -> Reply needs { Sys } {
     if r == 0 { return Reply { status: 0, body: [] } }
     defer Sys.fetch_close(r)

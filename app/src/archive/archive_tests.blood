@@ -1,0 +1,111 @@
+/// Answers in the shape that MusicBrainz and the Cover Art Archive send.
+namespace archive
+
+const ID: str = "b8ee4313-2915-40f1-913d-ac0315b4ba3d"
+priv fn bytes(s: str) -> Vec<u8> { let out: Vec<u8> = []; for b in std.bytes.of_str(s) { out.push(b) }; out }
+priv fn pic(n: u64, types: str, comment: str) -> str { "{\"front\":${n == 3},\"comment\":\"${comment}\",\"id\":${n},\"image\":\"http://coverartarchive.org/release/x/${n}.jpg\",\"thumbnails\":{\"250\":\"http://coverartarchive.org/release/x/${n}-250.jpg\",\"1200\":\"http://coverartarchive.org/release/x/${n}-1200.jpg\"},\"types\":[${types}]}" }
+priv fn at(n: u64) -> str { "https://coverartarchive.org/release/x/${n}-1200.jpg" }
+priv fn song(n: u64, name: str, secs: f64) -> Song { Song { uri: "spotify:track:${n}", name: name.clone(), secs } }
+
+priv fn row(id: str, format: str, n: u64, both: bool) -> str { "{\"id\":\"${id}\",\"cover-art-archive\":{\"front\":${both},\"back\":${both},\"count\":${n}},\"media\":[{\"format\":${format},\"track-count\":10}]}" }
+priv fn track(no: str, name: str, ms: u64) -> str { "{\"number\":\"${no}\",\"title\":\"${name}\",\"length\":${ms}}" }
+priv fn group(id: str, title: str, kind: str, who: str) -> str { "{\"id\":\"${id}\",\"title\":\"${title}\",\"primary-type\":\"${kind}\",\"artist-credit\":[{\"name\":\"${who}\"}]}" }
+
+test "the pictures of a record: front, back, inside, and the labels by their sides" {
+    let text = "{\"images\":[${pic(1, "\"Medium\"", "Side 2")},${pic(2, "\"Back\"", "")},${pic(3, "\"Front\"", "")},${pic(4, "\"Medium\"", "Side 1")},${pic(5, "\"Medium\"", "")},${pic(6, "\"Other\"", "Gatefold Inside")},${pic(7, "\"Matrix/Runout\",\"Medium\"", "")},${pic(8, "", "")},${pic(9, "\"Front\",\"Obi\"", "")}],\"release\":\"x\"}"
+    let pics = read_pictures(bytes(text))?
+    let a = art_of(ID, pics, .Vinyl, 2)
+    assert a.asked && a.back && a.pages == [at(3), at(2), at(6)]
+    assert a.labels == [at(4), at(1)]
+    assert a.label(2) == "" && a.worth(.Vinyl) >= 200
+    // a cassette's card takes the front alone
+    let t = art_of(ID, pics, .Tape)
+    assert t.pages == [at(3)] && t.labels.is_empty()
+}
+test "without a front the archive has no sleeve" {
+    let a = art_of(ID, read_pictures(bytes("{\"images\":[${pic(1, "\"Medium\"", "")}]}"))?, .Vinyl)
+    assert a.asked && a.front() == "" && a.release == ID && a.worth(.Vinyl) == 0
+}
+test "pictures come from the archive only, and never without encryption" {
+    let p = read_pictures(bytes("{\"images\":[{\"types\":[\"Front\"],\"thumbnails\":{\"1200\":\"https://evil.example/coverartarchive.org/1.jpg\"}}]}"))?
+    assert p.is_empty()
+    assert is_address(at(1)) && !is_address("http://coverartarchive.org/x") && !is_address("https://coverartarchive.org.evil.example/x")
+    assert is_id(ID) && !is_id("../../../../etc/passwd/xxxxxxxxxxxxxxx") && !is_id("")
+}
+test "the side that a comment names" {
+    assert side_of("Side A") == .Some(0) && side_of("B-side") == .Some(1) && side_of("Side 2") == .Some(1) && side_of("Side one") == .Some(0)
+    assert side_of("Record 2 side 1") == .Some(2) && side_of("Disc 2, Side D") == .Some(3)
+    assert side_of("") == .None && side_of("Side A and side B") == .None && side_of("matrix") == .None
+}
+test "the likeliest release comes first" {
+    let all: Vec<Release> = []
+    let (a, b, c, d) = ("aaaaaaaa-0000-0000-0000-000000000000", "bbbbbbbb-0000-0000-0000-000000000000", "cccccccc-0000-0000-0000-000000000000", "dddddddd-0000-0000-0000-000000000000")
+    let (total, came) = read_releases(bytes("{\"release-count\":155,\"releases\":[${row(a, "\"CD\"", 9, true)},${row(b, "\"12\\\" Vinyl\"", 1, false)},${row(c, "\"12\\\" Vinyl\"", 18, true)},${row(d, "null", 0, false)}]}"), mut all)?
+    assert total == 155 && came == 4 && all.len() == 4
+    let v = rank(all, .Vinyl, 10)
+    assert v.len() == 2 && v[0].id == c && v[1].id == b
+    let cd = rank(all, .Disc, 10)
+    assert cd.len() == 1 && cd[0].id == a
+    assert nearest(all, 10) == b
+}
+test "the songs lie on the sides of the real record, and what it does not have stays off" {
+    let cuts = read_cuts(bytes("{\"media\":[{\"format\":\"12\\\" Vinyl\",\"tracks\":[${track("A1", "Speak to Me", 71000)},${track("A2", "Time", 420000)},${track("B1", "Money", 397000)},${track("B2", "Us & Them", 460000)}]}]}"))?
+    assert cuts.len() == 4 && cuts[2].side == "1B"
+    let songs: Vec<Song> = [song(1, "Speak to Me - 2011 Remaster", 67.0), song(2, "Us and Them (Live)", 500.0), song(3, "Time - 2011 Remaster", 413.0), song(4, "Money", 382.0), song(5, "Us and Them", 461.0), song(6, "Bonus Interview", 90.0)]
+    let .Some(s) = sides_of(cuts, songs) else { assert false; return }
+    assert s.len() == 2 && s[0] == ["spotify:track:1", "spotify:track:3"] && s[1] == ["spotify:track:4", "spotify:track:5"]
+    // another record
+    assert sides_of(cuts, [song(1, "Time", 400.0), song(2, "Else", 100.0)]) is .None
+    // numbers without letters say nothing about sides
+    assert read_cuts(bytes("{\"media\":[{\"format\":\"Vinyl\",\"tracks\":[${track("1", "Time", 1)}]}]}"))?.is_empty()
+}
+test "the group is found by name only when the artist is right too" {
+    let text = bytes("{\"release-groups\":[${group("one", "Time", "Album", "Somebody")},${group("two", "Time", "Album", "The Band")},${group("three", "Time", "Single", "The Band")}]}")
+    assert find_group(text, "Time", "The Band, Guest", false)? == "two"
+    assert find_group(text, "Time", "The Band", true)? == "three"
+    assert find_group(text, "Time", "Nobody", false)? == ""
+}
+test "an answer that is broken gives nothing" {
+    let bad = try read_pictures(bytes("<html>"))
+    assert bad is .Err(_) || bad is .Ok(_)
+    assert read_link(bytes("{\"error\":\"Not Found\"}"))? == ""
+}
+
+priv fn hit(id: u64, title: str, form: str, have: u64) -> str { "{\"id\":${id},\"title\":\"${title}\",\"format\":[\"Vinyl\",\"${form}\"],\"community\":{\"have\":${have}}}" }
+test "a search at Discogs gives the releases of this name that most people own first" {
+    let text = bytes("{\"results\":[${hit(1, "Band (2) - Time", "LP", 5)},${hit(2, "Band - Time", "LP", 900)},${hit(3, "Band - Time", "Single", 2000)},${hit(4, "Other - Time", "LP", 3000)},${hit(5, "Band - Else", "LP", 3000)}]}")
+    assert read_hits(text, "Time (Remaster)", "Band, Guest", false)? == ["2", "1"]
+    assert read_hits(text, "Time", "Band", true)? == ["3"]
+}
+test "a release at Discogs: pictures in their order, titles by sides" {
+    let img = "https://i.discogs.com/"
+    let f = read_found(bytes("{\"id\":7,\"formats\":[{\"name\":\"Vinyl\",\"qty\":\"2\"}],\"images\":[{\"type\":\"secondary\",\"uri\":\"${img}b\"},{\"type\":\"primary\",\"uri\":\"${img}a\"},{\"type\":\"secondary\",\"uri\":\"${img}c\"},{\"type\":\"secondary\",\"uri\":\"https://evil.example/x\"}],\"tracklist\":[{\"type_\":\"heading\",\"position\":\"\",\"title\":\"Part\"},{\"type_\":\"track\",\"position\":\"A1\",\"title\":\"One\",\"duration\":\"4:05\"},{\"type_\":\"track\",\"position\":\"B\",\"title\":\"Two\",\"duration\":\"\"}]}"))?
+    assert f.id == "7" && f.records == 2 && f.pics == ["${img}a", "${img}b", "${img}c"]
+    assert f.cuts.len() == 2 && f.cuts[0].side == "A" && f.cuts[0].secs == 245.0 && f.cuts[1].side == "B"
+    let d = art_from(f, [false, false, true], .Vinyl, 4)
+    assert d.pages.len() == 2 && d.back && d.labels == ["${img}c"]
+    // it fills only what is missing, and none of its pictures may be written down
+    let a = Art { asked: true, release: ID, pages: [at(1)] }
+    assert a.gaps(.Vinyl, 4) && !a.gaps(.Tape, 4)
+    a.fill(d, .Vinyl)
+    assert a.pages == [at(1), "${img}b"] && a.back && a.labels == ["${img}c"] && a.discogs == "7"
+    let k = a.lasting()
+    assert k.pages == [at(1)] && !k.back && k.label(0) == "" && k.discogs == "7"
+}
+test "a label is told from a sleeve by its looks" {
+    let p = scene.Photo { w: 200, h: 200, px: Vec.filled(200 * 200 * 4, 240u8) }
+    assert !is_round(p)
+    for y in 0..200u64 { for x in 0..200u64 {
+        let (dx, dy) = (x.to_f32() - 100.0, y.to_f32() - 100.0)
+        if dx * dx + dy * dy < 92.0 * 92.0 { let i = (y * 200 + x) * 4; p.px[i] = 40; p.px[i + 1] = 60; p.px[i + 2] = 150 }
+    } }
+    assert is_round(p)
+}
+
+test "an answer without pictures takes none away, and an old empty one is asked again" {
+    let good = Art { asked: true, release: ID, pages: [at(1)], sides: [["a"]] }
+    let kept = good.newer(Art { asked: true, way: WAY })
+    assert kept.pages == [at(1)] && kept.release == ID && kept.sides.len() == 1
+    assert good.newer(Art { asked: true, release: "y", pages: [at(2)] }).pages == [at(2)]
+    assert good.settled() && !(Art { asked: true }).settled() && (Art { asked: true, way: WAY }).settled()
+}

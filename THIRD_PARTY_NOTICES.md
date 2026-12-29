@@ -21,10 +21,13 @@ The Blood icon (`docs/images/blood-icon.svg`) comes from the [Blood project](htt
 | Spotify Web API | Spotify Developer Terms; your own client ID |
 | YouTube IFrame Player, Data API v3 | YouTube API Services Terms of Service; the Data API only with your own key |
 | TuneIn (opml.radiotime.com) | unofficial interface |
+| MusicBrainz web service | data mostly CC0; at most one question a second |
+| Cover Art Archive (Internet Archive) | the pictures belong to their owners; shown and kept on your Mac only, not part of the app |
+| Discogs API | Discogs API Terms of Use; only with your own key. This application uses Discogs' API but is not affiliated with, sponsored or endorsed by Discogs. "Discogs" is a trademark of Zink Media, LLC |
 | Home Assistant | your own installation |
 
 ## Marks
 
-The Compact Disc logo, Dolby and the double-D symbol, Pioneer, Logitech, Spotify, YouTube, TuneIn and Home Assistant are marks
+The Compact Disc logo, Dolby and the double-D symbol, Pioneer, Logitech, Spotify, YouTube, TuneIn, MusicBrainz and Home Assistant are marks
 of their owners. They are not covered by the MIT License. They appear only as part of the look of the drawn units or to
 say which devices and services the app works with. The project is not connected with these companies or endorsed by them.

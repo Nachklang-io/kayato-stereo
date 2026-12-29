@@ -3,7 +3,7 @@
 **English** · [Deutsch](README.de.md)
 
 A hi-fi stack for the Mac: turntable, equalizer, tuner, CD player, cassette deck, practice player, network player and
-amplifier, drawn like real units and connected like real units. A native macOS app. Version 0.9.4.
+amplifier, drawn like real units and connected like real units. A native macOS app. Version 0.9.6.
 
 <a href="https://blood-lang.org"><img src="docs/images/blood-icon.svg" alt="Blood" width="56" align="left" hspace="12"></a>
 
@@ -27,6 +27,8 @@ https://github.com/user-attachments/assets/054c372e-cf23-47ab-b56d-1386c6c46225
 - **A cassette deck that records.** Whatever the selector sends becomes an MP3 with 320 kbit/s, by an encoder written in Blood.
 - **Practising with A-B loops.** Pitch and tempo apart from each other, for Spotify, your own files and YouTube.
 - **Records leaning at the wall.** The last ten covers stand beside the stack, true to scale, ready to be put on again.
+- **Real sleeves and labels.** Front, back, both labels and the titles of side A and B come from the real release, from
+  MusicBrainz and the Cover Art Archive, and with a key of your own from Discogs. A double click turns the sleeve, the right button shows it on the full screen.
 - **It steers real hi-fi units.** Infrared and switched sockets through Home Assistant.
 - **One native program.** No server of its own, no data collection. The stack stands on the desktop without a window frame, sharp at every size.
 
@@ -66,7 +68,7 @@ after a restart; nothing starts by itself.
 
 You need a Mac with Apple silicon and macOS 15 or later.
 
-1. Download `KAYATO-Blood-0.9.4.dmg` from [Releases](../../releases), open it and drag **KAYATO Blood** onto **Applications**.
+1. Download `KAYATO-Blood-0.9.6.dmg` from [Releases](../../releases), open it and drag **KAYATO Blood** onto **Applications**.
 2. The app is signed ad hoc and **not notarised by Apple**. On the first start macOS says that it cannot check the app.
    Choose **Done**, open **System Settings → Privacy & Security**, click **Open Anyway** next to the message about
    KAYATO Blood and confirm. This is needed once per version.
@@ -96,11 +98,14 @@ What the app keeps stays on the Mac:
 |---|---|
 | Settings, profiles, lists | `~/Library/Application Support/KAYATO Blood/settings.json` |
 | Spotify client ID and sign-in | `spotify.json` in the same folder, readable for you only |
-| Home Assistant access token, YouTube key | the macOS keychain, nowhere else |
+| Home Assistant access token, YouTube key, Discogs key | the macOS keychain, nowhere else |
 | Recordings | `~/Music/KAYATO Aufnahmen` |
 
 The app has no server of its own and collects nothing. It talks to Spotify, TuneIn and the stations, YouTube and your
-Home Assistant, each only when you use it.
+Home Assistant, each only when you use it. For real sleeves it sends artist, title and barcode of an album to MusicBrainz
+and fetches pictures from the Cover Art Archive; they are kept in `~/Library/Caches/KAYATO Blood`. You can switch that
+off under ⚙ → **Covers**. If you enter a Discogs key there, artist and title also go to Discogs when something is missing;
+its pictures are not stored.
 
 ## Architecture
 
@@ -119,7 +124,7 @@ flowchart LR
     state --> stage{{Stage}}
     studio <--> engine[sound: engine, EQ, amplifier]
     studio <--> files[loader · radio · recorder]
-    desks <--> net[Spotify · Home Assistant · YouTube]
+    desks <--> net[Spotify · Home Assistant · YouTube<br/>MusicBrainz · Cover Art Archive · Discogs]
     desks <--> painter[painter: fronts, labels, sleeves]
     stage --> metal[turntable: Metal, every screen refresh]
 ```
@@ -141,7 +146,7 @@ to the moment of each screen refresh, so that arm, platter and cover move evenly
 | `app/src/tt`, `eq`, `tuner`, `cd`, `deck`, `loops`, `netplay`, `pod`, `amp` | one folder per unit: state, keys, displays |
 | `app/src/engine`, `sound`, `mp3` | sound engine; the threads around it; MP3 encoder written in Blood |
 | `app/src/front`, `scene`, `wall` | drawn fronts; 3D model; sleeves at the wall |
-| `app/src/spotify`, `radio`, `tube`, `home` | Spotify, TuneIn, YouTube search, Home Assistant |
+| `app/src/spotify`, `radio`, `tube`, `home`, `archive` | Spotify, TuneIn, YouTube search, Home Assistant, real sleeves |
 | `app/src/setup`, `words` | the settings file; English and German |
 | `app/host/mac` | the thin layer in Objective-C for what Blood cannot reach: sound output and input, decoding, HTTPS, keychain, windows, Metal |
 | `app/host/linux` | stand-ins, so that tests and pictures run on Linux |

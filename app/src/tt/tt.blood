@@ -9,9 +9,31 @@ priv fn Side.cut(s: Side, at: f64) -> Option<(f64, sound.Track)> {
     while i + 1 < s.cuts.len() && s.cuts[i + 1].0 <= at { i += 1 }
     if s.cuts.is_empty() { .None } else { .Some(s.cuts[i].clone()) }
 }
-/// A record with one or two sides.
+/// A record with one or two sides, or an album of several records with two sides each.
 /// `cover` is the address of its picture, `wear` which of the worn sleeves it has.
-pub struct Record { size: u64 = 30, rpm: f32 = 33.333, name: str = "", artist: str = "", cover: str = "", sides: Vec<Side> = [] }
+pub struct Record { size: u64 = 30, rpm: f32 = 33.333, name: str = "", artist: str = "", cover: str = "", sides: Vec<Side> = [],
+    /// Which record of the album lies on the platter, counted from 0.
+    lp: u64 = 0,
+    /// The number of its sleeve, and what the Cover Art Archive has of it.
+    key: u64 = 0, art: archive.Art = archive.Art {},
+    /// All songs that were chosen, also those that have no place on a side.
+    stock: Vec<sound.Track> = [] }
+pub fn Record.count(r: Record) -> u64 { (r.sides.len() + 1) / 2 }
+/// The letter of the front or back of the record that is on.
+pub fn Record.letter(r: Record, back: bool) -> str { let i = r.lp * 2 + (if back { 1 } else { 0 }); "${"ABCDEFGHIJKLMNOPQRSTUVWXYZ"[i % 26..i % 26 + 1]}" }
+/// Lays the songs on the sides as on the real record; songs that it does not have stay off. False when nothing is left.
+pub fn Record.share_out(mut r: Record, sides: Vec<Vec<str>>) -> bool {
+    let out: Vec<Side> = []
+    for row in sides {
+        let tracks: Vec<sound.Track> = []
+        for uri in row { for s in r.stock { if s.uri == uri { tracks.push(s.clone()); break } } }
+        if tracks.is_empty() { return false }
+        out.push(cut_side(tracks))
+    }
+    if out.is_empty() { return false }
+    r.sides = move out; r.lp = 0
+    true
+}
 
 /// Longest side of an album, in seconds.
 const FULL: f64 = 1680.0
@@ -40,7 +62,7 @@ pub fn Record.press(name: str, tracks: Vec<sound.Track>) -> Record {
     }
     let sides: Vec<Side> = [cut_side(a)]
     if !b.is_empty() { sides.push(cut_side(b)) }
-    Record { size: if single { 17 } else { 30 }, rpm: if single { 45.0 } else { 33.333 }, name: name.clone(), sides: move sides }
+    Record { stock: tracks.clone(), size: if single { 17 } else { 30 }, rpm: if single { 45.0 } else { 33.333 }, name: name.clone(), sides: move sides }
 }
 
 pub struct Turntable {
@@ -48,6 +70,8 @@ pub struct Turntable {
     disc: Option<Record> = .None,
     /// The record that the hand brings once the platter is free.
     priv next: Option<Record> = .None,
+    /// The songs have still to go to the sides that they have on the real record.
+    priv sort: bool = false,
     /// Counts records put on, turned and taken off, for the pictures that go with them.
     changes: u64 = 0,
     /// TITLE: artist and title are printed on sleeve and label.
@@ -93,6 +117,7 @@ priv fn Turntable.serve(mut t: Turntable) {
     let come: Option<Record> = t.next.clone()
     let .Some(r) = move come else { return }
     t.next = .None
+    t.sort = false
     t.m.back = false
     t.m.record = r.size; t.m.big = r.size == 30; t.m.cut_for = r.rpm; t.m.fast = r.rpm > 40.0
     t.disc = .Some(r.clone())
@@ -113,7 +138,30 @@ pub fn Turntable.set(mut t: Turntable, move r: Record) {
     t.serve()
     t.m.act = .None
 }
-pub fn Turntable.can_flip(t: Turntable) -> bool { if t.disc is .Some(d) { d.sides.len() > 1 } else { false } }
+pub fn Turntable.can_flip(t: Turntable) -> bool { if t.disc is .Some(d) { d.sides.len() > d.lp * 2 + 1 } else { false } }
+/// Takes the album's next record, after the last one the first again.
+pub fn Turntable.other_record(mut t: Turntable) {
+    if !t.m.at_rest() || t.m.act != .None { return }
+    if t.disc is .Some(d) { if d.count() < 2 { return }; let r = d.clone(); r.lp = (r.lp + 1) % r.count(); t.lay(move r) }
+}
+/// The archive has answered for the record with this number. Its labels change at once, its sides as soon as the arm rests.
+pub fn Turntable.learn(mut t: Turntable, key: u64, art: archive.Art) {
+    if key == 0 { return }
+    if t.next is .Some(n) && n.key == key { let r = n.clone(); r.art = art.clone(); if !art.sides.is_empty() { let _ = r.share_out(art.sides) }; t.next = .Some(move r) }
+    if t.disc is .Some(d) && d.key == key { let r = d.clone(); r.art = art.clone(); t.disc = .Some(move r); t.changes += 1; t.sort = !art.sides.is_empty() }
+}
+/// The songs go to their real sides, while nothing plays.
+priv fn Turntable.sort_out(mut t: Turntable) {
+    if !t.sort || !t.m.at_rest() { return }
+    t.sort = false
+    if t.disc is .Some(d) {
+        let r = d.clone()
+        if !r.share_out(d.art.sides) { return }
+        t.disc = .Some(move r)
+        if !t.can_flip() { t.m.back = false }
+        t.read_side()
+    }
+}
 pub fn Turntable.flip(mut t: Turntable) { if t.m.at_rest() && t.can_flip() { t.m.open = true; t.m.act = .Turn } }
 pub fn Turntable.take_off(mut t: Turntable) { if t.m.at_rest() && t.disc.is_some() { t.m.open = true; t.m.act = .Off } }
 /// Leads the needle to the start of a title.
@@ -149,12 +197,13 @@ pub fn Turntable.step(mut t: Turntable, dt: f32) {
         .Turn => t.read_side(),
         _ => {},
     }
+    t.sort_out()
     t.serve()
 }
 
 /// The side facing up.
 pub fn Turntable.side(t: Turntable) -> Option<Side> {
-    if t.disc is .Some(d) { let i: u64 = if t.m.back && d.sides.len() > 1 { 1 } else { 0 }; .Some(d.sides[i].clone()) } else { .None }
+    if t.disc is .Some(d) { let i: u64 = d.lp * 2 + (if t.m.back && t.can_flip() { 1 } else { 0 }); if i < d.sides.len() { .Some(d.sides[i].clone()) } else { .None } } else { .None }
 }
 /// Title under the needle.
 pub fn Turntable.now(t: Turntable) -> str {
@@ -164,7 +213,7 @@ pub fn Turntable.now(t: Turntable) -> str {
 /// What the label says.
 pub fn Turntable.name(t: Turntable) -> str {
     let .Some(d) = t.disc else { return "" }
-    if d.name.is_empty() { t.now() } else { "${d.name} · Side ${if t.m.back { "B" } else { "A" }}" }
+    if d.name.is_empty() { t.now() } else { "${d.name} · Side ${d.letter(t.m.back)}" }
 }
 /// All clips that are on the record, and on the one that waits to be put on.
 pub fn Turntable.holds(t: Turntable, mut used: Set<u64>) {

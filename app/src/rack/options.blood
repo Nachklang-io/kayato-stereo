@@ -19,6 +19,12 @@ pub enum Opt {
     OwnLogoOff
     MacSound
     Wall
+    /// Real sleeves and labels from the Cover Art Archive.
+    Archive
+    /// The key for Discogs.
+    Discogs
+    DiscogsOff
+    DiscogsPage
     SlowPictures
     Choose { aim: Aim }
     /// A line of the list that is open for an [[Aim]].
@@ -37,7 +43,7 @@ pub enum Opt {
 }
 /// Things only the program's main part can do: they show a dialog of the system.
 @derive(Copy, Eq)
-pub enum Errand { None, Logo, Token, TubeKey, TubeDrop, Outputs, Inputs, Privacy }
+pub enum Errand { None, Logo, Token, TubeKey, TubeDrop, DiscogsKey, DiscogsDrop, Outputs, Inputs, Privacy }
 
 /// State of the settings' panel.
 pub struct Options {
@@ -46,6 +52,8 @@ pub struct Options {
     devices: Vec<setup.Device> = [],
     aim: Aim = Aim.Phones,
     has_token: bool = false,
+    /// Whether a key for Discogs is stored, how long a second click still deletes it, and what is to be said about it.
+    has_discogs: bool = false, discogs_sure: f32 = 0.0, discogs_note: str = "",
     /// What the last action at Home Assistant's fields came to, and whether that is trouble.
     note: str = "", bad: bool = false,
     /// The delete key was pressed once; seconds left to press it again.
@@ -73,6 +81,10 @@ pub fn Rack.option(mut s: Rack, o: Opt) {
         .OwnLogoOff => { s.set.own_logo = false; s.logo_changed = true },
         .MacSound => { s.set.mac_sound = !s.set.mac_sound },
         .Wall => { s.show_wall = !s.show_wall },
+        .Archive => { s.set.archive = !s.set.archive; s.leaf = 0; s.tt.changes += 1; s.want_sleeves(); s.seek_all_art() },
+        .Discogs => { s.errand = .DiscogsKey },
+        .DiscogsOff => { if s.options.discogs_sure > 0.0 { s.options.discogs_sure = 0.0; s.errand = .DiscogsDrop } else { s.options.discogs_sure = 5.0 } },
+        .DiscogsPage => { s.link = "https://www.discogs.com/settings/developers" },
         .SlowPictures => { s.set.slow_pictures = !s.set.slow_pictures },
         .Choose { aim } => {
             s.options.aim = aim; s.options.devices = []
@@ -340,6 +352,18 @@ pub fn settings_panel(mut v: ui.View<Msg>, s: Rack) {
 
         head(mut v, k, "covers", w.t("Covers"))
         choice(mut v, k, "wall", mark(s.show_wall, w.t("Sleeves lean at the wall")), "", .Wall)
+        choice(mut v, k, "archive", mark(c.archive, w.t("Real sleeves and labels")), "Cover Art Archive", .Archive)
+        v.text_box("archivenote", w.t("Artist and album go to MusicBrainz for this. Without pictures there, Spotify's cover stays."), .Fill, .Hug, k.quiet)
+        if c.archive {
+            let o = s.options
+            v.row("discogs", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                v.button_box("set", if o.has_discogs { w.t("Discogs key: stored in the keychain") } else { w.t("Enter a Discogs key …") }, .Fill, .Fixed { pt: 30.0 }, k.key, .Setup { opt: .Discogs })
+                if o.has_discogs { v.button_box("drop", if o.discogs_sure > 0.0 { w.t("Click again to delete") } else { w.t("Delete the key") }, .Fixed { pt: 150.0 }, .Fixed { pt: 30.0 }, if o.discogs_sure > 0.0 { k.chosen } else { k.key }, .Setup { opt: .DiscogsOff }) } else { v.button_box("page", w.t("Create a key"), .Fixed { pt: 150.0 }, .Fixed { pt: 30.0 }, k.key, .Setup { opt: .DiscogsPage }) }
+            }
+            if !o.discogs_note.is_empty() { v.text_box("discogsnote", w.t(o.discogs_note), .Fill, .Hug, k.quiet) }
+            v.text_box("discogswhy", w.t("With a free key of your own, Discogs fills what is missing."), .Fill, .Hug, k.quiet)
+            v.text_box("discogslegal", "This application uses Discogs' API but is not affiliated with, sponsored or endorsed by Discogs. 'Discogs' is a trademark of Zink Media, LLC.", .Fill, .Hug, k.quiet)
+        }
 
         head(mut v, k, "sound", w.t("Sound"))
         choice(mut v, k, "mac", mark(c.mac_sound, w.t("Mac sound through the amplifier")), "", .MacSound)

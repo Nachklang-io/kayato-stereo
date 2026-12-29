@@ -8,6 +8,16 @@
 NSWindow *kayato_main_window(void); // kayato_mac.m
 static NSString *text(const uint8_t *s, size_t n) { return [[NSString alloc] initWithBytes:s length:n encoding:NSUTF8StringEncoding] ?: @""; }
 
+static CGImageRef picture_of(const uint8_t *rgba, uint32_t w, uint32_t h) {
+    NSData *d = [NSData dataWithBytes:rgba length:(size_t)w * h * 4];
+    CGDataProviderRef from = CGDataProviderCreateWithCFData((__bridge CFDataRef)d);
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGImageRef img = CGImageCreate(w, h, 8, 32, (size_t)w * 4, space, (CGBitmapInfo)kCGImageAlphaLast, from, NULL, true, kCGRenderingIntentDefault);
+    CGColorSpaceRelease(space);
+    CGDataProviderRelease(from);
+    return img;
+}
+
 int32_t kayato_text(const uint8_t *t, size_t t_len, const uint8_t *font, size_t font_len, uint32_t w, uint32_t h, int32_t middle, uint8_t *into, size_t into_len) {
     if ((size_t)w * h > into_len || !w || !h) return 0;
     @autoreleasepool {
@@ -60,7 +70,18 @@ static NSWindow *g_wall;
 static KayatoWall *g_room;
 static NSMutableDictionary<NSNumber *, KayatoSleeve *> *g_all;
 static double g_point = 2.7;
-static uint64_t g_picked;
+// What the hand did, until Blood asks for it: see kayato_wall_asked.
+static struct { int32_t kind; uint64_t key; } g_did[8];
+static size_t g_did_n;
+static void did(int32_t kind, uint64_t key) { if (g_did_n < 8) { g_did[g_did_n].kind = kind; g_did[g_did_n++].key = key; } }
+// A single click that may still become a double click.
+static struct { int32_t kind; uint64_t key; double until; } g_wait;
+static uint64_t g_first; // the sleeve that the first of several clicks met
+static CATextLayer *g_credit; // names the source of the sleeve in front
+static NSString *g_full = @"Full screen", *g_next = @"Next picture";
+static void menu_shut(void);
+static void left(NSWindow *w); // the hand went to another window
+static void menu_open(NSPoint at, uint64_t key, bool front);
 static bool g_shown, g_left;
 static const CGFloat RISE = 34; // millimetres a sleeve is pulled up under the mouse
 
@@ -88,7 +109,9 @@ static double chance(uint64_t key, int n) { key ^= key >> 31; key *= 0x9E3779B97
 - (void)arrange {
     CGFloat p = g_point, wide = self.bounds.size.width, floor = 16 * p;
     NSUInteger n = self.row.count;
-    CGFloat first = n ? self.row[0].wide * p : 0, spare = MAX(0, wide - first - 60 * p);
+    CGFloat first = n ? self.row[0].wide * p : 0;
+    g_credit.frame = CGRectMake(g_left ? wide - 26 * p - 170 : 26 * p, floor - 20, 170, 15);
+    CGFloat spare = MAX(0, wide - first - 60 * p);
     for (NSUInteger i = 0; i < n; i++) {
         KayatoSleeve *s = self.row[i];
         bool up = s == self.over;
@@ -110,7 +133,9 @@ static double chance(uint64_t key, int n) { key ^= key >> 31; key *= 0x9E3779B97
         s.shine.frame = s.layer.bounds;
         s.layer.shadowRadius = 9 * p;
         s.layer.shadowOffset = CGSizeMake(7 * p, -4 * p);
-        s.layer.shadowPath = CGPathCreateWithRect(s.layer.bounds, NULL);
+        CGPathRef edge = CGPathCreateWithRect(s.layer.bounds, NULL);
+        s.layer.shadowPath = edge;
+        CGPathRelease(edge);
     }
 }
 - (void)mouseMoved:(NSEvent *)e {
@@ -125,8 +150,24 @@ static double chance(uint64_t key, int n) { key ^= key >> 31; key *= 0x9E3779B97
     [CATransaction commit];
 }
 - (void)mouseExited:(NSEvent *)e { (void)e; self.over = nil; [self arrange]; }
-- (void)mouseDown:(NSEvent *)e { (void)e; }
-- (void)mouseUp:(NSEvent *)e { KayatoSleeve *s = [self at:e]; if (s) g_picked = s.key; }
+// a second click calls the waiting first one off as soon as it is pressed
+- (void)mouseDown:(NSEvent *)e { if (e.clickCount > 1) g_wait.kind = 0; menu_shut(); }
+- (void)mouseUp:(NSEvent *)e {
+    if (g_credit.string && CGRectContainsPoint(g_credit.frame, [self convertPoint:e.locationInWindow fromView:nil])) { did(7, 0); return; }
+    KayatoSleeve *s = [self at:e];
+    if (!s) return;
+    bool front = s == self.row.firstObject;
+    if (e.clickCount <= 1) {
+        g_first = front ? s.key : 0;
+        // the one in front waits whether a second click follows
+        if (front) { g_wait.kind = 1; g_wait.key = s.key; g_wait.until = CACurrentMediaTime() + NSEvent.doubleClickInterval; } else { g_wait.kind = 0; did(1, s.key); }
+    } else if (e.clickCount % 2 == 0 && front && g_first == s.key) { g_wait.kind = 0; did(2, s.key); }
+}
+- (void)rightMouseDown:(NSEvent *)e {
+    KayatoSleeve *s = [self at:e];
+    menu_shut();
+    if (s) menu_open(NSEvent.mouseLocation, s.key, s == self.row.firstObject);
+}
 @end
 
 // Beside the stack, on the same floor: to its right, and to its left only where the right has no room; a little of it reaches behind the stack.
@@ -199,16 +240,11 @@ void kayato_wall_sleeve(uint64_t key, const uint8_t *title, size_t title_len, co
         }
         s.title = text(title, title_len);
         s.wide = wide; s.high = high;
-        NSData *d = [NSData dataWithBytes:rgba length:(size_t)w * h * 4];
-        CGDataProviderRef from = CGDataProviderCreateWithCFData((__bridge CFDataRef)d);
-        CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-        CGImageRef img = CGImageCreate(w, h, 8, 32, w * 4, space, (CGBitmapInfo)kCGImageAlphaLast, from, NULL, true, kCGRenderingIntentDefault);
+        CGImageRef img = picture_of(rgba, w, h);
         [CATransaction begin];
         CATransaction.disableActions = YES;
         s.layer.contents = CFBridgingRelease(img);
         [CATransaction commit];
-        CGColorSpaceRelease(space);
-        CGDataProviderRelease(from);
     }
 }
 void kayato_wall_row(const uint64_t *keys, size_t len) {
@@ -253,4 +289,188 @@ void kayato_wall_scale(double point, int32_t shown) {
     place();
     if (size) { [CATransaction begin]; CATransaction.disableActions = YES; [g_room arrange]; [CATransaction commit]; }
 }
-uint64_t kayato_wall_picked(void) { uint64_t k = g_picked; g_picked = 0; return k; }
+
+// ---- the little menu of the right mouse button. A system menu would hold the main loop, and with it the units.
+@interface KayatoOver : NSWindow // takes keys without a title bar
+@end
+@implementation KayatoOver
+- (BOOL)canBecomeKeyWindow { return YES; }
+- (void)resignKeyWindow { [super resignKeyWindow]; dispatch_async(dispatch_get_main_queue(), ^{ left(self); }); }
+@end
+@interface KayatoMenu : NSView
+@property NSArray<NSString *> *lines;
+@property uint64_t key;
+@property NSInteger over;
+@end
+static KayatoOver *g_menu;
+static const CGFloat ROW = 24;
+@implementation KayatoMenu
+- (BOOL)acceptsFirstMouse:(NSEvent *)e { (void)e; return YES; }
+- (BOOL)acceptsFirstResponder { return YES; }
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    for (NSTrackingArea *a in self.trackingAreas) [self removeTrackingArea:a];
+    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect options:NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect owner:self userInfo:nil]];
+}
+- (NSInteger)line:(NSEvent *)e {
+    NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
+    if (!NSPointInRect(p, NSInsetRect(self.bounds, 0, 5))) return -1;
+    NSInteger i = (NSInteger)((self.bounds.size.height - 5 - p.y) / ROW);
+    return i >= 0 && i < (NSInteger)self.lines.count ? i : -1;
+}
+- (void)mouseMoved:(NSEvent *)e { self.over = [self line:e]; self.needsDisplay = YES; }
+- (void)mouseDragged:(NSEvent *)e { [self mouseMoved:e]; }
+- (void)mouseExited:(NSEvent *)e { (void)e; self.over = -1; self.needsDisplay = YES; }
+- (void)mouseUp:(NSEvent *)e {
+    NSInteger i = [self line:e];
+    if (i < 0) return;
+    did(i == 0 ? 3 : 2, self.key);
+    menu_shut();
+}
+- (void)keyDown:(NSEvent *)e { if (e.keyCode == 53) menu_shut(); }
+- (void)drawRect:(NSRect)r {
+    (void)r;
+    [[NSColor colorWithWhite:0.13 alpha:0.97] setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:7 yRadius:7] fill];
+    for (NSUInteger i = 0; i < self.lines.count; i++) {
+        NSRect line = NSMakeRect(5, self.bounds.size.height - 5 - ROW * (i + 1), self.bounds.size.width - 10, ROW);
+        if ((NSInteger)i == self.over) { [[NSColor colorWithWhite:1 alpha:0.16] setFill]; [[NSBezierPath bezierPathWithRoundedRect:line xRadius:4 yRadius:4] fill]; }
+        [self.lines[i] drawInRect:NSInsetRect(line, 9, 4) withAttributes:@{ NSFontAttributeName: [NSFont systemFontOfSize:13], NSForegroundColorAttributeName: NSColor.whiteColor }];
+    }
+}
+@end
+static void menu_shut(void) { NSWindow *w = g_menu; g_menu = nil; [w orderOut:nil]; }
+static void menu_open(NSPoint at, uint64_t key, bool front) {
+    NSArray<NSString *> *lines = front ? @[g_full, g_next] : @[g_full];
+    CGFloat wide = 0;
+    for (NSString *l in lines) wide = MAX(wide, [l sizeWithAttributes:@{ NSFontAttributeName: [NSFont systemFontOfSize:13] }].width);
+    NSRect f = NSMakeRect(at.x, at.y - ROW * lines.count - 10, ceil(wide) + 34, ROW * lines.count + 10);
+    for (NSScreen *s in NSScreen.screens) if (NSMouseInRect(at, s.frame, NO)) { // wholly on the screen
+        f.origin.x = MIN(f.origin.x, NSMaxX(s.visibleFrame) - f.size.width);
+        f.origin.y = MAX(f.origin.y, NSMinY(s.visibleFrame));
+    }
+    KayatoOver *w = [[KayatoOver alloc] initWithContentRect:f styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+    w.releasedWhenClosed = NO;
+    w.opaque = NO;
+    w.backgroundColor = NSColor.clearColor;
+    w.hasShadow = YES;
+    w.level = NSPopUpMenuWindowLevel;
+    w.title = @"KAYATO menu";
+    KayatoMenu *m = [[KayatoMenu alloc] initWithFrame:NSMakeRect(0, 0, f.size.width, f.size.height)];
+    m.lines = lines; m.key = key; m.over = -1;
+    w.contentView = m;
+    g_menu = w;
+    [NSApp activateIgnoringOtherApps:YES];
+    [w makeKeyAndOrderFront:nil];
+    [w makeFirstResponder:m];
+}
+
+// ---- one picture on the whole screen
+@interface KayatoPage : NSView
+@property CALayer *picture;
+@property CATextLayer *words;
+@end
+static KayatoOver *g_page;
+static void page_shut(void) { if (!g_page) return; NSWindow *w = g_page; g_page = nil; [w orderOut:nil]; did(6, 0); }
+static void left(NSWindow *w) { if (w == g_menu) menu_shut(); else if (w == g_page) page_shut(); }
+@implementation KayatoPage
+- (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)e { (void)e; return YES; }
+- (void)mouseDown:(NSEvent *)e { (void)e; }
+// a click at the right edge turns to the next picture, at the left edge to the one before, between them it shuts the page
+- (void)mouseUp:(NSEvent *)e {
+    NSPoint at = [self convertPoint:e.locationInWindow fromView:nil];
+    CGFloat x = at.x / self.bounds.size.width;
+    if (at.y < 34) { did(7, 0); return; } // the line below the picture
+    if (x > 0.8) did(4, 0);
+    else if (x < 0.2) did(5, 0);
+    else if (e.clickCount <= 1) page_shut(); // not the second click on the menu's line
+}
+- (void)rightMouseDown:(NSEvent *)e { (void)e; page_shut(); }
+- (void)keyDown:(NSEvent *)e {
+    if (e.keyCode == 53) page_shut();
+    else if (e.keyCode == 124 || e.keyCode == 125 || e.keyCode == 49) did(4, 0);
+    else if (e.keyCode == 123 || e.keyCode == 126) did(5, 0);
+}
+@end
+void kayato_page_show(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h, const uint8_t *words, size_t words_len) {
+    if (!w || !h || len < (size_t)w * h * 4) return;
+    for (size_t i = 0; i < g_did_n; i++) if (g_did[i].kind == 6) return; // shut while the picture was on its way
+    @autoreleasepool {
+        if (!g_page) {
+            NSScreen *on = kayato_main_window().screen ?: NSScreen.mainScreen;
+            g_page = [[KayatoOver alloc] initWithContentRect:on.frame styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+            g_page.releasedWhenClosed = NO;
+            g_page.backgroundColor = NSColor.blackColor;
+            g_page.level = NSMainMenuWindowLevel + 1; // over the menu bar and the Dock
+            g_page.collectionBehavior = NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorMoveToActiveSpace;
+            g_page.title = @"KAYATO picture";
+            NSRect all = NSMakeRect(0, 0, on.frame.size.width, on.frame.size.height);
+            KayatoPage *v = [[KayatoPage alloc] initWithFrame:all];
+            v.wantsLayer = YES;
+            v.picture = [CALayer layer];
+            v.picture.frame = NSMakeRect(0, 34, all.size.width, all.size.height - 44);
+            v.picture.contentsGravity = kCAGravityResizeAspect;
+            v.picture.minificationFilter = kCAFilterTrilinear;
+            v.words = [CATextLayer layer];
+            v.words.frame = NSMakeRect(20, 8, all.size.width - 40, 20);
+            v.words.fontSize = 13;
+            v.words.font = (__bridge CFTypeRef)[NSFont systemFontOfSize:13];
+            v.words.alignmentMode = kCAAlignmentCenter;
+            v.words.truncationMode = kCATruncationEnd;
+            v.words.foregroundColor = [NSColor colorWithWhite:0.72 alpha:1].CGColor;
+            v.words.contentsScale = on.backingScaleFactor;
+            [v.layer addSublayer:v.picture];
+            [v.layer addSublayer:v.words];
+            g_page.contentView = v;
+            [NSApp activateIgnoringOtherApps:YES];
+            [g_page makeKeyAndOrderFront:nil];
+            [g_page makeFirstResponder:v];
+        }
+        KayatoPage *v = (KayatoPage *)g_page.contentView;
+        CGImageRef img = picture_of(rgba, w, h);
+        [CATransaction begin];
+        CATransaction.disableActions = YES;
+        v.picture.contents = CFBridgingRelease(img);
+        v.words.string = text(words, words_len);
+        [CATransaction commit];
+    }
+}
+
+void kayato_wall_credit(const uint8_t *t, size_t len) {
+    if (!g_room) return;
+    if (!g_credit) {
+        g_credit = [CATextLayer layer];
+        g_credit.fontSize = 11;
+        g_credit.font = (__bridge CFTypeRef)[NSFont systemFontOfSize:11];
+        g_credit.foregroundColor = NSColor.whiteColor.CGColor;
+        g_credit.backgroundColor = [NSColor colorWithWhite:0 alpha:0.55].CGColor;
+        g_credit.cornerRadius = 3;
+        g_credit.alignmentMode = kCAAlignmentCenter;
+        g_credit.zPosition = 5000; // over the sleeves
+        [g_room.layer addSublayer:g_credit];
+    }
+    [CATransaction begin];
+    CATransaction.disableActions = YES;
+    g_credit.contentsScale = g_wall.backingScaleFactor;
+    g_credit.string = len ? text(t, len) : nil;
+    g_credit.hidden = !len;
+    [g_room arrange];
+    [CATransaction commit];
+}
+void kayato_wall_words(const uint8_t *t, size_t len) {
+    NSArray<NSString *> *l = [text(t, len) componentsSeparatedByString:@"\n"];
+    if (l.count == 2) { g_full = l[0]; g_next = l[1]; }
+}
+int32_t kayato_wall_asked(uint64_t *key, size_t len) {
+    if (g_wait.kind && CACurrentMediaTime() > g_wait.until) {
+        int32_t kind = g_wait.kind;
+        g_wait.kind = 0;
+        did(kind, g_wait.key);
+    }
+    if (!g_did_n || !len) return 0;
+    int32_t kind = g_did[0].kind;
+    key[0] = g_did[0].key;
+    memmove(g_did, g_did + 1, --g_did_n * sizeof g_did[0]);
+    return kind;
+}

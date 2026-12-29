@@ -12,6 +12,7 @@
 #include "../kayato_host.h"
 
 uint64_t kayato_ask(NSURLRequest *q); // kayato_mac.m
+NSString *kayato_agent(void);
 static NSString *text(const uint8_t *s, size_t n) { return [[NSString alloc] initWithBytes:s length:n encoding:NSUTF8StringEncoding] ?: @""; }
 
 int32_t kayato_german(void) { return [NSLocale.preferredLanguages.firstObject hasPrefix:@"de"] ? 1 : 0; }
@@ -352,7 +353,7 @@ int32_t kayato_input_start(const uint8_t *uid, size_t uid_len, uint32_t left, ui
 }
 
 // ---- secrets in the keychain: Home Assistant's token, and the YouTube key
-static NSDictionary *token_place(uint32_t which) { return @{ (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword, (__bridge id)kSecAttrService: which ? @"KAYATO Blood: YouTube" : @"KAYATO Blood: Home Assistant", (__bridge id)kSecAttrAccount: which ? @"key" : @"token" }; }
+static NSDictionary *token_place(uint32_t which) { return @{ (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword, (__bridge id)kSecAttrService: which == 2 ? @"KAYATO Blood: Discogs" : which ? @"KAYATO Blood: YouTube" : @"KAYATO Blood: Home Assistant", (__bridge id)kSecAttrAccount: which ? @"key" : @"token" }; }
 int32_t kayato_token_has(uint32_t which) { // looks without reading, so the keychain asks nothing
     if (getenv("KAYATO_TALL")) return 0; // runs for pictures know nothing of the user
     NSMutableDictionary *q = token_place(which).mutableCopy;
@@ -402,6 +403,18 @@ uint64_t kayato_home_fetch(const uint8_t *method, size_t method_len, const uint8
         [q setValue:[@"Bearer " stringByAppendingString:t] forHTTPHeaderField:@"Authorization"];
         [q setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
         if (body_len) q.HTTPBody = [NSData dataWithBytes:body length:body_len];
+        return kayato_ask(q);
+    }
+}
+uint64_t kayato_discogs_find(const uint8_t *path, size_t path_len) {
+    @autoreleasepool {
+        NSString *t = token(2);
+        NSURL *u = [NSURL URLWithString:[@"https://api.discogs.com/" stringByAppendingString:text(path, path_len)]];
+        if (!t || ![u.host isEqualToString:@"api.discogs.com"]) return 0;
+        NSMutableURLRequest *q = [NSMutableURLRequest requestWithURL:u];
+        q.timeoutInterval = 15;
+        [q setValue:[@"Discogs token=" stringByAppendingString:t] forHTTPHeaderField:@"Authorization"];
+        [q setValue:kayato_agent() forHTTPHeaderField:@"User-Agent"];
         return kayato_ask(q);
     }
 }

@@ -1,0 +1,372 @@
+/// Real sleeves and labels: MusicBrainz names the releases of an album, the Cover Art Archive has their pictures. This
+/// part picks the release that shows the most sides, and reads which titles are on which side of the record.
+namespace archive
+
+/// What was found for one album or single. Without a release Spotify's cover stays.
+@derive(std.Json, Eq)
+pub struct Art {
+    /// The archive has been asked, whatever it had.
+    asked: bool = false,
+    /// The release at MusicBrainz that the pictures come from.
+    release: str = "",
+    /// Addresses of the pictures to look through: the sleeve's front first, then its back, then what else was in it.
+    pages: Vec<str> = [],
+    /// The second of them is the sleeve's back.
+    back: bool = false,
+    /// The labels in the order of the sides, or the print of a CD; empty where there is none.
+    labels: Vec<str> = [],
+    /// The songs on each side of the record, by their addresses at Spotify.
+    sides: Vec<Vec<str>> = [],
+    /// The number of the release at Discogs that fills the gaps, or empty.
+    discogs: str = "",
+    /// Which way of asking this comes from: the first one took a busy server for an empty answer.
+    way: u64 = 0,
+}
+pub const WAY: u64 = 2
+/// Nothing was found, and it was asked in today's way.
+pub fn Art.settled(a: Art) -> bool { a.asked && (a.way >= WAY || !a.release.is_empty() || !a.discogs.is_empty()) }
+/// What is known after a newer answer: one that found no pictures takes none away.
+pub fn Art.newer(old: Art, new: Art) -> Art {
+    if !new.pages.is_empty() || !new.discogs.is_empty() || old.pages.is_empty() { return new.clone() }
+    Art { asked: true, way: new.way, sides: if new.sides.is_empty() { old.sides.clone() } else { new.sides.clone() }, ..old.clone() }
+}
+/// Discogs does not allow its pictures to be kept: this is what may be written to the disk.
+pub fn Art.lasting(a: Art) -> Art {
+    if a.discogs.is_empty() { return a.clone() }
+    let b = Art { pages: [], labels: [], back: false, ..a.clone() }
+    for i in 0..a.pages.len() { if !is_discogs(a.pages[i]) { b.pages.push(a.pages[i].clone()); if i == 1 && a.back && b.pages.len() == 2 { b.back = true } } }
+    for l in a.labels { b.labels.push(if is_discogs(l) { "" } else { l.clone() }) }
+    b
+}
+/// Whether something of the real thing is still missing.
+pub fn Art.gaps(a: Art, k: Kind, songs: u64) -> bool {
+    match k {
+        .Tape => a.pages.is_empty(),
+        .Disc => a.pages.is_empty() || !a.back || a.label(0).is_empty(),
+        .Vinyl => a.pages.is_empty() || !a.back || a.label(0).is_empty() || a.label(1).is_empty() || (songs > 0 && a.sides.is_empty()),
+    }
+}
+/// Fills the gaps from what Discogs has. Labels come in one set, so that both sides belong to the same record.
+pub fn Art.fill(mut a: Art, d: Art, k: Kind) {
+    let took = false
+    if a.pages.is_empty() { if !d.pages.is_empty() { a.pages = d.pages.clone(); a.back = d.back; took = true } } else if !a.back && d.back && k != .Tape { a.pages.insert(1, d.pages[1].clone()) catch { _ => {} }; a.back = true; took = true }
+    let (mine, theirs): (u64, u64) = (0, 0)
+    for l in a.labels { if !l.is_empty() { mine += 1 } }
+    for l in d.labels { if !l.is_empty() { theirs += 1 } }
+    if theirs > mine { a.labels = d.labels.clone(); took = true }
+    if a.sides.is_empty() && !d.sides.is_empty() { a.sides = d.sides.clone(); took = true }
+    if took { a.discogs = d.discogs.clone() }
+}
+pub fn Art.front(a: Art) -> str { if a.pages.is_empty() { "" } else { a.pages[0].clone() } }
+pub fn Art.label(a: Art, i: u64) -> str { if i < a.labels.len() { a.labels[i].clone() } else { "" } }
+
+/// A song to be found on a record: its address, its name alone, and its length.
+@derive(Eq)
+pub struct Song { uri: str, name: str, secs: f64 }
+
+/// What the music comes on here, which decides whose labels and back fit.
+@derive(Copy, Eq, Show)
+pub enum Kind { Vinyl, Disc,
+    /// A cassette's card takes a front only.
+    Tape }
+
+/// A release of an album, as a list names it.
+@derive(Eq)
+pub struct Release { id: str, vinyl: u64 = 0, discs: u64 = 0, other: u64 = 0, tracks: u64 = 0,
+    /// How many pictures the archive has of it; none when the list does not say.
+    count: Option<u64> = .None, front: bool = false, back: bool = false }
+pub fn Release.is_a(r: Release, k: Kind) -> bool { match k { .Vinyl => r.vinyl > 0, .Disc => r.discs > 0, .Tape => true } }
+
+/// A picture of a release.
+@derive(Eq)
+pub struct Pic { types: Vec<str>, comment: str, at: str }
+priv fn Pic.is(p: Pic, t: str) -> bool { p.types.contains(t) }
+/// Scans that are not trimmed or carry somebody's mark.
+priv fn Pic.rough(p: Pic) -> bool { p.is("Raw/Unedited") || p.is("Watermark") }
+
+/// A title on a side: the side's letters with the number of the record, its name and length.
+@derive(Eq)
+pub struct Cut { side: str, name: str, secs: f64 }
+
+priv fn is_there(c: std.json.Cursor) -> bool { match try c.kind() { .Ok(k) => k == .Object, .Err(_) => false } }
+priv fn is_list(c: std.json.Cursor) -> bool { match try c.kind() { .Ok(k) => k == .Array, .Err(_) => false } }
+priv fn list(c: std.json.Cursor, key: str) -> Option<std.json.Cursor> fails { std.json.Bad } {
+    let x = c.opt_field(key)? ?? return .None
+    if is_list(x) { .Some(x) } else { .None }
+}
+
+/// A name to compare: small letters and digits only, without what stands in brackets or behind a dash.
+pub fn plain(name: str) -> str {
+    let low = std.text.lower(name)
+    let end = low.len()
+    let cut = std.text.find(low, " - ") ?? 0
+    if cut > 0 { end = cut }
+    let out: Vec<u8> = []
+    let deep: u64 = 0
+    for i in 0..end {
+        let b = low.byte(i)
+        if (b == '(' || b == '[') && !out.is_empty() { deep += 1; continue }
+        if (b == ')' || b == ']') && deep > 0 { deep -= 1; continue }
+        if deep > 0 { continue }
+        if b == '&' { out.push('a'); out.push('n'); out.push('d'); continue }
+        if std.text.is_ascii_alnum(b) || b >= 128 { out.push(b) }
+    }
+    // typographic marks are not letters
+    let s = std.text.from_utf8(out) catch { _ => return low }
+    for mark in ["’", "‘", "“", "”", "…", "–", "—", "‐", "′"] { s = s.replace(mark, "") }
+    s
+}
+priv fn like(a: str, b: str) -> bool { let (x, y) = (plain(a), plain(b)); !x.is_empty() && (x == y || (x.len() > 3 && y.len() > 3 && (x.starts_with(y) || y.starts_with(x)))) }
+
+/// The release that carries the address of an album at Spotify.
+pub fn read_link(text: [u8]) -> str fails { std.json.Bad } {
+    let rows = list(std.json.Cursor.new(text), "relations")? ?? return ""
+    while rows.next_elem()? is .Some(r) { if r.opt_field("release")? is .Some(x) { if is_there(x) { return x.str_or("id", "")? } } }
+    ""
+}
+/// The group of releases that an answer names first.
+pub fn read_group(text: [u8]) -> str fails { std.json.Bad } {
+    let c = std.json.Cursor.new(text)
+    if list(c, "release-groups")? is .Some(l) { let rows = l; if rows.next_elem()? is .Some(g) { return g.str_or("id", "")? } }
+    if list(c, "releases")? is .Some(l) { let rows = l; while rows.next_elem()? is .Some(r) { if r.opt_field("release-group")? is .Some(g) { if is_there(g) { return g.str_or("id", "")? } } } }
+    ""
+}
+/// The group in the answer to a search by words that has this name and this artist; a guess is worse than none.
+pub fn find_group(text: [u8], name: str, artist: str, single: bool) -> str fails { std.json.Bad } {
+    let rows = list(std.json.Cursor.new(text), "release-groups")? ?? return ""
+    let second = ""
+    while rows.next_elem()? is .Some(g) {
+        if plain(g.str_or("title", "")?) != plain(name) { continue }
+        let known = false
+        if list(g, "artist-credit")? is .Some(l) {
+            let who = l
+            while who.next_elem()? is .Some(a) { if is_there(a) && !plain(a.str_or("name", "")?).is_empty() && plain(artist).contains(plain(a.str_or("name", "")?)) { known = true } }
+        }
+        if !known { continue }
+        let id = g.str_or("id", "")?
+        if (g.str_or("primary-type", "")? == "Single") == single { return id }
+        if second.is_empty() { second = id }
+    }
+    // an album is not a single's sleeve, but an EP is one
+    if single { "" } else { second }
+}
+/// Reads a page of a group's releases into `out`. Returns how many there are altogether, and how many came.
+pub fn read_releases(text: [u8], mut out: Vec<Release>) -> (u64, u64) fails { std.json.Bad } {
+    let c = std.json.Cursor.new(text)
+    let rows = list(c, "releases")? ?? return (0, 0)
+    let came: u64 = 0
+    while rows.next_elem()? is .Some(x) {
+        came += 1
+        let r = Release { id: x.str_or("id", "")? }
+        if list(x, "media")? is .Some(l) {
+            let media = l
+            while media.next_elem()? is .Some(m) {
+                let f = m.opt_str("format")? ?? ""
+                if f.contains("Vinyl") { r.vinyl += 1 } else if f.contains("CD") { r.discs += 1 } else { r.other += 1 }
+                r.tracks += m.opt_u64("track-count")? ?? 0
+            }
+        }
+        if x.opt_field("cover-art-archive")? is .Some(a) {
+            if is_there(a) { r.count = .Some(a.opt_u64("count")? ?? 0); r.front = a.opt_bool("front")? ?? false; r.back = a.opt_bool("back")? ?? false }
+        }
+        if is_id(r.id) { out.push(move r) }
+    }
+    (c.opt_u64("release-count")? ?? came, came)
+}
+/// A number of MusicBrainz: 32 hexadecimal places in five groups. Nothing else gets into an address.
+pub fn is_id(s: str) -> bool {
+    if s.len() != 36 { return false }
+    for i in 0..36u64 { if s.byte(i) != '-' && !std.text.is_ascii_hexdigit(s.byte(i)) { return false } }
+    true
+}
+/// Reads the list of a release's pictures. Each comes in the size of 1200 pixels, or the largest there is below it.
+pub fn read_pictures(text: [u8]) -> Vec<Pic> fails { std.json.Bad } {
+    let out: Vec<Pic> = []
+    let rows = list(std.json.Cursor.new(text), "images")? ?? return out
+    while rows.next_elem()? is .Some(x) {
+        let p = Pic { types: [], comment: x.opt_str("comment")? ?? "", at: "" }
+        if list(x, "types")? is .Some(l) { let t = l; while t.next_elem()? is .Some(w) { p.types.push(w.as_str()?) } }
+        if x.opt_field("thumbnails")? is .Some(t) { if is_there(t) { for size in ["1200", "large", "500", "small", "250"] { if p.at.is_empty() { p.at = t.opt_str(size)? ?? "" } } } }
+        if p.at.starts_with("http://") { p.at = "https://${p.at[7..p.at.len()]}" }
+        // the one that the archive itself shows as the front comes first
+        if is_address(p.at) { if x.opt_bool("front")? ?? false { out.insert(0, move p) catch { _ => {} } } else { out.push(move p) } }
+    }
+    out
+}
+/// A picture at Discogs; it is never written to the disk.
+pub fn is_discogs(u: str) -> bool { u.starts_with("https://i.discogs.com/") }
+/// Pictures come from the Cover Art Archive only.
+pub fn is_address(u: str) -> bool { u.starts_with("https://coverartarchive.org/") }
+
+/// Which side a label's comment names, counted from 0: "Side A", "B-side", "Record 2 side 1", "Disc 2, Side D".
+pub fn side_of(comment: str) -> Option<u64> {
+    let words: Vec<str> = []
+    let word = ""
+    let low = std.text.ascii_lower_str(comment)
+    for i in 0..low.len() {
+        let b = low.byte(i)
+        if std.text.is_ascii_alnum(b) { word.push("${low[i..i + 1]}") } else if b < 128 && !word.is_empty() { words.push(word.clone()); word = "" } else if b >= 128 { word = "" }
+    }
+    if !word.is_empty() { words.push(move word) }
+    let disc: u64 = 0
+    let found: Option<u64> = .None
+    for i in 0..words.len() {
+        let w = words[i]
+        let next = if i + 1 < words.len() { words[i + 1].clone() } else { "" }
+        if (w == "disc" || w == "disk" || w == "lp" || w == "record" || w == "vinyl") && next.len() == 1 && next.byte(0) >= '1' && next.byte(0) <= '9' { disc = (next.byte(0) - '1').to_u64() }
+        if w != "side" && w != "seite" && w != "face" && w != "label" { continue }
+        let near = if mark_of(next) is .Some(_) { next.clone() } else if i > 0 { words[i - 1].clone() } else { "" }
+        let .Some(n) = mark_of(near) else { continue }
+        // a picture of two sides shows neither as a label
+        if found is .Some(f) && f != n { return .None }
+        found = .Some(n)
+    }
+    if found is .None && words.len() == 1 { found = mark_of(words[0]) }
+    let .Some(n) = found else { return .None }
+    // "record 2 side 1" counts anew on every record, "record 2 side C" does not
+    .Some(if n < 2 && disc > 0 { disc * 2 + n } else { n })
+}
+priv fn mark_of(w: str) -> Option<u64> {
+    if w == "one" { return .Some(0) }
+    if w == "two" { return .Some(1) }
+    if w.len() != 1 { return .None }
+    let b = w.byte(0)
+    if b >= 'a' && b <= 'l' { .Some((b - 'a').to_u64()) } else if b >= '1' && b <= '9' { .Some((b - '1').to_u64()) } else { .None }
+}
+
+/// The best picture of a kind; `not` names a kind that must not be on the same picture.
+priv fn pick(pics: Vec<Pic>, t: str, not: str) -> str {
+    let second = ""
+    for p in pics {
+        if !p.is(t) || p.is(not) || p.is("Medium") { continue }
+        if !p.rough() { return p.at.clone() }
+        if second.is_empty() { second = p.at.clone() }
+    }
+    second
+}
+/// The labels in the order of the sides. Those whose comment says nothing fill the free places in their order.
+priv fn labels_of(pics: Vec<Pic>, k: Kind) -> Vec<str> {
+    let out: Vec<str> = []
+    if k == .Tape { return out }
+    let rest: Vec<str> = []
+    for p in pics {
+        if !p.is("Medium") || p.is("Matrix/Runout") || p.is("Front") || p.is("Back") { continue }
+        let low = std.text.ascii_lower_str(p.comment)
+        if k == .Vinyl && (low.contains("cd") || low.contains("dvd")) { continue }
+        if k == .Disc { if (low.contains("vinyl") || low.contains("lp")) { continue }; out.push(p.at.clone()); continue }
+        if side_of(p.comment) is .Some(n) {
+            while out.len() <= n { out.push("") }
+            if out[n].is_empty() { out[n] = p.at.clone() }
+        } else if low.contains(" and ") || low.contains("both") || low.contains("&") || low.contains("/") { continue } else { rest.push(p.at.clone()) }
+    }
+    for at in rest {
+        let put = false
+        for i in 0..out.len() { if !put && out[i].is_empty() { out[i] = at.clone(); put = true } }
+        if !put { out.push(at.clone()) }
+    }
+    out
+}
+
+/// The most pictures to look through.
+const PAGES: u64 = 12
+/// What a release's pictures give for this kind of music. `faces` is the number of its labels, when that is known.
+pub fn art_of(release: str, pics: Vec<Pic>, k: Kind, faces: u64 = 64) -> Art {
+    let a = Art { asked: true, way: WAY, release: release.clone() }
+    let front = pick(pics, "Front", "Back")
+    if front.is_empty() { return a }
+    a.pages.push(move front)
+    if k == .Tape { return a }
+    let back = pick(pics, "Back", "Front")
+    if !back.is_empty() { a.pages.push(move back); a.back = true }
+    a.labels = labels_of(pics, k)
+    while a.labels.len() > faces { let _ = a.labels.pop() catch { _ => break } }
+    for p in pics {
+        let skip = p.types.is_empty() || p.rough()
+        for t in ["Front", "Back", "Medium", "Matrix/Runout", "Spine", "Track", "Top", "Bottom"] { if p.is(t) { skip = true } }
+        if !skip && a.pages.len() < PAGES && !a.pages.contains(p.at) { a.pages.push(p.at.clone()) }
+    }
+    a
+}
+/// How much of the real thing it shows: the front counts most, then both labels and the back.
+pub fn Art.worth(a: Art, k: Kind) -> u64 {
+    if a.pages.is_empty() { return 0 }
+    let n: u64 = 100
+    if a.back { n += 40 }
+    if !a.label(0).is_empty() { n += 30 }
+    if k == .Vinyl && !a.label(1).is_empty() { n += 30 }
+    n + std.num.min(5, a.pages.len())
+}
+
+/// Reads the titles of a release's records, side by side; empty when it has none or its sides have no letters.
+pub fn read_cuts(text: [u8]) -> Vec<Cut> fails { std.json.Bad } {
+    let out: Vec<Cut> = []
+    let media = list(std.json.Cursor.new(text), "media")? ?? return out
+    let record: u64 = 0
+    while media.next_elem()? is .Some(m) {
+        if !(m.opt_str("format")? ?? "").contains("Vinyl") { continue }
+        record += 1
+        let rows = list(m, "tracks")? ?? continue
+        while rows.next_elem()? is .Some(t) {
+            let no = t.opt_str("number")? ?? ""
+            let n: u64 = 0
+            while n < no.len() && std.text.is_ascii_alpha(no.byte(n)) { n += 1 }
+            if n == 0 { return [] }
+            out.push(Cut { side: "${record}${std.text.ascii_upper_str("${no[0..n]}")}", name: t.str_or("title", "")?, secs: (t.opt_f64("length")? ?? 0.0) / 1000.0 })
+        }
+    }
+    out
+}
+/// The songs in the places that they have on the real record. None when too many of its titles are not among them: then
+/// it is another record. Songs that the record does not have stay off it.
+pub fn sides_of(cuts: Vec<Cut>, songs: Vec<Song>) -> Option<Vec<Vec<str>>> {
+    if cuts.is_empty() || songs.is_empty() { return .None }
+    let used: Vec<bool> = Vec.filled(songs.len(), false)
+    let out: Vec<Vec<str>> = []
+    let (side, hits): (str, u64) = ("", 0)
+    for c in cuts {
+        if c.side != side || out.is_empty() { side = c.side.clone(); out.push([]) }
+        let best: Option<u64> = .None
+        let off: f64 = 1.0e9
+        for i in 0..songs.len() {
+            if used[i] || !like(songs[i].name, c.name) { continue }
+            // the same name twice: the length tells them apart; the exact name comes before a similar one
+            let d = (if c.secs > 0.0 { std.f64.abs(songs[i].secs - c.secs) } else { 0.0 }) + (if plain(songs[i].name) == plain(c.name) { 0.0 } else { 1000.0 })
+            if d < off { off = d; best = .Some(i) }
+        }
+        if best is .Some(i) { used[i] = true; hits += 1; out[out.len() - 1].push(songs[i].uri.clone()) }
+    }
+    if hits * 5 < cuts.len() * 4 { return .None }
+    let full: Vec<Vec<str>> = []
+    for s in out { if s.is_empty() { return .None }; full.push(s.clone()) }
+    .Some(full)
+}
+
+/// The order in which releases are looked at: the right kind with front and back and many pictures first, and among them
+/// the one with as many titles as the album has here.
+pub fn rank(all: Vec<Release>, k: Kind, songs: u64) -> Vec<Release> {
+    let out: Vec<Release> = []
+    let marks: Vec<u64> = []
+    for r in all {
+        if !r.is_a(k) || r.count == .Some(0) { continue }
+        let n = std.num.min(8, r.count ?? 1) * 6
+        if r.front { n += 30 }
+        if r.back { n += 20 }
+        if songs > 0 && r.tracks > 0 { n += 30 * std.num.min(songs, r.tracks) / std.num.max(songs, r.tracks) }
+        if r.discs + r.other > 0 && k == .Vinyl { n = n / 2 }
+        let at: u64 = 0
+        while at < marks.len() && marks[at] >= n { at += 1 }
+        out.insert(at, r.clone()) catch { _ => {} }
+        marks.insert(at, n) catch { _ => {} }
+    }
+    out
+}
+/// The record whose number of titles comes nearest, with or without pictures, for its sides alone.
+pub fn nearest(all: Vec<Release>, songs: u64) -> str {
+    let (id, best): (str, u64) = ("", 1000)
+    for r in all {
+        if r.vinyl == 0 || r.tracks == 0 { continue }
+        let d = if r.tracks > songs { r.tracks - songs } else { songs - r.tracks }
+        if d < best { best = d; id = r.id.clone() }
+    }
+    id
+}

@@ -25,3 +25,16 @@ test "the cover inside an MP3 file is found, and a broken file gives none" {
     assert inner_cover(f).is_empty()
     assert inner_cover([1u8, 2, 3]).is_empty()
 }
+test "the label is found in a photo of the whole record, and only there" {
+    let p = scene.Photo { w: 240, h: 200, px: Vec.filled(240 * 200 * 4, 255u8) }
+    for y in 0..200u64 { for x in 0..240u64 {
+        let (dx, dy) = (x.to_f32() - 126.0, y.to_f32() - 98.0)
+        let far = std.f32.sqrt(dx * dx + dy * dy)
+        let i = (y * 240 + x) * 4
+        let c: [u8; 3] = if far < 36.0 { [180, 60, 30] } else if far < 97.0 { [24, 24, 26] } else { [230, 230, 230] }
+        for k in 0..3u64 { p.px[i + k] = c[k] }
+    } }
+    let .Some((x, y, r)) = archive.find_label(p) else { assert false; return }
+    assert std.f32.abs(x - 0.63) < 0.012 && std.f32.abs(y - 0.49) < 0.012 && std.f32.abs(r - 0.18) < 0.012
+    assert archive.find_label(scene.Photo { w: 80, h: 80, px: Vec.filled(80 * 80 * 4, 140u8) }) is .None
+}

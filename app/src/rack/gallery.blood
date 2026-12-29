@@ -1,0 +1,139 @@
+/// The pictures of the Cover Art Archive in the stack: what it is asked, where its answers go, and looking through a
+/// sleeve at the wall or on the whole screen.
+namespace rack
+
+/// What Discogs wants to be written beside its data.
+pub const DISCOGS: str = "Data provided by Discogs."
+priv fn page_at(id: str) -> str { "https://www.discogs.com/release/${id}" }
+/// The page at Discogs of the sleeve in front, or of the one on the screen, when something of it comes from there.
+pub fn Rack.credit(s: Rack) -> Option<str> {
+    if !s.set.archive || s.wall.is_empty() { return .None }
+    let key = if s.big is .Some((k, _)) { k } else { s.wall[0].key() }
+    for x in s.wall { if x.key() == key && archive.is_number(x.art.discogs) { return .Some(page_at(x.art.discogs)) } }
+    .None
+}
+/// The same for the record on the platter or the disc in the tray.
+pub fn Rack.credit_of(s: Rack, unit: front.Unit) -> Option<str> {
+    if !s.set.archive { return .None }
+    let key: u64 = 0
+    if unit == .Tt { if s.tt.disc is .Some(d) { if archive.is_number(d.art.discogs) { return .Some(page_at(d.art.discogs)) } } } else if s.cd.disc is .Some(d) { key = d.key }
+    for x in s.wall { if key != 0 && x.key() == key && archive.is_number(x.art.discogs) { return .Some(page_at(x.art.discogs)) } }
+    .None
+}
+
+priv fn kind_of(f: wall.Form) -> archive.Kind { match f { .Disc => .Disc, .Tape => .Tape, _ => .Vinyl } }
+priv fn name_alone(title: str) -> str { "${title[0..std.text.rfind(title, " – ") ?? title.len()]}" }
+
+/// Asks for the music that has just come into a unit. Playlists have no sleeve anywhere.
+pub fn Rack.seek_art(mut s: Rack, m: spotify.Media, unit: front.Unit) {
+    if s.wall.is_empty() { return }
+    let x = s.wall[0].clone()
+    let kind = kind_of(x.shape())
+    if x.art.asked && !(x.art.release.is_empty() && x.art.discogs.is_empty()) && (kind != .Vinyl || !x.art.sides.is_empty()) { return }
+    let songs: Vec<archive.Song> = []
+    if unit == .Tt { for t in m.songs { songs.push(archive.Song { uri: t.uri.clone(), name: name_alone(t.title), secs: t.secs }) } }
+    s.ask_art(x, m.code, move songs, if x.art.settled() && !x.art.pages.is_empty() { x.art.lasting() } else { archive.Art {} })
+}
+priv fn Rack.ask_art(mut s: Rack, x: wall.Sleeve, code: str, move songs: Vec<archive.Song>, had: archive.Art) {
+    if !s.set.archive || (x.kind != "album" && x.kind != "track") { return }
+    // what waits already is not asked twice, but the newer question knows more
+    let rest: Vec<archive.Ask> = []
+    for a in s.art_asks { if a.key != x.key() { rest.push(a.clone()) } }
+    // the music in the hand comes before the row at the wall
+    s.art_asks = [archive.Ask { key: x.key(), kind: kind_of(x.shape()), name: x.name.clone(), artist: x.artist.clone(), album: if x.kind == "album" { x.id.clone() } else { "" }, code: code.clone(), single: x.shape() == .Single, songs: move songs, had: had.clone() }]
+    for a in rest { s.art_asks.push(a.clone()) }
+}
+/// Asks for every sleeve of the row that was never looked up, and Discogs for those whose pictures come from there.
+/// `gaps`: also for those where something is missing.
+pub fn Rack.seek_all_art(mut s: Rack, gaps: bool = false) {
+    for i in 0..s.wall.len() {
+        let x = s.wall[s.wall.len() - 1 - i].clone()
+        if x.art.settled() && x.art.discogs.is_empty() && !(gaps && x.art.gaps(kind_of(x.shape()), 1)) { continue }
+        let songs: Vec<archive.Song> = []
+        if s.tt.disc is .Some(d) && d.key == x.key() { for t in d.stock { songs.push(archive.Song { uri: t.uri.clone(), name: name_alone(t.title), secs: t.secs }) } }
+        s.ask_art(x, "", move songs, if x.art.settled() { x.art.lasting() } else { archive.Art {} })
+    }
+}
+/// Hands the questions over and takes the answers.
+pub fn Rack.browse(mut s: Rack, mut d: archive.Desk) {
+    if !s.art_asks.is_empty() {
+        let rest: Vec<archive.Ask> = []
+        for o in d.asks { let again = false; for a in s.art_asks { if a.key == o.key { again = true } }; if !again { rest.push(o.clone()) } }
+        d.asks = s.art_asks.clone()
+        for o in rest { d.asks.push(o.clone()) }
+        s.art_asks = []
+    }
+    if d.here.len() != s.wall.len() || (!s.wall.is_empty() && d.here[0] != s.wall[0].key()) { d.here = []; for x in s.wall { d.here.push(x.key()) } }
+    while !d.done.is_empty() { let (key, art) = d.done.remove(0) catch { _ => return }; s.told_art(key, art) }
+}
+/// The archive has answered for the sleeve with this number.
+pub fn Rack.told_art(mut s: Rack, key: u64, news: archive.Art) {
+    let art = news.clone()
+    for x in s.wall { if x.key() == key { art = x.art.newer(news) } }
+    for i in 0..s.wall.len() {
+        if s.wall[i].key() != key { continue }
+        s.wall[i].art = art.clone()
+        if i == 0 { s.leaf = 0 }
+        if !art.pages.is_empty() { s.want_sleeve(i) }
+    }
+    if art.release.is_empty() && art.discogs.is_empty() && art.sides.is_empty() { return }
+    s.tt.learn(key, art)
+    if s.cd.disc is .Some(d) && d.key == key { let r = d.clone(); r.print = art.label(0); s.cd.disc = .Some(move r) }
+    s.wake()
+}
+/// Has the disc in the tray painted when it has another print.
+pub fn Rack.want_disc(mut s: Rack) {
+    let at = if s.set.archive && s.cd.disc is .Some(d) { d.print.clone() } else { "" }
+    if at == s.paints.disc { return }
+    s.paints.disc = at.clone()
+    s.paints.jobs.push(.Disc { at })
+}
+
+/// What a hand did at the wall or on the whole screen, by the numbers of kayato_wall_asked.
+pub fn Rack.touch_wall(mut s: Rack, kind: i32, key: u64) {
+    match kind {
+        1 => s.choose_again(key),
+        // through the pictures of the sleeve in front
+        2 => {
+            if s.wall.is_empty() || s.wall[0].key() != key { return }
+            let n = s.pages_of(s.wall[0]).len()
+            if n < 2 { s.tell(s.words.t("There is only this picture")); return }
+            s.leaf = (s.leaf + 1) % n
+            s.want_sleeve(0)
+        },
+        3 => { s.big = .Some((key, if !s.wall.is_empty() && s.wall[0].key() == key { s.leaf } else { 0 })); s.want_page() },
+        4 | 5 => {
+            let .Some((k, at)) = s.big else { return }
+            for x in s.wall { if x.key() == k { let n = s.pages_of(x).len(); if n > 1 { s.big = .Some((k, (at + (if kind == 4 { 1 } else { n - 1 })) % n)); s.want_page(); return } } }
+        },
+        6 => { s.big = .None },
+        7 => { if s.credit() is .Some(link) { s.link = link.clone() } },
+        _ => {},
+    }
+    s.wake()
+}
+priv fn Rack.pages_of(s: Rack, x: wall.Sleeve) -> Vec<str> { if s.set.archive { x.pages() } else { x.bare().pages() } }
+/// The address of the picture that fills the screen, and what is written below it.
+pub fn Rack.big_page(s: Rack) -> Option<(str, str)> {
+    let .Some((key, at)) = s.big else { return .None }
+    for x in s.wall {
+        if x.key() != key { continue }
+        let p = s.pages_of(x)
+        let i = at % p.len()
+        let what = if x.artist.is_empty() { x.name.clone() } else { "${x.artist} – ${x.name}" }
+        if p.len() > 1 { what = "${what}   ·   ${i + 1}/${p.len()}" }
+        if archive.is_discogs(p[i]) { what = "${what}   ·   ${DISCOGS}" }
+        return .Some((p[i].clone(), what))
+    }
+    .None
+}
+priv fn Rack.want_page(mut s: Rack) { if s.big_page() is .Some((at, _)) { if at.is_empty() { s.big = .None; s.tell(s.words.t("There is no picture")) } else { s.paints.jobs.push(.Page { at }) } } }
+
+/// Every picture that the row, the record and the disc still need.
+pub fn Rack.pictures_kept(s: Rack) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in s.wall { for p in x.art.pages { out.push(p.clone()) }; for p in x.art.labels { out.push(p.clone()) } }
+    if s.tt.disc is .Some(d) { for p in d.art.pages { out.push(p.clone()) }; for p in d.art.labels { out.push(p.clone()) } }
+    if s.cd.disc is .Some(d) { out.push(d.print.clone()) }
+    out
+}

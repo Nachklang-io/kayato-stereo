@@ -206,9 +206,17 @@ static NSString *text(const uint8_t *s, size_t n) { return [[NSString alloc] ini
 @implementation KayatoGuard
 - (void)URLSession:(NSURLSession *)s task:(NSURLSessionTask *)t willPerformHTTPRedirection:(NSHTTPURLResponse *)a newRequest:(NSURLRequest *)q completionHandler:(void (^)(NSURLRequest *))go {
     (void)s; (void)a;
-    go([q.URL.host isEqualToString:t.originalRequest.URL.host] && [q.URL.scheme isEqualToString:t.originalRequest.URL.scheme] ? q : nil);
+    NSString *from = t.originalRequest.URL.host, *to = q.URL.host;
+    BOOL same = [to isEqualToString:from];
+    // the Cover Art Archive keeps its pictures at the Internet Archive; those requests carry no token
+    BOOL pictures = [from isEqualToString:@"coverartarchive.org"] && ![t.originalRequest valueForHTTPHeaderField:@"Authorization"] && ([to isEqualToString:@"archive.org"] || [to hasSuffix:@".archive.org"]);
+    go((same || pictures) && [q.URL.scheme isEqualToString:t.originalRequest.URL.scheme] ? q : nil);
 }
 @end
+NSString *kayato_agent(void) {
+    NSString *version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"0";
+    return [NSString stringWithFormat:@"KAYATO-Blood/%@ ( https://github.com/Nachklang-io/kayato-stereo )", version];
+}
 uint64_t kayato_ask(NSURLRequest *q) {
     static NSURLSession *session;
     static dispatch_once_t once;
@@ -238,6 +246,11 @@ uint64_t kayato_fetch(const uint8_t *method, size_t method_len, const uint8_t *u
         q.HTTPMethod = text(method, method_len);
         if (bearer_len) [q setValue:[@"Bearer " stringByAppendingString:text(bearer, bearer_len)] forHTTPHeaderField:@"Authorization"];
         if (kind_len) [q setValue:text(kind, kind_len) forHTTPHeaderField:@"Content-Type"];
+        if ([u.host isEqualToString:@"musicbrainz.org"] || [u.host isEqualToString:@"coverartarchive.org"] || [u.host isEqualToString:@"i.discogs.com"]) {
+            // they ask programs to say what they are and where they come from
+            [q setValue:kayato_agent() forHTTPHeaderField:@"User-Agent"];
+            q.timeoutInterval = 25;
+        }
         if (body_len || ![q.HTTPMethod isEqualToString:@"GET"]) q.HTTPBody = [NSData dataWithBytes:body length:body_len];
         return kayato_ask(q);
     }

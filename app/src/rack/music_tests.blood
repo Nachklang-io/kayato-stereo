@@ -246,3 +246,90 @@ test "a lifted arm that is moved about quickly keeps everything silent" {
         }
     }
 }
+
+priv fn known(n: u64) -> archive.Art {
+    let p = "https://coverartarchive.org/release/x/"
+    let sides: Vec<Vec<str>> = []
+    // two records; the last song is on none of them
+    for i in 0..n { sides.push(["spotify:track:${i + 1}"]) }
+    archive.Art { asked: true, release: "x", pages: ["${p}1", "${p}2", "${p}3"], back: true, labels: ["${p}a", "${p}b", "${p}c", "${p}d"], sides }
+}
+priv fn lp(n: u64) -> spotify.Media { spotify.Media { kind: "album", id: "L", artist: "Band", cover: "https://i.scdn.co/image/1", ..album(n, 300.0) } }
+
+test "the archive is asked for an album, and its sides come when the arm rests" {
+    let (s, st) = new_stack()
+    s.receive(.Tt, lp(5))
+    assert s.art_asks.len() == 1 && s.art_asks[0].album == "L" && s.art_asks[0].songs.len() == 5 && s.art_asks[0].kind == .Vinyl
+    let _ = run(mut s, mut st, 4.0)
+    press(mut s, "ampPower"); press(mut s, "ttStart")
+    let _ = run(mut s, mut st, 12.0)
+    assert uri(s) == "spotify:track:1"
+    let key = s.wall[0].key()
+    s.told_art(key, known(4))
+    // while it plays nothing moves on the record
+    let _ = run(mut s, mut st, 2.0)
+    let .Some(d) = s.tt.disc else { assert false; return }
+    assert d.sides.len() == 2 && d.art.label(1).ends_with("b")
+    press(mut s, "ttStart")
+    let _ = run(mut s, mut st, 12.0)
+    let .Some(e) = s.tt.disc else { assert false; return }
+    assert e.sides.len() == 4 && e.count() == 2 && e.letter(true) == "B"
+    s.tt.other_record()
+    let _ = run(mut s, mut st, 6.0)
+    let .Some(f) = s.tt.disc else { assert false; return }
+    assert f.lp == 1 && f.letter(false) == "C" && s.tt.can_flip()
+    press(mut s, "ttStart")
+    let _ = run(mut s, mut st, 12.0)
+    assert uri(s) == "spotify:track:3"
+    // the same album once more is known at once
+    s.art_asks = []
+    s.receive(.Tt, lp(5))
+    assert s.art_asks.is_empty()
+}
+test "two clicks turn the pages of the sleeve in front, the right button fills the screen" {
+    let (s, _) = new_stack()
+    s.receive(.Tt, lp(4))
+    let key = s.wall[0].key()
+    s.told_art(key, known(4))
+    s.touch_wall(2, key); assert s.leaf == 1
+    s.touch_wall(2, key); s.touch_wall(2, key); assert s.leaf == 0
+    s.touch_wall(2, key + 1); assert s.leaf == 0
+    s.touch_wall(3, key)
+    let .Some((at, words)) = s.big_page() else { assert false; return }
+    assert at.ends_with("/1") && words.ends_with("1/3")
+    s.touch_wall(5, 0)
+    let .Some((last, _)) = s.big_page() else { assert false; return }
+    assert last.ends_with("/3")
+    s.touch_wall(6, 0); assert s.big_page() is .None
+    // switched off, Spotify's cover is all there is
+    s.set.archive = false
+    s.touch_wall(3, key)
+    let .Some((one, _)) = s.big_page() else { assert false; return }
+    assert one == "https://i.scdn.co/image/1"
+}
+test "a playlist has no sleeve in the archive" {
+    let (s, _) = new_stack()
+    s.receive(.Tt, spotify.Media { kind: "playlist", id: "P", ..album(4, 20.0) })
+    assert s.art_asks.is_empty()
+}
+
+test "Discogs is named beside its pictures, and they are not kept" {
+    let (s, _) = new_stack()
+    s.receive(.Tt, lp(4))
+    let key = s.wall[0].key()
+    let a = known(4)
+    a.pages = ["https://i.discogs.com/a", "https://i.discogs.com/b"]; a.release = ""; a.discogs = "77"
+    s.told_art(key, a)
+    assert s.credit() == .Some("https://www.discogs.com/release/77")
+    s.touch_wall(3, key)
+    let .Some((_, words)) = s.big_page() else { assert false; return }
+    assert words.ends_with(DISCOGS)
+    s.touch_wall(7, 0)
+    assert s.link == "https://www.discogs.com/release/77"
+    // after a start only Discogs is asked again
+    s.wall[0].art = s.wall[0].art.lasting()
+    assert s.wall[0].art.pages.is_empty() && s.wall[0].page(0) == s.wall[0].cover
+    s.art_asks = []
+    s.seek_all_art()
+    assert s.art_asks.len() == 1 && s.art_asks[0].had.discogs == "77"
+}

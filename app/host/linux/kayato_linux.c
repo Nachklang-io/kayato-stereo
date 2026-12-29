@@ -161,7 +161,10 @@ int32_t kayato_picture(const uint8_t *path, size_t path_len, uint32_t max_w, uin
 void kayato_wall_sleeve(uint64_t key, const uint8_t *title, size_t title_len, const uint8_t *rgba, size_t len, uint32_t w, uint32_t h, double wide, double high) { (void)key; (void)title; (void)title_len; (void)rgba; (void)len; (void)w; (void)h; (void)wide; (void)high; }
 void kayato_wall_row(const uint64_t *keys, size_t len) { (void)keys; (void)len; }
 void kayato_wall_scale(double point, int32_t shown) { (void)point; (void)shown; }
-uint64_t kayato_wall_picked(void) { return 0; }
+int32_t kayato_wall_asked(uint64_t *key, size_t len) { (void)key; (void)len; return 0; }
+void kayato_wall_words(const uint8_t *text, size_t len) { (void)text; (void)len; }
+void kayato_wall_credit(const uint8_t *text, size_t len) { (void)text; (void)len; }
+void kayato_page_show(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h, const uint8_t *words, size_t words_len) { (void)rgba; (void)len; (void)w; (void)h; (void)words; (void)words_len; }
 
 // No other sound, no keychain and one language here.
 void kayato_window_foot(double *place, size_t len) { if (len >= 2) place[0] = place[1] = 0; }
@@ -181,8 +184,13 @@ int64_t kayato_feed_read(uint32_t feed, float *pcm, size_t len) { (void)feed; (v
 void kayato_feed_stop(uint32_t feed) { (void)feed; }
 void kayato_privacy_open(void) {}
 int32_t kayato_token_ask(uint32_t which, const uint8_t *title, size_t title_len, const uint8_t *what, size_t what_len, const uint8_t *ok, size_t ok_len, const uint8_t *no, size_t no_len) { (void)which; (void)title; (void)title_len; (void)what; (void)what_len; (void)ok; (void)ok_len; (void)no; (void)no_len; return 0; }
-int32_t kayato_token_has(uint32_t which) { (void)which; return 0; }
+int32_t kayato_token_has(uint32_t which) { return which == 2 && getenv("KAYATO_DISCOGS") != NULL; }
 int32_t kayato_token_drop(uint32_t which) { (void)which; return 0; }
+uint64_t kayato_discogs_find(const uint8_t *path, size_t path_len) {
+    char url[1200];
+    int n = snprintf(url, sizeof url, "https://api.discogs.com/%.*s", (int)path_len, path);
+    return n > 0 && n < (int)sizeof url ? (uint64_t)(uintptr_t)ask("GET", (const uint8_t *)url, (size_t)n, NULL, 0, NULL, 0, NULL, 0) : 0;
+}
 uint64_t kayato_tube_find(const uint8_t *query, size_t query_len) { (void)query; (void)query_len; return 0; }
 void kayato_window_raise(const uint8_t *title, size_t len) { (void)title; (void)len; }
 int32_t kayato_window_where(const uint8_t *title, size_t title_len, double *box, size_t len) { (void)title; (void)title_len; (void)box; (void)len; return 0; }

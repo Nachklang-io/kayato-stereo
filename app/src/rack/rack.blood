@@ -39,7 +39,7 @@ pub enum Msg {
 
 /// What a line of a menu does.
 @derive(Copy, Eq)
-pub enum Act { RecordFiles, LabelTape, DiscTitle { n: u64 }, Flip, TakeOff, DiscFiles, DiscOut, TrayShut, BlankMetal, BlankChrome, BlankNormal, TurnTape, TapeFile, TapeOut, DoorShut, TapeTo { ms: u64 } }
+pub enum Act { RecordFiles, LabelTape, DiscTitle { n: u64 }, Flip, TakeOff, DiscFiles, DiscOut, TrayShut, BlankMetal, BlankChrome, BlankNormal, TurnTape, TapeFile, TapeOut, DoorShut, TapeTo { ms: u64 }, OtherRecord, Source { unit: front.Unit } }
 
 /// The menu that is open.
 @derive(Copy, Eq)
@@ -108,6 +108,11 @@ pub struct Rack {
     order: Vec<front.Unit> = [],
     /// The music chosen last, the newest first.
     wall: Vec<wall.Sleeve> = [],
+    /// Which of its pictures the sleeve in front shows, and which sleeve and picture fill the screen.
+    leaf: u64 = 0,
+    big: Option<(u64, u64)> = .None,
+    /// What the Cover Art Archive is to be asked.
+    art_asks: Vec<archive.Ask> = [],
     /// Files to be read for a unit, and the unit that closes when its music is in.
     wants: Vec<sound.Want> = [],
     priv shut: Option<front.Unit> = .None,
@@ -223,6 +228,7 @@ pub fn update(mut s: Rack, move m: Msg) {
             s.notice_left = std.num.max(0.0, s.notice_left - s.dt)
             if s.notice_left == 0.0 { s.notice = "" }
             s.options.sure = std.num.max(0.0, s.options.sure - s.dt)
+            s.options.discogs_sure = std.num.max(0.0, s.options.discogs_sure - s.dt)
             s.tube.sure = std.num.max(0.0, s.tube.sure - s.dt)
             s.list_step()
             s.awake = std.num.max(0.0, s.awake - s.dt)
@@ -312,6 +318,8 @@ pub fn update(mut s: Rack, move m: Msg) {
                 .DiscTitle { n } => s.cd.choose(n),
                 .RecordFiles => { s.ask = .Some(.Tt) },
                 .Flip => s.tt.flip(),
+                .OtherRecord => s.tt.other_record(),
+                .Source { unit } => { if s.credit_of(unit) is .Some(link) { s.link = link.clone() } },
                 .TakeOff => s.tt.take_off(),
                 .DiscFiles => { s.ask = .Some(.Cd) },
                 .DiscOut => s.cd.take_out(),
@@ -674,13 +682,16 @@ priv fn menu(mut v: ui.View<Msg>, s: Rack) {
             }
             if s.tt.m.at_rest() {
                 if s.tt.can_flip() { lines.push(Line { text: w.t("Turn the record over"), msg: .Pick { act: .Flip } }) }
+                if s.tt.disc is .Some(d) && d.count() > 1 { lines.push(Line { text: "${w.t("Next record of the album")}  ·  ${(d.lp + 1) % d.count() + 1}/${d.count()}", msg: .Pick { act: .OtherRecord } }) }
                 lines.push(Line { text: w.t("Record from Spotify…"), msg: .Music { ear: .Open { unit: .Tt } } })
                 lines.push(Line { text: w.t("Own audio file as an LP… (one file per side)"), msg: .Pick { act: .RecordFiles } })
                 if s.tt.m.record != 0 { lines.push(Line { text: w.t("Take off the record"), msg: .Pick { act: .TakeOff } }) }
             }
+            if s.credit_of(.Tt) is .Some(_) { lines.push(Line { text: DISCOGS, msg: .Pick { act: .Source { unit: .Tt } } }) }
         },
         .Tray => {
             title = w.t("CD tray")
+            if s.credit_of(.Cd) is .Some(_) { lines.push(Line { text: DISCOGS, msg: .Pick { act: .Source { unit: .Cd } } }) }
             lines.push(Line { text: w.t("CD from Spotify…"), msg: .Music { ear: .Open { unit: .Cd } } })
             lines.push(Line { text: w.t("Own audio files as a CD…"), msg: .Pick { act: .DiscFiles } })
             if s.cd.disc.is_some() { lines.push(Line { text: w.t("Take out the CD"), msg: .Pick { act: .DiscOut } }) }

@@ -1,0 +1,271 @@
+namespace archive
+
+/// An album or a single to look up. `key` is the number of its sleeve.
+pub struct Ask { key: u64, kind: Kind, name: str, artist: str,
+    /// Its number at Spotify when it is an album, and its barcode if Spotify knows it.
+    album: str = "", code: str = "", single: bool = false, songs: Vec<Song> = [],
+    /// What is known already: then only Discogs is asked for the rest.
+    had: Art = Art {} }
+
+/// The table between the window and the helper. `dir` is the folder where pictures are kept, `keep` those still needed.
+pub struct Desk { asks: Vec<Ask> = [], done: Vec<(u64, Art)> = [], quit: bool = false, dir: str = "", keep: Vec<str> = [],
+    /// The sleeves that are still at the wall.
+    here: Vec<u64> = [] }
+
+const TRIES: u64 = 12
+/// How long a question waits that was not answered, in seconds, and how often it is asked again.
+const AGAIN: f64 = 90.0
+const TIMES: u64 = 4
+/// Data from Discogs must not be shown for longer than six hours without asking again.
+const FRESH: f64 = 19800.0
+
+/// The archive does not answer, or the program ends.
+struct Gone {}
+
+/// `asked`: when MusicBrainz was asked last. It wants a second between two questions.
+priv struct Helper { asked: f64 = -10.0, dir: str, discogs: f64 = -10.0,
+    /// Something could not be asked: what was found may be less than there is.
+    short: bool = false }
+
+const MB: str = "https://musicbrainz.org/ws/2"
+const CAA: str = "https://coverartarchive.org"
+
+priv fn escape(s: str) -> str { let out = ""; std.enc.push_percent(mut out, s, .Component); out }
+/// Words for a search between quotation marks.
+priv fn quoted(s: str) -> str { escape("\"${s.replace("\\", " ").replace("\"", " ")}\"") }
+
+/// One question; an answer that is empty means that there is no such thing.
+priv fn get(url: str) -> Vec<u8> needs { host.Sys, std.sys.Clock } fails { Gone } {
+    // MusicBrainz is often busy for a few seconds
+    for i in 0..TRIES {
+        let r = host.fetch("GET", url, "", "", "")
+        if r.status == 200 { return r.body.clone() }
+        if r.status == 404 || r.status == 400 { return [] }
+        if r.status == 0 && i > 1 { break }
+        if i + 1 < TRIES { std.sys.Clock.sleep(std.time.millis(std.num.min(4000, 1200 * (i.to_i64() + 1)))) }
+    }
+    fail Gone {}
+}
+// `x(ask()?) catch` would take a server that does not answer for an empty answer: each answer has its own line.
+priv fn Helper.ask(mut h: Helper, path: str) -> Vec<u8> needs { host.Sys, std.sys.Clock } fails { Gone } {
+    let left = h.asked + 1.1 - host.Sys.clock()
+    if left > 0.0 { std.sys.Clock.sleep(std.time.millis((left * 1000.0).to_i64() + 1)) }
+    let out = get("${MB}${path}") catch { _ => { h.asked = host.Sys.clock(); fail Gone {} } }
+    h.asked = host.Sys.clock()
+    out
+}
+
+/// The group of releases: by the address at Spotify, by the barcode, and by name and artist.
+priv fn Helper.group(mut h: Helper, a: Ask) -> str needs { host.Sys, std.sys.Clock } fails { Gone } {
+    if !a.album.is_empty() {
+        let link = h.ask("/url?resource=${escape("https://open.spotify.com/album/${a.album}")}&inc=release-rels&fmt=json")?
+        let id = read_link(link) catch { _ => "" }
+        if is_id(id) { let text = h.ask("/release-group?release=${id}&fmt=json")?; let g = read_group(text) catch { _ => "" }; if is_id(g) { return g } }
+    }
+    if !a.code.is_empty() {
+        let short = a.code.clone()
+        while short.starts_with("0") { short = "${short[1..short.len()]}" }
+        let text = h.ask("/release?query=${escape("barcode:${a.code} OR barcode:${short} OR barcode:0${short}")}&fmt=json&limit=5")?
+        let g = read_group(text) catch { _ => "" }
+        if is_id(g) { return g }
+    }
+    if plain(a.name).is_empty() || plain(a.artist).is_empty() { return "" }
+    // several artists stand in a row: the first one is enough for the question
+    let first = "${a.artist[0..std.text.find(a.artist, ",") ?? a.artist.len()]}"
+    let name = "${a.name[0..std.text.find(a.name, " (") ?? a.name.len()]}"
+    name = "${name[0..std.text.find(name, " - ") ?? name.len()]}"
+    let text = h.ask("/release-group?query=${escape("releasegroup:")}${quoted(name)}${escape(" AND artist:")}${quoted(first)}&fmt=json&limit=10")?
+    let g = find_group(text, name, a.artist, a.single) catch { _ => "" }
+    if is_id(g) { g } else { "" }
+}
+priv fn quits(desk: std.sync.Shared<std.sync.Mutex<Desk>>) -> bool { std.sync.Shared.with_mutex(desk) { mut d => d.quit } }
+
+/// Looks for the release that shows the most sides, and for the sides of the record.
+priv fn Helper.search(mut h: Helper, a: Ask, desk: std.sync.Shared<std.sync.Mutex<Desk>>) -> Art needs { host.Sys, std.sys.Clock } fails { Gone } {
+    let none = Art { asked: true, way: WAY }
+    let n = a.songs.len()
+    h.short = false
+    // the sleeve is known already, and only its sides are still to be found
+    if a.kind == .Vinyl && n > 0 && is_id(a.had.release) && !a.had.pages.is_empty() {
+        let text = h.ask("/release/${a.had.release}?inc=recordings&fmt=json")?
+        let cuts = read_cuts(text) catch { _ => [] }
+        if sides_of(cuts, a.songs) is .Some(s) { return Art { sides: s.clone(), way: WAY, ..a.had.clone() } }
+    }
+    let group = h.group(a)?
+    if group.is_empty() { return none }
+    let all: Vec<Release> = []
+    for _ in 0..4u64 {
+        if quits(desk) { fail Gone {} }
+        let text = h.ask("/release?release-group=${group}&inc=media&limit=100&offset=${all.len()}&fmt=json")?
+        let (total, came) = read_releases(text, mut all) catch { _ => (0u64, 0u64) }
+        if came == 0 || all.len() >= total { break }
+    }
+    // the pictures of the likeliest releases
+    let (best, worth): (Art, u64) = (none.clone(), 0)
+    let looked: u64 = 0
+    for r in rank(all, a.kind, n) {
+        if looked >= 8 { break }
+        if quits(desk) { fail Gone {} }
+        looked += 1
+        let text = get("${CAA}/release/${r.id}/") catch { _ => { h.short = true; [] } }
+        let x = art_of(r.id, read_pictures(text) catch { _ => [] }, a.kind, if a.kind == .Vinyl { r.vinyl * 2 } else { r.discs })
+        let w = x.worth(a.kind)
+        if w > worth { worth = w; best = move x }
+        // nothing is missing: front, back and labels
+        if worth >= (if a.kind == .Vinyl { 200 } else if a.kind == .Disc { 170 } else { 100 }) { break }
+    }
+    // no such record has pictures: the group's front alone
+    if worth == 0 {
+        let text = get("${CAA}/release-group/${group}/")?
+        let x = art_of(group, read_pictures(text) catch { _ => [] }, .Tape)
+        if !x.pages.is_empty() { best = move x }
+    }
+    if a.kind == .Vinyl && n > 0 {
+        let tried: Vec<str> = []
+        for id in [if best.release == group { "" } else { best.release.clone() }, nearest(all, n)] {
+            if id.is_empty() || tried.contains(id) || quits(desk) { continue }
+            tried.push(id.clone())
+            // pictures that were found are not given up for this
+            let text = h.ask("/release/${id}?inc=recordings&fmt=json") catch { _ => { h.short = true; continue } }
+            let cuts = read_cuts(text) catch { _ => [] }
+            if sides_of(cuts, a.songs) is .Some(s) { best.sides = s.clone(); break }
+        }
+    }
+    best
+}
+
+/// One question to Discogs with the user's key; at most sixty a minute are allowed.
+priv fn Helper.ask_discogs(mut h: Helper, path: str) -> Vec<u8> needs { host.Sys, std.sys.Clock } fails { Gone } {
+    for i in 0..3u64 {
+        let left = h.discogs + 1.1 - host.Sys.clock()
+        if left > 0.0 { std.sys.Clock.sleep(std.time.millis((left * 1000.0).to_i64() + 1)) }
+        let r = host.ask_discogs(path)
+        h.discogs = host.Sys.clock()
+        if r.status == 200 { return r.body.clone() }
+        if r.status == 404 { return [] }
+        // the key is wrong, or there is no net
+        if r.status == 401 || r.status == 403 || r.status == 0 { break }
+        std.sys.Clock.sleep(std.time.millis(5000 * (i.to_i64() + 1)))
+    }
+    fail Gone {}
+}
+/// What Discogs has of this music. The release that shows the most sides is taken, among those that most people own.
+priv fn Helper.look_up(mut h: Helper, a: Ask, desk: std.sync.Shared<std.sync.Mutex<Desk>>) -> Art needs { host.Sys, std.sys.Clock } fails { Gone } {
+    let ids: Vec<str> = []
+    if is_number(a.had.discogs) { ids.push(a.had.discogs.clone()) } else {
+        let form = match a.kind { .Vinyl => "Vinyl", .Disc => "CD", .Tape => "Cassette" }
+        let first = "${a.artist[0..std.text.find(a.artist, ",") ?? a.artist.len()]}"
+        let name = "${a.name[0..std.text.find(a.name, " (") ?? a.name.len()]}"
+        name = "${name[0..std.text.find(name, " - ") ?? name.len()]}"
+        if plain(name).is_empty() || plain(first).is_empty() { return Art {} }
+        let text = h.ask_discogs("database/search?type=release&artist=${escape(first)}&release_title=${escape(name)}&format=${form}&per_page=50")?
+        ids = read_hits(text, name, a.artist, a.single) catch { _ => [] }
+    }
+    let (best, worth): (Art, u64) = (Art {}, 0)
+    let sides: Vec<Vec<str>> = []
+    let looked: u64 = 0
+    for id in ids {
+        if looked >= 4 { break }
+        if quits(desk) { fail Gone {} }
+        looked += 1
+        let text = h.ask_discogs("releases/${id}")?
+        let f = read_found(text) catch { _ => continue }
+        if f.id != id { continue }
+        if a.kind == .Vinyl && sides.is_empty() { if sides_of(f.cuts, a.songs) is .Some(s) { sides = s.clone() } }
+        let round: Vec<bool> = [false]
+        if a.kind != .Tape {
+            for i in 1..std.num.max(1, std.num.min(f.pics.len(), 10)) {
+                if quits(desk) { fail Gone {} }
+                let raw = get(f.pics[i]) catch { _ => [] }
+                round.push(match try image.decode(raw, image.Caps.default()) { .Ok(p) => is_round(scene.Photo { w: p.w.to_u64(), h: p.h.to_u64(), px: p.pixels.clone() }), .Err(_) => false })
+            }
+        }
+        let x = art_from(f, round, a.kind, if a.kind == .Vinyl { std.num.max(1, f.records) * 2 } else { 1 })
+        let w = x.worth(a.kind)
+        if w > worth { worth = w; best = move x }
+        if !best.gaps(a.kind, 0) && (a.kind != .Vinyl || a.songs.is_empty() || !sides.is_empty()) { break }
+    }
+    if !sides.is_empty() { best.sides = move sides; if best.discogs.is_empty() && !ids.is_empty() { best.discogs = ids[0].clone() } }
+    best
+}
+
+priv fn file_of(dir: str, at: str) -> str { "${dir}/${std.hash.fnv1a(at)}.img" }
+/// A picture from the folder, or else from the archive, and then into the folder. `who` tells two threads apart that
+/// fetch the same picture. Empty when it cannot be had.
+pub fn picture(dir: str, at: str, who: str) -> Vec<u8> needs { host.Sys, std.sys.Clock, std.sys.Fs } {
+    if is_discogs(at) { return get(at) catch { _ => [] } }
+    if !is_address(at) { return [] }
+    if !dir.is_empty() { if (try std.sys.Fs.read(file_of(dir, at))) is .Ok(b) { if !b.is_empty() { return b.clone() } } }
+    let b = get(at) catch { _ => return [] }
+    if !dir.is_empty() && !b.is_empty() {
+        try {
+            if !std.sys.Fs.exists(dir)? { std.sys.Fs.make_dir_all(dir)? }
+            let part = "${file_of(dir, at)}.${who}"
+            std.sys.Fs.write(part, b.clone())?
+            std.sys.Fs.rename(part, file_of(dir, at))?
+        } catch { _ => {} }
+    }
+    b
+}
+/// Throws away the pictures of sleeves that have left the wall.
+priv fn tidy(dir: str, keep: Vec<str>) needs { std.sys.Fs } {
+    if dir.is_empty() { return }
+    let names: Vec<str> = []
+    for at in keep { names.push("${std.hash.fnv1a(at)}.img") }
+    let list = std.sys.Fs.list(dir) catch { _ => return }
+    for e in list { if e.name.contains(".img") && !names.contains(e.name) { std.sys.Fs.remove("${dir}/${e.name}") catch { _ => {} } } }
+}
+
+/// Looks up what is asked until the program ends. Everything that is slow happens here: the painter finds the pictures
+/// in the folder.
+pub fn help(desk: std.sync.Shared<std.sync.Mutex<Desk>>) needs { host.Sys, std.sys.Clock, std.sys.Fs } {
+    let (dir, keep): (str, Vec<str>) = ("", [])
+    std.sync.Shared.with_mutex(desk) { mut d => dir = d.dir.clone(); keep = d.keep.clone() }
+    tidy(dir, keep)
+    let h = Helper { dir: dir.clone() }
+    let later: Vec<str> = []
+    let missed: Vec<(f64, u64, Ask)> = []
+    loop {
+        let quit = false
+        let ask: Option<Ask> = .None
+        std.sync.Shared.with_mutex(desk) { mut d => quit = d.quit; if !d.asks.is_empty() { ask = .Some(d.asks.remove(0) catch { _ => return }) } }
+        if quit { return }
+        let turn: u64 = 0
+        if ask is .None { for i in 0..missed.len() {
+            if host.Sys.clock() < missed[i].0 { continue }
+            let m = missed.remove(i) catch { _ => return }
+            let here = false
+            std.sync.Shared.with_mutex(desk) { mut d => here = d.here.contains(m.2.key) }
+            if here { turn = m.1; ask = .Some(m.2.clone()) }
+            break
+        } }
+        let .Some(a) = move ask else {
+            // the pages behind the front, while nothing else is asked
+            if later.is_empty() || dir.is_empty() { later = []; std.sys.Clock.sleep(std.time.millis(100)); continue }
+            let _ = picture(dir, later.remove(0) catch { _ => continue }, "a")
+            continue
+        }
+        // a newer question about the same sleeve takes the place of what was put off
+        let rest: Vec<(f64, u64, Ask)> = []
+        for m in missed { if m.2.key != a.key { rest.push((m.0, m.1, m.2.clone())) } }
+        missed = move rest
+        let art = a.had.clone()
+        let gone = false
+        h.short = false
+        if !art.asked || (a.kind == .Vinyl && !a.songs.is_empty() && art.sides.is_empty()) { art = h.search(a, desk) catch { _ => { gone = true; a.had.clone() } } }
+        if quits(desk) { return }
+        if host.Sys.token_has(2) != 0 && art.gaps(a.kind, a.songs.len()) {
+            let more = h.look_up(a, desk) catch { _ => { h.short = true; Art {} } }
+            art.fill(more, a.kind)
+        }
+        if (gone || h.short) && turn + 1 < TIMES { missed.push((host.Sys.clock() + AGAIN, turn + 1, if gone || art.pages.is_empty() { a.clone() } else { Ask { had: art.lasting(), ..a.clone() } })) } else if !art.discogs.is_empty() { missed.push((host.Sys.clock() + FRESH, 0, Ask { had: art.lasting(), ..a.clone() })) }
+        // nobody answered: that is no answer
+        if (gone || (h.short && art.pages.is_empty())) && art.discogs.is_empty() { continue }
+        if gone { art.asked = false }
+        if !dir.is_empty() {
+            for i in 0..art.pages.len() { if is_discogs(art.pages[i]) { continue }; if i == 0 { let _ = picture(dir, art.pages[i], "a") } else { later.push(art.pages[i].clone()) } }
+            for at in art.labels { if is_address(at) && !quits(desk) { let _ = picture(dir, at, "a") } }
+        }
+        std.sync.Shared.with_mutex(desk) { mut d => d.done.push((a.key, art.clone())) }
+    }
+}

@@ -7,7 +7,9 @@ namespace spotify
 pub struct Song { title: str = "", uri: str = "", secs: f64 = 0.0 }
 /// An album, a playlist, or a single song.
 /// `kind` and `id` are those of the [[Entry]] it came from.
-pub struct Media { name: str, artist: str = "", cover: str = "", songs: Vec<Song> = [], kind: str = "", id: str = "" }
+pub struct Media { name: str, artist: str = "", cover: str = "", songs: Vec<Song> = [], kind: str = "", id: str = "",
+    /// The barcode of an album.
+    code: str = "" }
 @derive(Copy, Eq, Show)
 pub enum Kind { Album, Playlist, Track, Artist,
     /// All songs with a heart, and those played lately: lists that need no number.
@@ -100,6 +102,7 @@ pub fn read_songs(text: [u8], mut out: Media) -> str fails { std.json.Bad } {
     if page.opt_field("tracks")? is .Some(inner) { // an album
         out.artist = artists(page)?
         out.cover = image_of(page)?
+        if page.opt_field("external_ids")? is .Some(x) { if is_there(x) { out.code = x.opt_str("upc")? ?? x.opt_str("ean")? ?? "" } }
         page = inner
     }
     let items = page.opt_field("items")? ?? return ""

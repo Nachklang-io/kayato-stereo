@@ -25,8 +25,15 @@ pub struct Sleeve {
     files: Vec<str> = [],
     /// A single song: its address and length.
     uri: str = "", secs: f64 = 0.0,
+    /// The real sleeve from the Cover Art Archive.
+    art: archive.Art = archive.Art {},
 }
 pub fn Sleeve.new(form: Form) -> Sleeve { Sleeve { form: form.word() } }
+/// The pictures to look through: the pages of the real sleeve, or the one cover.
+pub fn Sleeve.pages(s: Sleeve) -> Vec<str> { if s.art.pages.is_empty() { [s.cover.clone()] } else { s.art.pages.clone() } }
+pub fn Sleeve.page(s: Sleeve, i: u64) -> str { let p = s.pages(); p[i % p.len()].clone() }
+/// The cover alone, without anything from the archive.
+pub fn Sleeve.bare(s: Sleeve) -> Sleeve { Sleeve { art: archive.Art { asked: s.art.asked }, ..s.clone() } }
 pub fn Sleeve.shape(s: Sleeve) -> Form { Form.of(s.form) }
 /// The same music has the same number, whatever it was called when it was chosen.
 pub fn Sleeve.key(s: Sleeve) -> u64 {
@@ -44,8 +51,14 @@ pub fn put_in_front(mut row: Vec<Sleeve>, s: Sleeve) {
 
 /// A picture to make: a sleeve, or the label of a record's side.
 pub enum Job {
-    Sleeve { sleeve: Sleeve, print: bool }
-    Label { under: bool, sleeve: Sleeve, title: str, side: str, print: bool }
+    /// `page` of its pictures, 0 is the front.
+    Sleeve { sleeve: Sleeve, page: u64, print: bool }
+    /// `real`: the address of the record's own label, or empty.
+    Label { under: bool, sleeve: Sleeve, real: str, title: str, side: str, print: bool }
+    /// The disc in the tray, with its own print if there is one.
+    Disc { at: str }
+    /// A picture by itself for the whole screen.
+    Page { at: str }
     /// A cover by itself, small and large.
     Cover { at: str }
     /// A unit's front, `w` by `h` pixels.
@@ -55,17 +68,20 @@ pub enum Job {
 pub enum Done {
     Sleeve { key: u64, title: str, form: Form, photo: scene.Photo }
     Label { under: bool, photo: scene.Photo }
+    Disc { px: Vec<u8> }
+    Page { at: str, photo: scene.Photo }
     Cover { at: str, small: scene.Photo, big: scene.Photo, tint: [u8; 3] }
     Front { unit: front.Unit, photo: scene.Photo }
 }
 /// The table between the window and the maker of the pictures.
-pub struct Desk { jobs: Vec<Job> = [], done: Vec<Done> = [], quit: bool = false, assets: str = "", stock: front.Stock = front.Stock {}, badge: Option<scene.Photo> = .None }
+pub struct Desk { jobs: Vec<Job> = [], done: Vec<Done> = [], quit: bool = false, assets: str = "", dir: str = "", stock: front.Stock = front.Stock {}, badge: Option<scene.Photo> = .None }
 
 /// Makes pictures until the program ends.
 pub fn paint(desk: std.sync.Shared<std.sync.Mutex<Desk>>) needs { host.Sys, std.sys.Clock, std.sys.Fs } {
     let covers: Vec<(str, scene.Photo)> = []
     let fronts = front.Fronts.load()
-    let stock = std.sync.Shared.with_mutex(desk) { mut d => d.stock.clone() }
+    let (stock, dir): (front.Stock, str) = (front.Stock {}, "")
+    std.sync.Shared.with_mutex(desk) { mut d => stock = d.stock.clone(); dir = d.dir.clone() }
     loop {
         let quit = false
         let assets = ""
@@ -74,12 +90,23 @@ pub fn paint(desk: std.sync.Shared<std.sync.Mutex<Desk>>) needs { host.Sys, std.
         if quit { return }
         let .Some(j) = move job else { std.sys.Clock.sleep(std.time.millis(60)); continue }
         let made: Done = match j {
-            .Sleeve { sleeve, print } => {
-                let c = cover_of(mut covers, sleeve.cover)
-                Done.Sleeve { key: sleeve.key(), title: if sleeve.artist.is_empty() { sleeve.name.clone() } else { "${sleeve.name} – ${sleeve.artist}" }, form: sleeve.shape(), photo: sleeve_photo(sleeve, c, print, assets) }
+            .Sleeve { sleeve, page, print } => {
+                let c = cover_of(mut covers, sleeve.page(page), dir)
+                // without the archive's picture Spotify's stands in
+                if c.w == 0 && page == 0 { c = cover_of(mut covers, sleeve.cover, dir) }
+                Done.Sleeve { key: sleeve.key(), title: if sleeve.artist.is_empty() { sleeve.name.clone() } else { "${sleeve.name} – ${sleeve.artist}" }, form: sleeve.shape(), photo: if page == 0 { sleeve_photo(sleeve, c, print, assets) } else { page_photo(sleeve, c, assets) } }
             },
-            .Label { under, sleeve, title, side, print } => { let c = cover_of(mut covers, sleeve.cover); Done.Label { under, photo: label_photo(sleeve, c, title, side, print, assets) } },
-            .Cover { at } => { let c = cover_of(mut covers, at); let tiny = square(c, 8); Done.Cover { at: at.clone(), small: square(c, 300), big: square(c, 640), tint: mean(tiny) } },
+            .Label { under, sleeve, real, title, side, print } => {
+                let own = cover_of(mut covers, real, dir)
+                if own.w > 0 { Done.Label { under, photo: real_label(own) } } else {
+                    let c = cover_of(mut covers, sleeve.page(0), dir)
+                    if c.w == 0 { c = cover_of(mut covers, sleeve.cover, dir) }
+                    Done.Label { under, photo: label_photo(sleeve, c, title, side, print, assets) }
+                }
+            },
+            .Disc { at } => { let c = cover_of(mut covers, at, dir); Done.Disc { px: front.disc_picture(if c.w > 0 { disc_print(c) } else { c }) } },
+            .Page { at } => { let c = cover_of(mut covers, at, dir); Done.Page { at: at.clone(), photo: c } },
+            .Cover { at } => { let c = cover_of(mut covers, at, dir); let tiny = square(c, 8); Done.Cover { at: at.clone(), small: square(c, 300), big: square(c, 640), tint: mean(tiny) } },
             .Front { unit, look, w, h } => Done.Front { unit, photo: front.front_picture(unit, fronts.sheet[unit.ix()], stock, look, w, h) },
         }
         std.sync.Shared.with_mutex(desk) { mut d => d.done.push(move made) }
@@ -93,16 +120,17 @@ pub fn is_cover_address(u: str) -> bool {
     let host = "${rest[0..std.text.find(rest, "/") ?? rest.len()]}"
     host.ends_with(".scdn.co") || host.ends_with(".spotifycdn.com")
 }
-/// The cover from the shelf, from Spotify, or from inside a music file; empty when there is none.
-priv fn cover_of(mut shelf: Vec<(str, scene.Photo)>, at: str) -> scene.Photo needs { host.Sys, std.sys.Fs } {
+/// The cover from the shelf, from Spotify, from the archive, or from inside a music file; empty when there is none.
+priv fn cover_of(mut shelf: Vec<(str, scene.Photo)>, at: str, dir: str) -> scene.Photo needs { host.Sys, std.sys.Clock, std.sys.Fs } {
     if at.is_empty() { return scene.Photo {} }
     for x in shelf { if x.0 == at { return x.1.clone() } }
     let raw: Vec<u8> = if is_cover_address(at) {
         let r = host.fetch("GET", at, "", "", "")
         if r.status == 200 { r.body.clone() } else { [] }
-    } else if at.starts_with("/") { match try std.sys.Fs.read(at) { .Ok(b) => inner_cover(b), .Err(_) => [] } } else { [] }
+    } else if archive.is_address(at) || archive.is_discogs(at) { archive.picture(dir, at, "p") } else if at.starts_with("/") { match try std.sys.Fs.read(at) { .Ok(b) => inner_cover(b), .Err(_) => [] } } else { [] }
     let photo: scene.Photo = match try image.decode(raw, image.Caps.default()) { .Ok(pic) => scene.Photo { w: pic.w.to_u64(), h: pic.h.to_u64(), px: pic.pixels.clone() }, .Err(_) => scene.Photo {} }
-    if photo.w > 0 {
+    // the archive's large pictures lie in its folder: here they would only take room
+    if photo.w > 0 && !archive.is_address(at) && !archive.is_discogs(at) {
         shelf.push((at.clone(), photo.clone()))
         if shelf.len() > KEPT + 3 { let _ = shelf.remove(0) catch { _ => return photo } }
     }

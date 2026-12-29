@@ -56,7 +56,9 @@ pub struct Take { start: f64 = 0.0, dur: f64 = 0.0, off: f64 = 0.0, uri: str = "
 @derive(std.Json, Eq)
 pub struct Media {
     record: Vec<Song> = [], name: str = "", artist: str = "", cover: str = "", size: u64 = 30, rpm: f64 = 33.333, back: bool = false,
-    disc: Vec<Song> = [], disc_name: str = "",
+    /// Which record of an album, the number of its sleeve, and its real labels.
+    lp: u64 = 0, key: u64 = 0, art: archive.Art = archive.Art {},
+    disc: Vec<Song> = [], disc_name: str = "", disc_key: u64 = 0, disc_print: str = "",
     /// 1 Normal, 2 CrO2, 3 Metal.
     tape: u64 = 0, tape_name: str = "", side_b: bool = false, pos: f64 = 0.0, takes: Vec<Take> = [],
 }
@@ -90,10 +92,12 @@ pub struct Settings {
     profiles: Vec<Profile> = [],
     /// The music chosen last, the newest first, and whether its sleeves lean at the wall.
     recent: Vec<wall.Sleeve> = [], show_wall: bool = true,
+    /// Sleeves and labels come from the Cover Art Archive where it has them.
+    archive: bool = true,
 }
 
 /// This version, as the settings show it. The same stands in package.blood; tools/bundle.sh compares them.
-pub const VERSION: str = "0.9.4"
+pub const VERSION: str = "0.9.6"
 /// Where the source and the versions are on GitHub.
 pub const REPO: str = "Nachklang-io/kayato-stereo"
 

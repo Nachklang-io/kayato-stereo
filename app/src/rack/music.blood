@@ -84,8 +84,13 @@ pub fn Rack.receive(mut s: Rack, unit: front.Unit, m: spotify.Media) {
     s.chose(wall.Sleeve { name: m.name.clone(), artist: m.artist.clone(), cover: m.cover.clone(), kind: if m.kind.is_empty() { "album" } else { m.kind.clone() }, id: m.id.clone(),
         uri: if m.kind == "track" { tracks[0].uri.clone() } else { "" }, secs: tracks[0].secs, ..wall.Sleeve.new(form_of(unit, tracks.len())) })
     match unit {
-        .Cd => { if s.cd.open { s.cd.put(move tracks, m.name) } },
-        .Tt => { s.tt.lay(tt.Record { artist: m.artist.clone(), cover: m.cover.clone(), ..tt.Record.press(m.name, tracks) }) },
+        .Cd => { if s.cd.open { let x = s.wall[0].clone(); s.cd.put(move tracks, m.name, x.key(), if s.set.archive { x.art.label(0) } else { "" }) } },
+        .Tt => {
+            let x = s.wall[0].clone()
+            let r = tt.Record { artist: m.artist.clone(), cover: m.cover.clone(), key: x.key(), art: x.art.clone(), ..tt.Record.press(m.name, tracks) }
+            if s.set.archive && !x.art.sides.is_empty() { let _ = r.share_out(x.art.sides) }
+            s.tt.lay(move r)
+        },
         .Deck => { if s.deck.door { s.deck.put(deck.Cassette.mix(m.name, tracks)) } },
         .Lt => {
             let songs: Vec<loops.Song> = []
@@ -95,6 +100,7 @@ pub fn Rack.receive(mut s: Rack, unit: front.Unit, m: spotify.Media) {
         .Np => { if s.net.adding { s.net.adding = false; s.net.line_up(m.songs) } else { s.net.use(netplay.List { name: m.name.clone(), artist: m.artist.clone(), kind: if m.kind.is_empty() { "album" } else { m.kind.clone() }, id: m.id.clone(), songs: m.songs.clone() }) } },
         _ => {},
     }
+    s.seek_art(m, unit)
     s.shut_after(unit)
 }
 
