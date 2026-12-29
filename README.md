@@ -5,6 +5,9 @@
 A hi-fi stack for the Mac: turntable, equalizer, tuner, CD player, cassette deck, practice player, network player and
 amplifier, drawn like real units and connected like real units. A native macOS app. Version 0.9.7.
 
+**A treat for everybody who misses vinyl: put on not just any copy of an album, but [your own pressing](#put-on-your-pressing), with its
+sleeve, its labels and its sides.**
+
 <a href="https://blood-lang.org"><img src="docs/images/blood-icon.svg" alt="Blood" width="56" align="left" hspace="12"></a>
 
 **Made with [Blood](https://blood-lang.org).** Units, turntable, sound engine and MP3 encoder are written in the
@@ -15,6 +18,30 @@ programming language Blood; only a thin layer to macOS is Objective-C and Metal.
 https://github.com/user-attachments/assets/054c372e-cf23-47ab-b56d-1386c6c46225
 
 ![The whole stack](docs/images/stack.webp)
+
+## Put on YOUR pressing
+
+You do not just play the album. You put on the record that **you** own, or the one you sold years ago and still miss: the
+British first pressing, the Japanese one with its obi, the reissue from the bargain bin.
+
+![Choosing the version of a cover; album and covers are made up for this picture](docs/images/versions.webp)
+
+- **Choose your version.** The app lists the releases of an album with cover, year, country, format and label. Take yours:
+  right-click a sleeve at the wall, or open the menu of the platter or the CD tray.
+- **Everything of it comes along.** Front and back of the sleeve, inner sleeve and booklet, the real labels on the record,
+  the real print on the CD, as far as somebody has scanned them.
+- **Side A stays side A.** The titles lie on the sides as on the real record. You turn it over where you used to turn it
+  over, and a double album goes on record by record.
+- **It remembers.** Your choice stays for good, also when the sleeve has long left the wall. If you do not choose, the app
+  takes the release that shows the most.
+- **Look at the sleeve while it plays.** A double click turns to the next picture, the right button fills the whole screen.
+- **CDs too.** A disc in its true size, with its own print, comes down into the open drawer before it shuts.
+
+![A CD comes down into the drawer of the PD-7700](docs/images/cd-drawer.webp)
+
+The pictures come from [MusicBrainz](https://musicbrainz.org) and the [Cover Art Archive](https://coverartarchive.org), and
+with a free key of your own also from [Discogs](https://www.discogs.com). Is your pressing missing? Add it there, and it can
+turn on your platter.
 
 ## Highlights
 
@@ -27,13 +54,10 @@ https://github.com/user-attachments/assets/054c372e-cf23-47ab-b56d-1386c6c46225
 - **A cassette deck that records.** Whatever the selector sends becomes an MP3 with 320 kbit/s, by an encoder written in Blood.
 - **Practising with A-B loops.** Pitch and tempo apart from each other, for Spotify, your own files and YouTube.
 - **Records leaning at the wall.** The last ten covers stand beside the stack, true to scale, ready to be put on again.
-- **Real sleeves and labels.** Front, back, both labels and the titles of side A and B come from the real release, from
-  MusicBrainz and the Cover Art Archive, and with a key of your own from Discogs. A double click turns the sleeve, the right button shows it on the full screen.
-  Which release it is, the app decides, or you: every version of the cover can be chosen, for records and CDs, and the choice stays.
 - **It steers real hi-fi units.** Infrared and switched sockets through Home Assistant.
 - **One native program.** No server of its own, no data collection. The stack stands on the desktop without a window frame, sharp at every size.
 
-[Highlights](#highlights) · [Units](#units) · [Installing](#installing) · [Permissions](#permissions) · [Architecture](#architecture) ·
+[Your pressing](#put-on-your-pressing) · [Highlights](#highlights) · [Units](#units) · [Installing](#installing) · [Permissions](#permissions) · [Architecture](#architecture) ·
 [Error handling](#error-handling) · [FAQ](#faq) · [Developing](#developing)
 
 ## Units

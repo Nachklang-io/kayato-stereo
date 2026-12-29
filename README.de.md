@@ -5,6 +5,9 @@
 Eine Stereoanlage für den Mac: Plattenspieler, Equalizer, Tuner, CD-Player, Kassettendeck, Übungsplayer, Netzwerkplayer
 und Verstärker, gezeichnet wie echte Geräte und verkabelt wie echte Geräte. Eine native macOS-App. Version 0.9.7.
 
+**Ein Leckerbissen für alle Vinylnostalgiker: Leg nicht irgendein Exemplar auf, sondern [deine eigene Pressung](#leg-deine-pressung-auf), mit ihrer
+Hülle, ihren Mittelbildern und ihren Seiten.**
+
 <a href="https://blood-lang.org"><img src="docs/images/blood-icon.svg" alt="Blood" width="56" align="left" hspace="12"></a>
 
 **Erstellt mit [Blood](https://blood-lang.org).** Geräte, Plattenspieler, Klangerzeugung und MP3-Encoder sind in der
@@ -15,6 +18,31 @@ Programmiersprache Blood geschrieben; nur eine dünne Schicht zu macOS ist Objec
 https://github.com/user-attachments/assets/054c372e-cf23-47ab-b56d-1386c6c46225
 
 ![Die ganze Anlage](docs/images/stack.webp)
+
+## Leg DEINE Pressung auf
+
+Du spielst nicht einfach das Album. Du legst genau die Platte auf, die **du** hast, oder die, die du vor Jahren verkauft
+hast und bis heute vermisst: die britische Erstpressung, die japanische mit Obi, die Nachpressung aus der Grabbelkiste.
+
+![Auswahl der Cover-Version; Album und Cover sind für dieses Bild erfunden](docs/images/versions.webp)
+
+- **Wähle deine Version.** Die App zeigt die Veröffentlichungen eines Albums mit Cover, Jahr, Land, Format und Label. Nimm
+  deine: per Rechtsklick auf eine Hülle an der Wand oder im Menü von Plattenteller und CD-Lade.
+- **Alles, was dazugehört, kommt mit.** Vorder- und Rückseite der Hülle, Innenhülle und Beiheft, die echten Mittelbilder auf
+  der Platte, der echte Aufdruck auf der CD, soweit jemand sie eingescannt hat.
+- **Seite A bleibt Seite A.** Die Titel liegen auf den Seiten wie auf der echten Platte. Du drehst sie dort um, wo du sie
+  immer umgedreht hast, und ein Doppelalbum legst du Platte für Platte auf.
+- **Sie merkt es sich.** Deine Wahl bleibt dauerhaft, auch wenn die Hülle längst nicht mehr an der Wand lehnt. Wählst du
+  nichts, nimmt die App die Veröffentlichung, von der am meisten zu sehen ist.
+- **Hülle ansehen, während die Platte läuft.** Ein Doppelklick blättert zum nächsten Bild, die rechte Maustaste füllt den
+  ganzen Bildschirm.
+- **CDs auch.** Die CD senkt sich in Originalgröße und mit ihrem eigenen Aufdruck in die offene Lade, bevor diese schließt.
+
+![Eine CD senkt sich in die Lade des PD-7700](docs/images/cd-drawer.webp)
+
+Die Bilder kommen von [MusicBrainz](https://musicbrainz.org) und dem [Cover Art Archive](https://coverartarchive.org), mit
+einem eigenen kostenlosen Schlüssel auch von [Discogs](https://www.discogs.com). Deine Pressung fehlt? Trag sie dort ein,
+dann kann sie sich auch auf deinem Plattenteller drehen.
 
 ## Highlights
 
@@ -28,14 +56,11 @@ https://github.com/user-attachments/assets/054c372e-cf23-47ab-b56d-1386c6c46225
   geschriebenen Encoder.
 - **Üben mit A-B-Schleifen.** Tonhöhe und Tempo unabhängig voneinander, für Spotify, eigene Dateien und YouTube.
 - **Platten an der Wand.** Die letzten zehn Cover lehnen maßstabsgerecht neben der Anlage und lassen sich wieder auflegen.
-- **Echte Hüllen und Mittelbilder.** Vorderseite, Rückseite, beide Mittelbilder und die Titel von Seite A und B stammen von
-  der echten Veröffentlichung, aus MusicBrainz und dem Cover Art Archive, mit eigenem Schlüssel auch von Discogs. Ein Doppelklick blättert, die rechte Maustaste
-  zeigt das Bild im Vollbild. Welche Version es ist, entscheidet die App oder du: Für Platten und CDs lässt sich jede Version des Covers wählen, und die Wahl bleibt.
 - **Steuert echte Hi-Fi-Geräte.** Infrarot und geschaltete Steckdosen über Home Assistant.
 - **Ein natives Programm.** Kein eigener Server, keine Datensammlung. Die Anlage steht ohne Fensterrahmen
   auf dem Schreibtisch, scharf in jeder Größe.
 
-[Highlights](#highlights) · [Geräte](#geräte) · [Installieren](#installieren) · [Freigaben](#freigaben) · [Architektur](#architektur) ·
+[Deine Pressung](#leg-deine-pressung-auf) · [Highlights](#highlights) · [Geräte](#geräte) · [Installieren](#installieren) · [Freigaben](#freigaben) · [Architektur](#architektur) ·
 [Fehlerbehandlung](#fehlerbehandlung) · [FAQ](#faq) · [Entwickeln](#entwickeln)
 
 ## Geräte
