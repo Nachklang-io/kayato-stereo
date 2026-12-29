@@ -148,6 +148,7 @@ void kayato_stage_picture(uint32_t slot, const uint8_t *rgba, size_t len, uint32
 void kayato_stage_place(const double *box, size_t box_len, uint32_t rate) { (void)box; (void)box_len; (void)rate; }
 uint64_t kayato_stage_changes(void) { return 0; }
 int32_t kayato_stage_next(void) { return 0; }
+double kayato_stage_beat(void) { return 1.0 / 60; }
 void kayato_stage_draw(const float *look, size_t len) { (void)look; (void)len; }
 double kayato_clock(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec + (double)t.tv_nsec * 1e-9; }
 

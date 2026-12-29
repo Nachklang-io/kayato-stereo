@@ -35,6 +35,8 @@ pub fn Sleeve.page(s: Sleeve, i: u64) -> str { let p = s.pages(); p[i % p.len()]
 /// The cover alone, without anything from the archive.
 pub fn Sleeve.bare(s: Sleeve) -> Sleeve { Sleeve { art: archive.Art { asked: s.art.asked }, ..s.clone() } }
 pub fn Sleeve.shape(s: Sleeve) -> Form { Form.of(s.form) }
+/// As what it is seen: a single may be a maxi single, as large as an album.
+pub fn Sleeve.seen(s: Sleeve) -> Form { if s.shape() == .Single && s.art.cut() is .Some(c) && c.0 > 7 { .Album } else { s.shape() } }
 /// The same music has the same number, whatever it was called when it was chosen.
 pub fn Sleeve.key(s: Sleeve) -> u64 {
     let what = "${s.form}|${s.kind}|${s.id}"
@@ -103,11 +105,11 @@ pub fn paint(desk: std.sync.Shared<std.sync.Mutex<Desk>>) needs { host.Sys, std.
                 let c = cover_of(mut covers, sleeve.page(page), dir)
                 // without the archive's picture Spotify's stands in
                 if c.w == 0 && page == 0 { c = cover_of(mut covers, sleeve.cover, dir) }
-                Done.Sleeve { key: sleeve.key(), title: if sleeve.artist.is_empty() { sleeve.name.clone() } else { "${sleeve.name} – ${sleeve.artist}" }, form: sleeve.shape(), photo: if page == 0 { sleeve_photo(sleeve, c, print, assets) } else { page_photo(sleeve, c, assets) } }
+                Done.Sleeve { key: sleeve.key(), title: if sleeve.artist.is_empty() { sleeve.name.clone() } else { "${sleeve.name} – ${sleeve.artist}" }, form: sleeve.seen(), photo: if page == 0 { sleeve_photo(sleeve, c, print, assets) } else { page_photo(sleeve, c, assets) } }
             },
             .Label { under, sleeve, real, title, side, print, dye, seed } => {
                 let own = cover_of(mut covers, real, dir)
-                let single = sleeve.shape() == .Single
+                let single = sleeve.seen() == .Single
                 let told = vinyl.read(dye)
                 let (ink, kind): (scene.Photo, u64) = (scene.Photo {}, 0)
                 if told is .Some(d) {

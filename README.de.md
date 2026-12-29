@@ -3,7 +3,7 @@
 [English](README.md) · **Deutsch**
 
 Eine Stereoanlage für den Mac: Plattenspieler, Equalizer, Tuner, CD-Player, Kassettendeck, Übungsplayer, Netzwerkplayer
-und Verstärker, gezeichnet wie echte Geräte und verkabelt wie echte Geräte. Eine native macOS-App. Version 0.9.8.
+und Verstärker, gezeichnet wie echte Geräte und verkabelt wie echte Geräte. Eine native macOS-App. Version 0.9.9.
 
 **Ein Leckerbissen für alle Vinylnostalgiker: Leg nicht irgendein Exemplar auf, sondern [deine eigene Pressung](#leg-deine-pressung-auf), mit ihrer
 Hülle, ihren Mittelbildern und ihren Seiten. Neu in 0.9.8: [auch in ihrer Farbe](#farbiges-vinyl-und-picture-discs).**
@@ -52,6 +52,7 @@ hast und bis heute vermisst: die britische Erstpressung, die japanische mit Obi,
   der Platte, der echte Aufdruck auf der CD, soweit jemand sie eingescannt hat.
 - **Seite A bleibt Seite A.** Die Titel liegen auf den Seiten wie auf der echten Platte. Du drehst sie dort um, wo du sie
   immer umgedreht hast, und ein Doppelalbum legst du Platte für Platte auf.
+- **Maxi-Singles.** Eine 12"-Single liegt so groß wie ein Album auf und dreht mit 45, der SPEED-Schalter steht passend.
 - **Sie merkt es sich.** Deine Wahl bleibt dauerhaft, auch wenn die Hülle längst nicht mehr an der Wand lehnt. Wählst du
   nichts, nimmt die App die Veröffentlichung, von der am meisten zu sehen ist.
 - **Hülle ansehen, während die Platte läuft.** Ein Doppelklick blättert zum nächsten Bild, die rechte Maustaste füllt den
@@ -77,6 +78,7 @@ dann kann sie sich auch auf deinem Plattenteller drehen.
 - **Üben mit A-B-Schleifen.** Tonhöhe und Tempo unabhängig voneinander, für Spotify, eigene Dateien und YouTube.
 - **Deine Favoriten.** Alben, Playlists und Lieder für Plattenspieler und CD-Player, in eigener Reihenfolge oder nach dem Alphabet.
 - **Platten an der Wand.** Die letzten zehn Cover lehnen maßstabsgerecht neben der Anlage und lassen sich wieder auflegen.
+  COVERS neben dem Arm räumt sie weg.
 - **Steuert echte Hi-Fi-Geräte.** Infrarot und geschaltete Steckdosen über Home Assistant.
 - **Ein natives Programm.** Kein eigener Server, keine Datensammlung. Die Anlage steht ohne Fensterrahmen
   auf dem Schreibtisch, scharf in jeder Größe.
@@ -117,7 +119,7 @@ wieder auflegen. Platte, CD und Kassette liegen nach einem Neustart wieder in ih
 
 Nötig ist ein Mac mit Apple-Chip und macOS 15 oder neuer.
 
-1. `KAYATO-Blood-0.9.8.dmg` unter [Releases](../../releases) laden, öffnen und **KAYATO Blood** auf **Applications** ziehen.
+1. `KAYATO-Blood-0.9.9.dmg` unter [Releases](../../releases) laden, öffnen und **KAYATO Blood** auf **Applications** ziehen.
 2. Die App ist ad hoc signiert und **nicht von Apple beglaubigt**. Beim ersten Start meldet macOS, dass es die App nicht
    prüfen kann. **Fertig** wählen, **Systemeinstellungen → Datenschutz & Sicherheit** öffnen, neben dem Hinweis zu
    KAYATO Blood auf **Dennoch öffnen** klicken und bestätigen. Das ist einmal je Version nötig.

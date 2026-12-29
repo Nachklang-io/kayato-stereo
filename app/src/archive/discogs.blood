@@ -4,7 +4,7 @@ namespace archive
 
 /// A release at Discogs: its pictures in their order, the main one first, and its titles by their sides.
 @derive(Eq)
-pub struct Found { id: str, pics: Vec<str> = [], cuts: Vec<Cut> = [], records: u64 = 0, dyes: Vec<str> = [] }
+pub struct Found { id: str, pics: Vec<str> = [], cuts: Vec<Cut> = [], records: u64 = 0, dyes: Vec<str> = [], form: str = "" }
 pub fn Found.is_picture(f: Found) -> bool { for d in f.dyes { if d == vinyl.PICTURE { return true } }; false }
 /// How many pages of answers there are.
 pub fn read_pages(text: [u8]) -> u64 fails { std.json.Bad } { if std.json.Cursor.new(text).opt_field("pagination")? is .Some(p) { if is_there(p) { return p.opt_u64("pages")? ?? 1 } }; 1 }
@@ -16,7 +16,8 @@ priv fn dye_in(f: std.json.Cursor) -> str fails { std.json.Bad } {
 
 pub fn is_number(s: str) -> bool { if s.is_empty() || s.len() > 12 { return false }; for i in 0..s.len() { if s.byte(i) < '0' || s.byte(i) > '9' { return false } }; true }
 /// Reads which releases a search found that have this name, those that most people own first.
-pub fn read_hits(text: [u8], name: str, artist: str, single: bool) -> Vec<Version> fails { std.json.Bad } {
+/// `both`: a few songs may be a maxi single as well as an album.
+pub fn read_hits(text: [u8], name: str, artist: str, single: bool, both: bool = false) -> Vec<Version> fails { std.json.Bad } {
     let (out, marks): (Vec<Version>, Vec<u64>) = ([], [])
     let rows = list(std.json.Cursor.new(text), "results")? ?? return out
     while rows.next_elem()? is .Some(r) {
@@ -27,10 +28,11 @@ pub fn read_hits(text: [u8], name: str, artist: str, single: bool) -> Vec<Versio
         if !like("${title[cut + 3..title.len()]}", name) { continue }
         let who = plain("${title[0..cut]}")
         if who.is_empty() || !(plain(artist).contains(who) || who.contains(plain(artist))) { continue }
-        let small = false
+        let (small, long, quick) = (false, false, false)
         let forms = ""
-        if list(r, "format")? is .Some(l) { let f = l; while f.next_elem()? is .Some(w) { let x = w.as_str()?; if !forms.is_empty() { forms.push(", ") }; forms.push(x); if x == "Single" || x == "7\"" || x == "Maxi-Single" { small = true } } }
-        if small != single { continue }
+        if list(r, "format")? is .Some(l) { let f = l; while f.next_elem()? is .Some(w) { let x = w.as_str()?; if !forms.is_empty() { forms.push(", ") }; forms.push(x); if x == "Single" || x == "7\"" || x == "Maxi-Single" { small = true }; if x == "LP" || x == "Album" { long = true }; if x == "45 RPM" { quick = true } } }
+        if quick && !long { small = true }
+        if small != single && !both { continue }
         let n: u64 = 0
         if r.opt_field("community")? is .Some(c) { if is_there(c) { n = c.opt_u64("have")? ?? 0 } }
         let at: u64 = 0
@@ -65,6 +67,7 @@ pub fn read_found(text: [u8]) -> Found fails { std.json.Bad } {
     if list(c, "formats")? is .Some(l) { let rows = l; while rows.next_elem()? is .Some(f) { if (f.opt_str("name")? ?? "") == "All Media" { every = dye_in(f)? } else if (f.opt_str("name")? ?? "") == "Vinyl" {
         let n = std.num.clamp(std.num.parse_u64(f.opt_str("qty")? ?? "1") catch { _ => 1 }, 1, 40)
         out.records += n
+        if out.form.is_empty() { let words: Vec<str> = []; if list(f, "descriptions")? is .Some(l) { let w = l; while w.next_elem()? is .Some(d) { words.push(d.as_str()?) } }; out.form = form_in(words) }
         let told = dye_in(f)?
         let row = vinyl.share(told, n)
         if row.is_empty() { for _ in 0..n { out.dyes.push("") } } else { for d in row { out.dyes.push(d.clone()) } }
@@ -91,7 +94,7 @@ pub fn read_found(text: [u8]) -> Found fails { std.json.Bad } {
 }
 /// Sorts a release's pictures into sleeve and labels. `round` says of each whether it shows a label or a disc.
 pub fn art_from(f: Found, round: Vec<bool>, k: Kind, faces: u64) -> Art {
-    let a = Art { asked: true, discogs: f.id.clone(), dyes: f.dyes.clone() }
+    let a = Art { asked: true, discogs: f.id.clone(), dyes: f.dyes.clone(), form: f.form.clone() }
     let discs = f.is_picture()
     for i in 0..f.pics.len() {
         if (i > 0 || discs) && i < round.len() && round[i] { if k != .Tape && a.labels.len() < faces { a.labels.push(f.pics[i].clone()) } } else if a.pages.len() < PAGES && (i == 0 || k != .Tape) { a.pages.push(f.pics[i].clone()) }

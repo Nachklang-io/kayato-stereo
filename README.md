@@ -3,7 +3,7 @@
 **English** · [Deutsch](README.de.md)
 
 A hi-fi stack for the Mac: turntable, equalizer, tuner, CD player, cassette deck, practice player, network player and
-amplifier, drawn like real units and connected like real units. A native macOS app. Version 0.9.8.
+amplifier, drawn like real units and connected like real units. A native macOS app. Version 0.9.9.
 
 **A treat for everybody who misses vinyl: put on not just any copy of an album, but [your own pressing](#put-on-your-pressing), with its
 sleeve, its labels and its sides. New in 0.9.8: [in its colour, too](#coloured-vinyl-and-picture-discs).**
@@ -50,6 +50,7 @@ British first pressing, the Japanese one with its obi, the reissue from the barg
   the real print on the CD, as far as somebody has scanned them.
 - **Side A stays side A.** The titles lie on the sides as on the real record. You turn it over where you used to turn it
   over, and a double album goes on record by record.
+- **Maxi singles.** A 12" single goes on as large as an album and turns at 45, with the SPEED switch in its place.
 - **It remembers.** Your choice stays for good, also when the sleeve has long left the wall. If you do not choose, the app
   takes the release that shows the most.
 - **Look at the sleeve while it plays.** A double click turns to the next picture, the right button fills the whole screen.
@@ -73,6 +74,7 @@ turn on your platter.
 - **Practising with A-B loops.** Pitch and tempo apart from each other, for Spotify, your own files and YouTube.
 - **Your favorites.** Albums, playlists and songs for turntable and CD player, in your own order or by the alphabet.
 - **Records leaning at the wall.** The last ten covers stand beside the stack, true to scale, ready to be put on again.
+  COVERS beside the arm puts them away.
 - **It steers real hi-fi units.** Infrared and switched sockets through Home Assistant.
 - **One native program.** No server of its own, no data collection. The stack stands on the desktop without a window frame, sharp at every size.
 
@@ -112,7 +114,7 @@ after a restart; nothing starts by itself.
 
 You need a Mac with Apple silicon and macOS 15 or later.
 
-1. Download `KAYATO-Blood-0.9.8.dmg` from [Releases](../../releases), open it and drag **KAYATO Blood** onto **Applications**.
+1. Download `KAYATO-Blood-0.9.9.dmg` from [Releases](../../releases), open it and drag **KAYATO Blood** onto **Applications**.
 2. The app is signed ad hoc and **not notarised by Apple**. On the first start macOS says that it cannot check the app.
    Choose **Done**, open **System Settings → Privacy & Security**, click **Open Anyway** next to the message about
    KAYATO Blood and confirm. This is needed once per version.

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.9 – 2026-12-29
+
+- Maxi singles: when the release that the sleeve comes from is a 12" single, a large record goes on the platter and turns at 45. Size and speed come from Discogs; MusicBrainz knows the size only, there the speed is concluded from the number of songs. Albums cut at 45 turn at 45 too. A record that plays is changed only after the arm has gone home
+- The turntable draws each picture for the moment at which the screen shows it, in even steps. Until now it drew for the moment at which its thread woke up, which made picture discs tremble now and then
+- When the graphics card is too busy for as many pictures as a fast screen can show, the turntable goes down to an even 60 a second by itself, and tries again later
+- The grooves of the records look even and finer: no blotches in the shine, no false pattern on coarse screens
+- COVERS on the turntable, below TITLE, shows and hides the covers at the wall
+- `KAYATO_WATCH=1` counts every picture that missed a refresh, not only those later than 25 ms
+
 ## 0.9.8 – 2026-12-29
 
 - Coloured vinyl: a record takes the colour of the pressing that was chosen for it, as Discogs or MusicBrainz describe it: one colour, translucent, marbled, with splatter, in halves, as a starburst or with a core of another colour. An album of several records has each in its own colour. Picture discs show their picture over the whole record. The pattern is made up after the words, each pressing has its own; a pressing that was not chosen by hand stays black

@@ -23,15 +23,16 @@ pub const TT_PRINT: [Print; 15] = [
 pub const TT_LAMP: [Lamp; 0] = [
 ]
 
-pub const TT_PART: [Part; 10] = [
+pub const TT_PART: [Part; 11] = [
     Part { id: "ttPlate", kind: .Zone, x: 0.00, y: 0.00, w: 1140.00, h: 201.60, hint: "" },
     Part { id: "ttSpeed", kind: .Slide, x: 132.00, y: 214.00, w: 94.00, h: 17.00, hint: "SPEED: 33⅓ or 45 rpm" },
     Part { id: "ttCue", kind: .Slide, x: 601.00, y: 214.00, w: 126.00, h: 17.00, hint: "ARM ELEVATION: raise (UP) or lower (DOWN) the tonearm" },
     Part { id: "ttSize", kind: .Slide, x: 826.00, y: 214.00, w: 95.00, h: 17.00, hint: "SIZE: record size for the automatic set-down (17 cm single or 30 cm LP)" },
-    Part { id: "ttPrint", kind: .Key, x: 1045.00, y: -232.93, w: 76.00, h: 27.14, hint: "TITLE: show or hide artist and title on the sleeve and the label." },
-    Part { id: "ttLy", kind: .Key, x: 1045.00, y: -303.50, w: 76.00, h: 27.14, hint: "LYRICS: opens a web search in the browser for the lyrics of the title playing now." },
-    Part { id: "ttYt", kind: .Key, x: 1045.00, y: -268.21, w: 76.00, h: 27.14, hint: "YT SEARCH: opens a YouTube search in the browser for the artist and title playing now." },
-    Part { id: "ttPrintLed", kind: .Led, x: 1107.43, y: -222.07, w: 5.43, h: 5.43, hint: "" },
+    Part { id: "ttPrint", kind: .Key, x: 1045.00, y: -268.21, w: 76.00, h: 27.14, hint: "TITLE: show or hide artist and title on the sleeve and the label." },
+    Part { id: "ttLy", kind: .Key, x: 1045.00, y: -338.79, w: 76.00, h: 27.14, hint: "LYRICS: opens a web search in the browser for the lyrics of the title playing now." },
+    Part { id: "ttYt", kind: .Key, x: 1045.00, y: -303.50, w: 76.00, h: 27.14, hint: "YT SEARCH: opens a YouTube search in the browser for the artist and title playing now." },
+    Part { id: "ttPrintLed", kind: .Led, x: 1107.43, y: -257.36, w: 5.43, h: 5.43, hint: "" },
+    Part { id: "ttCovers", kind: .Key, x: 1045.00, y: -232.93, w: 76.00, h: 27.14, hint: "COVERS: show or hide the covers that lean at the wall." },
     Part { id: "ttNoise", kind: .Slide, x: 1045.00, y: -173.21, w: 76.00, h: 21.71, hint: "NOISE: volume of the record noise, heard only while music plays (double-click = centre)." },
     Part { id: "ttStart", kind: .Key, x: 958.00, y: 216.00, w: 144.00, h: 13.00, hint: "PLAY/STOP: start with automatic set-down, stop with return" },
 ]

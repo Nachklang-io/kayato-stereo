@@ -37,7 +37,7 @@ const STICK_Z: f32 = 68.0
 
 /// What a hand can move on the control strip. Places are 0 to 1 along each way.
 @derive(Copy, Eq)
-pub struct Knobs { speed: f32 = 0.0, cue: f32 = 0.0, size: f32 = 1.0, noise: f32 = 0.5, start: f32 = 0.0, lyrics: f32 = 0.0, search: f32 = 0.0, title: f32 = 0.0 }
+pub struct Knobs { speed: f32 = 0.0, cue: f32 = 0.0, size: f32 = 1.0, noise: f32 = 0.5, start: f32 = 0.0, lyrics: f32 = 0.0, search: f32 = 0.0, title: f32 = 0.0, covers: f32 = 0.0 }
 
 /// Units of the measured front to millimetres on the strip.
 priv fn sx(u: f32) -> f32 { u / PT }
@@ -63,7 +63,7 @@ pub fn body(mut m: Mesh) {
     slot_at(mut m, 826.0, 14.0, 95.0, 17.0)
     slot_at(mut m, 954.0, 12.0, 152.0, 21.0)
     m.block(o, SIDE_X, 0.0, NOISE_Z - 1.0, SIDE_X + SIDE_W, 0.15, NOISE_Z + 1.0, 0.0, .Gold)
-    // LYRICS, YT SEARCH, TITLE
+    // LYRICS, YT SEARCH, TITLE, COVERS
     for z in KEYS {
         m.block(o, SIDE_X - 0.6, 0.0, z - 0.6, SIDE_X + SIDE_W + 0.6, 0.08, z + 10.6, 0.0, .Black)
     }
@@ -106,10 +106,10 @@ pub fn body(mut m: Mesh) {
         for i in 0..11u64 { m.lathe(h.inner(v3(-7.0 + i.to_f32() * 1.25, -0.6, -4.4), 0.0), [[0.0, 2.3], [0.35, 2.9], [0.7, 2.9], [1.0, 2.3]], false, 16, .Bronze) }
     }
 }
-/// LYRICS, YT SEARCH and TITLE lie under each other beside the arm, NOISE below them; in millimetres.
+/// LYRICS, YT SEARCH, TITLE and COVERS lie under each other beside the arm, NOISE below them; in millimetres.
 const SIDE_X: f32 = 385.0
 const SIDE_W: f32 = 28.0
-const KEYS: [f32; 3] = [128.0, 141.0, 154.0]
+const KEYS: [f32; 4] = [115.0, 128.0, 141.0, 154.0]
 const NOISE_Z: f32 = 180.0
 
 priv fn slot_at(mut m: Mesh, x: f32, y: f32, w: f32, h: f32) {
@@ -125,8 +125,8 @@ pub fn controls(mut m: Mesh, k: Knobs) {
     grip_at(mut m, 826.0 + 95.0 * (0.03 + 0.48 * k.size), 43.7, true)
     let down = 1.1 * k.start
     m.block(o, sx(958.0), STRIP_Y, sz(15.0), sx(1102.0), STRIP_Y + 3.4 - down, sz(30.0), 0.7, .Satin)
-    let pressed: [f32; 3] = [k.lyrics, k.search, k.title]
-    for i in 0..3u64 { m.block(o, SIDE_X, 0.0, KEYS[i], SIDE_X + SIDE_W, 1.5 - 1.1 * pressed[i], KEYS[i] + 10.0, 0.4, .Strip) }
+    let pressed: [f32; 4] = [k.lyrics, k.search, k.title, k.covers]
+    for i in 0..4u64 { m.block(o, SIDE_X, 0.0, KEYS[i], SIDE_X + SIDE_W, 1.5 - 1.1 * pressed[i], KEYS[i] + 10.0, 0.4, .Strip) }
     let nx = SIDE_X + 2.6 + (SIDE_W - 5.2) * k.noise
     m.block(o, nx - 2.6, 0.0, NOISE_Z - 3.4, nx + 2.6, 3.0, NOISE_Z + 3.4, 0.6, .Alu)
 }

@@ -154,6 +154,14 @@ static inline float passages(float turn, float r, float n, float wide) {
     float low = hash2(i0, j) * (1 - s) + hash2(i1, j) * s, high = hash2(i0, j + 1) * (1 - s) + hash2(i1, j + 1) * s;
     return low * (1 - t) + high * t;
 }
+// One set of groove lines `wide` millimetres apart, from -1 to 1; it fades before a pixel gets too coarse for it.
+static inline float groove_line(float r, float wide, float px) { return sin(r / wide * 6.2831853f) * edge(0.48f, 0.30f, px / wide); }
+// A soft, uneven tone from ring to ring; 0 to 1.
+static inline float ring_tone(float x, float seed) {
+    float i = floor(x), t = x - i;
+    t = t * t * (3 - 2 * t);
+    return hash2(i, seed) * (1 - t) + hash2(i + 1, seed) * t;
+}
 // The colour of a point as linear light. `see` runs from the eye to it; `local` and `turn` are the point and the
 // axes in the frame of its own part.
 static inline float3 colour(LOOK u, int skin, float3 p, float3 n, float3 see, float3 local, float light, Picture art, Picture under, Picture sticker, Picture strip, Picture ink, Picture ink_under) {
@@ -199,21 +207,27 @@ static inline float3 colour(LOOK u, int skin, float3 p, float3 n, float3 see, fl
         if (r < u[DISC].x + 3.6f && r > u[DISC].z) {
             float turn = atan2(local.z, local.x);
             // no record is quite flat: the light breathes along with the turn
-            n = normalize(n + round * (0.026f * sin(turn * 2 + 1) + 0.014f * sin(turn * 3)) + out * (0.008f * sin(turn + 2)));
-            // loud and quiet passages look different; every ring has its own shine
-            float loud = 0.62f + 0.22f * sin(r * 5.1f) * sin(r * 1.7f + 0.6f) + 0.30f * (hash2(floor(r * 9), 1) - 0.5f) + 0.20f * (hash2(floor(r * 2.3f), 5) - 0.5f);
-            // what was cut changes along the groove too: these patches travel with the record, so that its turning shows
-            // across the whole vinyl and not only on the label
-            float broad = passages(turn, r, 11, 13), slim = passages(turn, r, 37, 4);
-            float cut = 0.35f + 0.95f * broad + 0.55f * (slim - 0.35f) * broad;
+            n = normalize(n + round * (0.018f * sin(turn * 2 + 1) + 0.008f * sin(turn * 3)) + out * (0.008f * sin(turn + 2)));
+            // how much of the radius one pixel covers: what is finer than that is left out, or it would flicker as a false pattern
+            float3 far = p - u[EYE].xyz;
+            float across = dot(out, see), px = length(far) / (u[EYE].w * u[AHEAD].w * sqrt(max(0.04f, 1 - across * across)));
+            // the lines of the grooves: even, and as fine as the picture can show them
+            float fine = edge(0.46f, 0.30f, px / 0.72f);
+            float lines = groove_line(r, 0.36f, px) + groove_line(r, 0.72f, px) + (1.5f - 1.2f * fine) * groove_line(r, 1.2f, px);
+            // loud and quiet passages: soft rings, without steps between them
+            float quiet = ring_tone(r * 0.21f, 5), song = ring_tone(r * 1.8f, 1) - 0.5f;
+            float loud = 0.62f * (0.80f + 0.40f * quiet) * (1 + 0.22f * song) * (1 + 0.20f * lines);
+            // what was cut changes along the groove too: long, faint streaks travel with the record, so that its turning
+            // shows across the whole vinyl and not only on the label
+            float cut = 0.78f + 0.44f * passages(turn, r, 9, 2.6f);
             // no hole is quite in the middle: the gaps between the songs sway once a turn
             float gap = groove_gap(u, r + 0.4f * sin(turn));
             float3 h1 = normalize(u[SUN].xyz - see), h2 = normalize(F3(0.60f, 0.70f, -0.387f) - see);
-            float t1 = dot(h1, round), t2 = dot(h2, round);
+            float t1 = dot(h1, round) + 0.022f * song, t2 = dot(h2, round) - 0.018f * song;
             float fan1 = exp(-t1 * t1 * 150) * 0.17f + exp(-t1 * t1 * 18) * 0.012f, fan2 = exp(-t2 * t2 * 240) * 0.085f + exp(-t2 * t2 * 30) * 0.006f;
             // the flanks split the light a little: warm on one side of a fan, cool on the other
             float3 warm = F3(1 + 0.8f * t1, 0.98f, 0.95f - 0.8f * t1);
-            extra = (warm * (fan1 * light) + F3(0.9f, 0.96f, 1.0f) * fan2 + F3(1, 1, 1) * (0.0015f + 0.0075f * edge(0.45f, 0.95f, broad) * (0.6f + 0.4f * light))) * (loud * gap * cut);
+            extra = (warm * (fan1 * light) + F3(0.9f, 0.96f, 1.0f) * fan2 + F3(1, 1, 1) * (0.0030f + 0.0015f * light)) * (loud * gap * cut);
             if (u[SUN].w > 0.5f) {
                 // in light vinyl the grooves are seen as fine shadows, and the light goes into it instead of off it
                 float4 v = stain(u, skin == Vinyl ? ink : ink_under, local, skin == VinylUnder);
@@ -239,7 +253,7 @@ static inline float3 colour(LOOK u, int skin, float3 p, float3 n, float3 see, fl
     if (skin == Sticker && n.y > 0.9f) base = look_up(sticker, F2((p.x - ARM_X + 20.5f) / 41, (p.z - ARM_Z - STICK_Z + 12) / 24)).xyz * 0.8f;
     if (skin == Strip && n.y > 0.9f) {
         // the picture holds the strip and, below it, the keys beside the arm at ten pixels a millimetre
-        float2 uv = p.z > DEEP - STRIP ? F2(p.x / WIDE, (p.z - DEEP + STRIP) * PT / 432) : F2((p.x - 382) / 228, (p.z - 105.6f) / 86.4f);
+        float2 uv = p.z > DEEP - STRIP ? F2(p.x / WIDE, (p.z - DEEP + STRIP) * PT / 432) : F2((p.x - 382) / 228, (p.z - 92.6f) / 86.4f);
         float4 c = look_up(strip, uv);
         base = mix(base, u[PAINT].w > 0.5f ? F3(0.47f, 0.32f, 0.12f) : F3(0.007f, 0.007f, 0.007f), c.w);
     }

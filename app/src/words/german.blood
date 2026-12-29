@@ -1,7 +1,7 @@
 /// The German texts.
 namespace words
 
-pub const GERMAN: [(str, str); 306] = [
+pub const GERMAN: [(str, str); 308] = [
     (" of {n}", " von {n}"),
     (" · active now", " · jetzt aktiv"),
     (" · not in the programme", " · nicht im Programm"),
@@ -238,6 +238,8 @@ pub const GERMAN: [(str, str); 306] = [
     ("The PDL-50 is off.", "Der PDL-50 ist aus."),
     ("The app’s curve to a Pioneer GR-777 by remote control codes", "Kurve der App per Fernbedienungscode an einen Pioneer GR-777"),
     ("The client ID has 32 characters", "Die Client-ID hat 32 Zeichen"),
+    ("The covers are put away", "Die Cover sind weggeräumt"),
+    ("The covers lean at the wall", "Die Cover lehnen an der Wand"),
     ("The device has no such channel", "Das Gerät hat diesen Kanal nicht"),
     ("The device is not there", "Das Gerät ist nicht da"),
     ("The input cannot be opened", "Der Eingang lässt sich nicht öffnen"),

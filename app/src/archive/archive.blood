@@ -27,6 +27,37 @@ pub struct Art {
     /// What the catalogue says about the vinyl of a chosen version, one line for each record, see [[vinyl.read]]; empty
     /// when it is black. A version that was found by itself stays black.
     dyes: Vec<str> = [],
+    /// How large the record is and how fast it turns, as "12/45"; empty when nobody was asked, "-" when it is not known.
+    form: str = "",
+}
+/// Size in inches and turns a minute that stand in [[Art.form]].
+pub fn Art.cut(a: Art) -> Option<(u64, u64)> {
+    let at = std.text.find(a.form, "/") ?? return .None
+    let inch = std.num.parse_u64("${a.form[0..at]}") catch { _ => return .None }
+    let rpm = std.num.parse_u64("${a.form[at + 1..a.form.len()]}") catch { _ => return .None }
+    .Some((inch, rpm))
+}
+/// What a catalogue's words say about size and speed. A maxi single without a speed turns at 45, an album at 33.
+pub fn form_in(words: Vec<str>) -> str {
+    let inch: u64 = if words.contains("12\"") { 12 } else if words.contains("10\"") { 10 } else if words.contains("7\"") { 7 } else if words.contains("LP") || words.contains("Maxi-Single") { 12 } else { 0 }
+    if inch == 0 { return "" }
+    let small = words.contains("Single") || words.contains("Maxi-Single")
+    let (fast, slow) = (words.contains("45 RPM"), words.contains("33 ⅓ RPM"))
+    "${inch}/${if fast && (!slow || small) { "45" } else if slow { "33" } else if small || inch == 7 { "45" } else { "33" }}"
+}
+/// The same from the size alone, which is all that MusicBrainz knows: a few songs on a large record are a maxi single.
+pub fn form_for(inch: u64, single: bool, songs: Vec<Song>) -> str {
+    if inch == 0 { return "-" }
+    let all: f64 = 0.0
+    for s in songs { all += s.secs }
+    "${inch}/${if single || inch == 7 || (!songs.is_empty() && songs.len() <= 6 && all < 1700.0) { "45" } else { "33" }}"
+}
+/// "12\" Vinyl" in inches; 0 when it does not say.
+priv fn inch_of(f: str) -> u64 { if !f.contains("Vinyl") { 0 } else if f.contains("12\"") { 12 } else if f.contains("10\"") { 10 } else if f.contains("7\"") { 7 } else { 0 } }
+/// The size of a release's first record.
+pub fn read_inch(text: [u8]) -> u64 fails { std.json.Bad } {
+    if list(std.json.Cursor.new(text), "media")? is .Some(l) { let rows = l; while rows.next_elem()? is .Some(m) { let n = inch_of(m.opt_str("format")? ?? ""); if n > 0 { return n } } }
+    0
 }
 /// The words for the vinyl of the album's record `i`, counted from 0.
 pub fn Art.dye(a: Art, i: u64) -> str { if a.dyes.is_empty() { "" } else { a.dyes[std.num.min(i, a.dyes.len() - 1)].clone() } }
@@ -62,6 +93,7 @@ pub fn Art.gaps(a: Art, k: Kind, songs: u64) -> bool {
 /// Fills the gaps from what Discogs has. Labels come in one set, so that both sides belong to the same record.
 pub fn Art.fill(mut a: Art, d: Art, k: Kind) {
     let took = false
+    if a.form.is_empty() || a.form == "-" || a.pages.is_empty() { if !d.form.is_empty() { a.form = d.form.clone() } }
     if a.pages.is_empty() { if !d.pages.is_empty() { a.pages = d.pages.clone(); a.back = d.back; took = true } } else if !a.back && d.back && k != .Tape { a.pages.insert(1, d.pages[1].clone()) catch { _ => {} }; a.back = true; took = true }
     let (mine, theirs): (u64, u64) = (0, 0)
     for l in a.labels { if !l.is_empty() { mine += 1 } }
@@ -91,7 +123,9 @@ pub struct Release { id: str, vinyl: u64 = 0, discs: u64 = 0, other: u64 = 0, tr
     /// When and where it came out, on what, and what is special about it.
     note: str = "",
     /// What it says about the vinyl, or empty.
-    dye: str = "" }
+    dye: str = "",
+    /// Size of its first record in inches; 0 when the list does not say.
+    inch: u64 = 0 }
 pub fn Release.is_a(r: Release, k: Kind) -> bool { match k { .Vinyl => r.vinyl > 0, .Disc => r.discs > 0, .Tape => true } }
 
 /// A picture of a release.
@@ -181,6 +215,7 @@ pub fn read_releases(text: [u8], mut out: Vec<Release>) -> (u64, u64) fails { st
             while media.next_elem()? is .Some(m) {
                 let f = m.opt_str("format")? ?? ""
                 forms.push(f.clone())
+                if r.inch == 0 { r.inch = inch_of(f) }
                 if f.contains("Vinyl") { r.vinyl += 1 } else if f.contains("CD") { r.discs += 1 } else { r.other += 1 }
                 r.tracks += m.opt_u64("track-count")? ?? 0
             }

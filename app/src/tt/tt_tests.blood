@@ -164,3 +164,30 @@ test "a record that is gone does not show up again, whichever thread counts the 
     run(mut u, 1.75)
     assert u.m.back && u.now() == "Title 2"
 }
+priv fn five_minutes(n: str) -> sound.Track { sound.Track { title: "${n} – X", secs: 300.0, uri: "spotify:track:${n}" } }
+test "a maxi single is as large as an album and turns at 45" {
+    let r = Record { key: 7, ..Record.press("Maxi", [five_minutes("a"), five_minutes("b")]) }
+    assert r.size == 17 && r.rpm == 45.0
+    let t = Turntable.new()
+    t.set(r.clone())
+    assert t.m.record == 17
+    // the cover says what it is: the hand changes the record
+    t.learn(7, archive.Art { asked: true, form: "12/45" })
+    for _ in 0..600 { t.step(0.033) }
+    let .Some(d) = t.disc else { assert false; return }
+    assert d.size == 30 && d.rpm == 45.0 && t.m.record == 30 && t.m.big && t.m.fast && t.m.cut_for == 45.0
+    t.start()
+    for _ in 0..300 { t.step(0.033) }
+    assert std.f32.abs(t.m.pace() - 1.0) < 0.01
+    // while it plays nothing is taken from under the needle
+    t.learn(7, archive.Art { asked: true, form: "7/45" })
+    for _ in 0..60 { t.step(0.033) }
+    assert t.m.record == 30 && t.m.motor
+    t.start()
+    for _ in 0..1200 { t.step(0.033) }
+    assert t.m.record == 17 && !t.m.big
+    // an album stays large, but may turn faster
+    let l = Record { art: archive.Art { form: "7/45" }, ..Record.press("LP", [five_minutes("a"), five_minutes("b"), five_minutes("c")]) }
+    l.fit(); assert l.size == 30 && l.rpm < 34.0
+    l.art.form = "12/45"; l.fit(); assert l.size == 30 && l.rpm == 45.0
+}

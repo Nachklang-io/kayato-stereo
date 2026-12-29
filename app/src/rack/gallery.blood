@@ -29,7 +29,7 @@ pub fn Rack.seek_art(mut s: Rack, m: spotify.Media, unit: front.Unit) {
     if s.wall.is_empty() { return }
     let x = s.wall[0].clone()
     let kind = kind_of(x.shape())
-    if x.art.asked && !(x.art.release.is_empty() && x.art.discogs.is_empty()) && (kind != .Vinyl || !x.art.sides.is_empty()) { return }
+    if x.art.asked && !(x.art.release.is_empty() && x.art.discogs.is_empty()) && (kind != .Vinyl || (!x.art.sides.is_empty() && !x.art.form.is_empty())) { return }
     let songs: Vec<archive.Song> = []
     if unit == .Tt { for t in m.songs { songs.push(archive.Song { uri: t.uri.clone(), name: name_alone(t.title), secs: t.secs }) } }
     s.ask_art(x, m.code, move songs, if x.art.settled() && !x.art.pages.is_empty() { x.art.lasting() } else { archive.Art {} })

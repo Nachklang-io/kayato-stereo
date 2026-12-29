@@ -65,6 +65,7 @@ void kayato_stage_picture(uint32_t slot, const uint8_t *rgba, size_t len, uint32
 void kayato_stage_place(const double *box, size_t box_len, uint32_t rate); // main thread: middle across from the window's middle, bottom, width, height in points; most pictures a second, 0 = as many as the screen shows
 uint64_t kayato_stage_changes(void); // counts changes of place, size and pictures
 int32_t kayato_stage_next(void); // waits for the next free picture; 0 = none now
+double kayato_stage_beat(void); // seconds between two refreshes of the screen
 void kayato_stage_draw(const float *look, size_t len); // draws into it and shows it
 double kayato_clock(void); // seconds of a clock that never jumps
 void kayato_rank(uint32_t kind); // what the calling thread does: 0 sound, which must be ready in time, 1 pictures, 2 a helper that shares their locks

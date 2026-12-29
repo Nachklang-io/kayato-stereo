@@ -149,7 +149,7 @@ priv fn disc_plain(name: str, artist: str, n: u64, assets: str) -> scene.Photo n
 /// Another page of a sleeve: its back, an inner sleeve, a page of the booklet. A picture of another shape is shown whole.
 priv fn page_photo(s: Sleeve, c: scene.Photo, assets: str) -> scene.Photo needs { host.Sys } {
     if c.w == 0 { return sleeve_photo(s, c, true, assets) }
-    let (w, h): (u64, u64) = match s.shape() { .Album => (800, 800), .Single => (520, 520), .Disc => (568, 500), .Tape => (545, 345) }
+    let (w, h): (u64, u64) = match s.seen() { .Album => (800, 800), .Single => (520, 520), .Disc => (568, 500), .Tape => (545, 345) }
     let k = (c.w * h).to_f32() / (c.h * w).to_f32()
     let p = plain(w, h, [22.0, 22.0, 24.0])
     if k > 0.87 && k < 1.15 { fill(mut p, c, 0, 0, w, h); return p }
@@ -161,15 +161,15 @@ priv fn page_photo(s: Sleeve, c: scene.Photo, assets: str) -> scene.Photo needs 
 /// A whole sleeve, seen straight on.
 priv fn sleeve_photo(s: Sleeve, cover: scene.Photo, print: bool, assets: str) -> scene.Photo needs { host.Sys } {
     let own = own_colour(s)
-    match s.shape() {
+    match s.seen() {
         .Album | .Single => {
-            let n: u64 = if s.shape() == .Album { 800 } else { 520 }
+            let n: u64 = if s.seen() == .Album { 800 } else { 520 }
             let p = plain(n, n, own)
             fill(mut p, cover, 0, 0, n, n)
             if print || cover.w == 0 { titles(mut p, s, n / 11, n / 14, n * 4 / 5, n / 12, assets) }
             // the wear is a thin layer whose outline also frays the edges
             let kind = s.key() / 8 % 5
-            let worn = "${assets}/sleeve-${if s.shape() == .Album { "lp" } else { "single" }}${if kind > 0 { "-${kind}" } else { "" }}.webp"
+            let worn = "${assets}/sleeve-${if s.seen() == .Album { "lp" } else { "single" }}${if kind > 0 { "-${kind}" } else { "" }}.webp"
             let a: Vec<u8> = Vec.filled(n * n * 4, 0u8)
             let size: [i32; 2] = [0, 0]
             if host.Sys.picture(std.bytes.of_str(worn).view_of(), n.to_u32(), n.to_u32(), mut a.view_of_mut(), mut size) != 0 && size[0].to_u64() == n && size[1].to_u64() == n {

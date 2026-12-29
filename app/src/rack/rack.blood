@@ -180,7 +180,7 @@ pub struct Rack {
 
 /// A key on its way down or up.
 priv struct Finger { id: str, down: f32 = 0.0, held: bool = true, least: f32 = 0.05 }
-priv fn turntable_key(id: str) -> Option<u64> { match id { "ttLy" => .Some(0), "ttYt" => .Some(1), "ttPrint" => .Some(2), _ => .None } }
+priv fn turntable_key(id: str) -> Option<u64> { match id { "ttLy" => .Some(0), "ttYt" => .Some(1), "ttPrint" => .Some(2), "ttCovers" => .Some(3), _ => .None } }
 priv fn Rack.finger(mut s: Rack, id: str, held: bool) {
     if turntable_key(id) is .Some(i) { s.tt.m.finger[i] = held }
     for i in 0..s.fingers.len() { if s.fingers[i].id == id { s.fingers[i].held = held; if held { s.fingers[i].least = 0.05 }; return } }
@@ -467,6 +467,7 @@ priv fn press(mut s: Rack, id: str) {
         "ttCue" => s.tt.cue(),
         "ttSpeed" => { s.tt.m.fast = !s.tt.m.fast },
         "ttSize" => { s.tt.m.big = !s.tt.m.big },
+        "ttCovers" => { s.show_wall = !s.show_wall; s.tell(s.words.t(if s.show_wall { "The covers lean at the wall" } else { "The covers are put away" })) },
         "ttPrint" => { s.tt.print = !s.tt.print},
         "cdTray" => { if s.cd.power { if s.cd.open { s.menu = .Tray } else { s.cd.eject() } } },
         "cdList" => { if s.cd.power { if s.cd.toc && !s.cd.open { s.menu = .Disc } } },

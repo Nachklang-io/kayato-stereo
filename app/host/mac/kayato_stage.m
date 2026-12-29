@@ -35,6 +35,8 @@ static id<MTLTexture> g_picture[SLOTS], g_map, g_many, g_depth, g_light;
 static id<CAMetalDrawable> g_next;
 static _Atomic uint64_t g_changes;
 static _Atomic uint32_t g_rate; // most pictures a second; 0 = as many as the screen shows
+static _Atomic double g_beat = 1.0 / 60; // seconds between two refreshes of the screen
+static _Atomic bool g_eased; // the card is busy: an even 60 looks smoother than an uneven 120
 static _Atomic bool g_covered; // nobody can see the window
 static _Atomic bool g_coarse; // a plain screen: the grooves are finer than its pixels
 static NSUInteger g_samples = 4; // edges of the model are smoothed over so many samples a pixel
@@ -62,6 +64,32 @@ static id<MTLTexture> field(MTLPixelFormat f, NSUInteger w, NSUInteger h, NSUInt
     d.storageMode = !read && [g_card supportsFamily:MTLGPUFamilyApple1] ? MTLStorageModeMemoryless : MTLStorageModePrivate;
     if (samples > 1) { d.textureType = MTLTextureType2DMultisample; d.sampleCount = samples; }
     return [g_card newTextureWithDescriptor:d];
+}
+
+// Looks at the time between two pictures, once for each. When some come late for two seconds, the turntable goes down to
+// 60 a second; after a while it tries again for a second, and waits longer each time that this was too early.
+static void ease(double now, double gap) {
+    static double from, until, wait = 20;
+    static int all, late, bad;
+    double beat = atomic_load(&g_beat);
+    if (atomic_load(&g_eased)) {
+        if (now < until) return;
+        atomic_store(&g_eased, false);
+        from = now; all = late = 0; bad = 1;
+        return;
+    }
+    if (atomic_load(&g_rate) || beat > 1.0 / 90 || gap > 0.2) { from = now; all = late = bad = 0; return; }
+    all++;
+    if (gap > 1.5 * beat) late++;
+    if (now - from < 1) return;
+    bad = late * 12 > all ? bad + 1 : 0;
+    if (bad >= 2) {
+        wait = until > 0 && now - until < 30 ? MIN(wait * 2, 1800) : 20;
+        until = now + wait;
+        atomic_store(&g_eased, true);
+        bad = 0;
+    }
+    from = now; all = late = 0;
 }
 
 int32_t kayato_stage_open(const uint8_t *program, size_t program_len) {
@@ -137,6 +165,8 @@ void kayato_stage_picture(uint32_t slot, const uint8_t *rgba, size_t len, uint32
 void kayato_stage_place(const double *box, size_t box_len, uint32_t rate) {
     if (!g_view || box_len < 4) return;
     atomic_store(&g_rate, rate);
+    double beat = g_view.window.screen.minimumRefreshInterval;
+    if (beat > 0.002 && beat < 0.1) atomic_store(&g_beat, beat);
     atomic_store(&g_covered, !(g_view.window.occlusionState & NSWindowOcclusionStateVisible));
     NSRect all = g_view.superview.bounds, r = NSMakeRect(NSMidX(all) + box[0] - box[2] / 2, box[1], box[2], box[3]);
     CGFloat dots = MAX(1, g_view.window.backingScaleFactor);
@@ -158,6 +188,7 @@ void kayato_stage_place(const double *box, size_t box_len, uint32_t rate) {
     atomic_fetch_add(&g_changes, 1);
 }
 uint64_t kayato_stage_changes(void) { return atomic_load(&g_changes); }
+double kayato_stage_beat(void) { return atomic_load(&g_beat); }
 int32_t kayato_stage_next(void) {
     if (atomic_load(&g_covered)) return 0;
     @autoreleasepool {
@@ -262,19 +293,21 @@ void kayato_stage_draw(const float *look, size_t len) {
         [r setFragmentTexture:g_light atIndex:0];
         [r drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         [r endEncoding];
-        uint32_t rate = atomic_load(&g_rate);
+        uint32_t rate = atomic_load(&g_eased) ? 60 : atomic_load(&g_rate);
         [to addPresentedHandler:^(id<MTLDrawable> d) { // one after the other, on a thread of the system
             static CFTimeInterval last;
             CFTimeInterval now = d.presentedTime, gap = now - last;
             if (now <= 0) return;
             last = now;
             atomic_fetch_add(&g_shown, 1);
+            ease(now, gap);
             if (gap > 0.2) return; // nothing had moved, so there was nothing to draw
             uint32_t us = (uint32_t)(gap * 1e6);
             if (us > atomic_load(&g_longest)) atomic_store(&g_longest, us);
-            if (us > 25000) atomic_fetch_add(&g_late, 1);
+            if (gap > 1.5 * MAX(atomic_load(&g_beat), rate ? 1.0 / rate : 0)) atomic_fetch_add(&g_late, 1);
         }];
-        if (rate) [c presentDrawable:to afterMinimumDuration:1.0 / rate]; else [c presentDrawable:to];
+        // half a refresh less, or rounding would now and then make it one more
+        if (rate) [c presentDrawable:to afterMinimumDuration:1.0 / rate - atomic_load(&g_beat) / 2]; else [c presentDrawable:to];
         [c commit];
     }
 }

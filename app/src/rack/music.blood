@@ -92,6 +92,7 @@ pub fn Rack.receive(mut s: Rack, unit: front.Unit, m: spotify.Media) {
             let x = s.wall[0].clone()
             let r = tt.Record { artist: m.artist.clone(), cover: m.cover.clone(), key: x.key(), art: x.art.clone(), ..tt.Record.press(m.name, tracks) }
             if s.set.archive && !x.art.sides.is_empty() { let _ = r.share_out(x.art.sides) }
+            if s.set.archive && !x.art.form.is_empty() { r.fit() }
             s.tt.lay(move r)
         },
         .Deck => { if s.deck.door { s.deck.put(deck.Cassette.mix(m.name, tracks)) } },

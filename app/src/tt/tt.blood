@@ -35,6 +35,14 @@ pub fn Record.share_out(mut r: Record, sides: Vec<Vec<str>>) -> bool {
     true
 }
 
+/// Size and speed as on the real record: one or two songs may be a single or a maxi single, more are never a small one.
+pub fn Record.fit(mut r: Record) {
+    let single = r.stock.len() <= 2
+    let (size, rpm): (u64, f32) = (if single { 17 } else { 30 }, if single { 45.0 } else { 33.333 })
+    if r.art.cut() is .Some(c) { if c.0 > 7 || single { size = if c.0 > 7 { 30 } else { 17 }; rpm = if c.1 == 45 { 45.0 } else { 33.333 } } }
+    r.size = size; r.rpm = rpm
+}
+
 /// Longest side of an album, in seconds.
 const FULL: f64 = 1680.0
 
@@ -147,8 +155,8 @@ pub fn Turntable.other_record(mut t: Turntable) {
 /// The archive has answered for the record with this number. Its labels change at once, its sides as soon as the arm rests.
 pub fn Turntable.learn(mut t: Turntable, key: u64, art: archive.Art) {
     if key == 0 { return }
-    if t.next is .Some(n) && n.key == key { let r = n.clone(); r.art = art.clone(); if !art.sides.is_empty() { let _ = r.share_out(art.sides) }; t.next = .Some(move r) }
-    if t.disc is .Some(d) && d.key == key { let (r, other) = (d.clone(), art.sides != d.art.sides); r.art = art.clone(); t.disc = .Some(move r); t.changes += 1; if other { t.sort = !art.sides.is_empty() } }
+    if t.next is .Some(n) && n.key == key { let r = n.clone(); r.art = art.clone(); if !art.sides.is_empty() { let _ = r.share_out(art.sides) }; r.fit(); t.next = .Some(move r) }
+    if t.disc is .Some(d) && d.key == key { let (r, other) = (d.clone(), art.sides != d.art.sides || art.form != d.art.form); r.art = art.clone(); t.disc = .Some(move r); t.changes += 1; if other { t.sort = true } }
 }
 /// The songs go to their real sides, while nothing plays.
 priv fn Turntable.sort_out(mut t: Turntable) {
@@ -156,7 +164,14 @@ priv fn Turntable.sort_out(mut t: Turntable) {
     t.sort = false
     if t.disc is .Some(d) {
         let r = d.clone()
-        if !r.share_out(d.art.sides) { return }
+        let there = !d.art.sides.is_empty() && r.share_out(d.art.sides)
+        // files of one's own and playlists have no real record
+        if !d.art.form.is_empty() || !d.art.pick.is_empty() { r.fit() }
+        if r.size != d.size || r.rpm != d.rpm {
+            // another record: the hand changes it, or it lies there under the shut cover
+            if t.m.open { t.lay(move r); return }
+            t.m.record = r.size; t.m.big = r.size == 30; t.m.cut_for = r.rpm; t.m.fast = r.rpm > 40.0
+        } else if !there { return }
         t.disc = .Some(move r)
         if !t.can_flip() { t.m.back = false }
         t.read_side()

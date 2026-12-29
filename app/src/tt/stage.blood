@@ -52,11 +52,25 @@ pub fn open_stage(program: [u8], prints: scene.Prints) -> bool needs { host.Sys 
 priv fn give(part: u32, m: scene.Mesh) needs { host.Sys } { host.Sys.stage_mesh(part, m.packed().view_of()) }
 pub fn show_photo(slot: u32, p: scene.Photo) needs { host.Sys } { if p.w > 0 { host.Sys.stage_picture(slot, p.px.view_of(), p.w.to_u32(), p.h.to_u32()) } }
 
+/// The moments that the pictures are drawn for. The screen shows them in even steps, but the thread wakes up now and then a
+/// little sooner or later: drawn for the moment of waking, a picture disc would tremble.
+struct Beat { at: f64 = 0.0 }
+/// The moment for the next picture: whole refreshes after the last one, and one refresh ahead of the clock.
+priv fn Beat.next(mut b: Beat, now: f64, long: f64) -> f64 {
+    let off = now + long - b.at
+    if off > 0.2 || off < -0.2 { b.at = now + long; return b.at }
+    let steps = std.num.max(1.0, std.f64.round(off / long))
+    // what is left over is taken in so slowly that nobody sees it
+    b.at += steps * long + (off - steps * long) * 0.02
+    b.at
+}
+
 /// Draws until the program ends. While nothing moves it only looks now and then whether something does.
 pub fn draw_stage(stage: std.sync.Shared<std.sync.Mutex<Stage>>, high: f32) needs { host.Sys, std.sys.Clock } {
     host.Sys.rank(host.PICTURE)
     let (knobs, size, there): (Option<scene.Knobs>, u64, u64) = (.None, 99, 0)
     let seen: Option<(Motion, u64, u64)> = .None
+    let beat = Beat {}
     loop {
         let (m, since, paint, bright, changes, ready, quit) = std.sync.Shared.with_mutex(stage) { mut s => (s.m, s.since, s.paint, s.bright, s.changes, s.ready, s.quit) }
         if quit { return }
@@ -65,7 +79,7 @@ pub fn draw_stage(stage: std.sync.Shared<std.sync.Mutex<Stage>>, high: f32) need
         // waits for a free picture, which paces the loop by the screen
         if host.Sys.stage_next() == 0 { std.sys.Clock.sleep(std.time.millis(8)); continue }
         let now = m
-        let _ = now.step(std.num.clamp(host.Sys.clock() - since, 0.0, 1.0).to_f32())
+        let _ = now.step(std.num.clamp(beat.next(host.Sys.clock(), host.Sys.stage_beat()) - since, 0.0, 1.0).to_f32())
         if knobs != .Some(now.knobs) {
             knobs = .Some(now.knobs)
             let k = scene.Mesh.new()
@@ -125,3 +139,24 @@ pub fn look(m: Motion, paint: scene.Paint, bright: f32, high: f32) -> Vec<f32> {
 priv fn four(mut to: Vec<f32>, a: f32, b: f32, c: f32, d: f32) { for x in [a, b, c, d] { to.push(x) } }
 priv fn row(mut to: Vec<f32>, v: simd<f32, 4>, w: f32) { four(mut to, scene.x_of(v), scene.y_of(v), scene.z_of(v), w) }
 priv fn place(mut to: Vec<f32>, p: scene.Place) { for v in [p.at, p.ex, p.ey, p.ez] { row(mut to, v, 0.0) } }
+
+test "pictures are drawn for even moments although the thread wakes up unevenly" {
+    let b = Beat {}
+    let long = 1.0f64 / 120.0
+    let (last, r): (f64, u64) = (0.0, 7)
+    let (most, least): (f64, f64) = (0.0, 1.0)
+    for i in 0..2400u64 {
+        r = (r.wrapping_mul(1103515245) + 12345) % 2147483648
+        // up to 3 ms late; the screen is a little slower than it says
+        let now = 5.0 + i.to_f64() * long * 1.0005 + r.to_f64() / 2147483648.0 * 0.003
+        let at = b.next(now, long)
+        assert at > now
+        if i > 200 { most = std.num.max(most, at - last); least = std.num.min(least, at - last) }
+        last = at
+    }
+    assert most - least < 0.0001
+    // a picture that was left out is made up for at once, and after a rest it starts anew
+    let one = b.next(last + long, long)
+    assert std.f64.abs(one - last - 2.0 * long) < 0.0004
+    assert std.f64.abs(b.next(100.0, long) - 100.0 - long) < 0.000001
+}

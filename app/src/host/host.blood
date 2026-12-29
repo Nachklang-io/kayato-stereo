@@ -32,6 +32,7 @@ pub shareable extern service Sys {
     fn stage_place(box: [f64], rate: u32) = "kayato_stage_place";
     fn stage_changes() -> u64 = "kayato_stage_changes";
     fn stage_next() -> i32 = "kayato_stage_next";
+    fn stage_beat() -> f64 = "kayato_stage_beat";
     fn stage_draw(look: [f32]) = "kayato_stage_draw";
     fn clock() -> f64 = "kayato_clock";
     fn rank(kind: u32) = "kayato_rank";

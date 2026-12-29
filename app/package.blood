@@ -1,7 +1,7 @@
 /// KAYATO Stereo System: a native hi-fi stack for macOS.
 Package {
     name: "kayato"
-    version: "0.9.8"
+    version: "0.9.9"
     src: "src"
     entry: "kayato.main"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]

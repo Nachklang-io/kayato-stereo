@@ -252,7 +252,7 @@ priv fn known(n: u64) -> archive.Art {
     let sides: Vec<Vec<str>> = []
     // two records; the last song is on none of them
     for i in 0..n { sides.push(["spotify:track:${i + 1}"]) }
-    archive.Art { asked: true, release: "x", pages: ["${p}1", "${p}2", "${p}3"], back: true, labels: ["${p}a", "${p}b", "${p}c", "${p}d"], sides }
+    archive.Art { asked: true, release: "x", pages: ["${p}1", "${p}2", "${p}3"], back: true, labels: ["${p}a", "${p}b", "${p}c", "${p}d"], sides, form: "12/33" }
 }
 priv fn lp(n: u64) -> spotify.Media { spotify.Media { kind: "album", id: "L", artist: "Band", cover: "https://i.scdn.co/image/1", ..album(n, 300.0) } }
 
@@ -529,4 +529,21 @@ test "no panel has two parts with one name" {
         if twice(w) { found.push("${at} ") }
     } }
     assert found == ""
+}
+test "a single whose sleeve is a maxi single's comes as a large record at 45" {
+    let (s, st) = new_stack()
+    s.receive(.Tt, spotify.Media { kind: "album", id: "M", artist: "Band", ..album(2, 300.0) })
+    let _ = run(mut s, mut st, 4.0)
+    assert s.tt.m.record == 17 && s.wall[0].seen() == .Single
+    let key = s.wall[0].key()
+    s.told_art(key, archive.Art { asked: true, release: "x", pages: ["https://coverartarchive.org/1"], form: "12/45" })
+    let _ = run(mut s, mut st, 12.0)
+    assert s.tt.m.record == 30 && s.tt.m.fast && s.wall[0].seen() == .Album && s.wall[0].key() == key
+    // it comes back like that
+    let k = std.json.decode<setup.Settings>(std.json.encode(s.keep())) catch { _ => setup.Settings {} }
+    assert k.media.size == 30 && k.media.rpm > 44.0
+    s.receive(.Tt, spotify.Media { kind: "album", id: "M", artist: "Band", ..album(2, 300.0) })
+    let _ = run(mut s, mut st, 12.0)
+    let .Some(d) = s.tt.disc else { assert false; return }
+    assert d.size == 30 && d.rpm == 45.0
 }

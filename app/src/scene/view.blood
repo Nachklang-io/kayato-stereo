@@ -269,7 +269,7 @@ priv fn colour(p: simd<f32, 4>, n0: simd<f32, 4>, see: simd<f32, 4>, skin: Skin,
     }
     if skin == .Strip && y_of(n) > 0.9 {
         // the picture holds the strip and, below it, the keys beside the arm at ten pixels a millimetre
-        let c = if z_of(p) > DEEP - STRIP { prints.strip.at(x_of(p) / WIDE, (z_of(p) - DEEP + STRIP) * PT / 432.0) } else { prints.strip.at((x_of(p) - 382.0) / 228.0, (z_of(p) - 120.0 + 14.4) / 86.4) }
+        let c = if z_of(p) > DEEP - STRIP { prints.strip.at(x_of(p) / WIDE, (z_of(p) - DEEP + STRIP) * PT / 432.0) } else { prints.strip.at((x_of(p) - 382.0) / 228.0, (z_of(p) - 92.6) / 86.4) }
         let g = std.simd.f32x4.lane(c, 3)
         base = base * all(1.0 - g) + (if prints.paint == .Black { v3(0.47, 0.32, 0.12) } else { all(0.007) }) * all(g)
     }

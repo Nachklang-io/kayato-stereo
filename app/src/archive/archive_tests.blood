@@ -157,3 +157,17 @@ test "the label is found in the middle of a coloured record" {
     assert r > 0.155 && r < 0.185
     assert find_in_record(scene.Photo { w: 300, h: 300, px: Vec.filled(300 * 300 * 4, 90u8) }, 0.342) is .None
 }
+priv fn mixes(n: u64, secs: f64) -> Vec<Song> { let o: Vec<Song> = []; for _ in 0..n { o.push(Song { uri: "", name: "", secs }) }; o }
+test "size and speed of a record from what the catalogues say" {
+    assert form_in(["12\"", "45 RPM", "Maxi-Single"]) == "12/45" && form_in(["12\"", "33 ⅓ RPM", "Single"]) == "12/33"
+    assert form_in(["LP", "Album"]) == "12/33" && form_in(["LP", "Album", "45 RPM"]) == "12/45" && form_in(["7\"", "Single"]) == "7/45" && form_in(["Album"]) == ""
+    assert form_in(["12\"", "Single"]) == "12/45" && form_in(["7\"", "33 ⅓ RPM", "EP"]) == "7/33"
+    let f = read_found(bytes("{\"id\":7,\"formats\":[{\"name\":\"Vinyl\",\"qty\":\"1\",\"descriptions\":[\"12\\\"\",\"45 RPM\"]}]}"))?
+    assert f.form == "12/45" && art_from(f, [], .Vinyl, 2).cut() == .Some((12, 45))
+    // MusicBrainz knows the size only
+    assert read_inch(bytes("{\"media\":[{\"format\":\"CD\"},{\"format\":\"12\\\" Vinyl\"}]}"))? == 12
+    assert form_for(12, true, []) == "12/45" && form_for(12, false, []) == "12/33" && form_for(0, true, []) == "-"
+    // four mixes are a maxi single, five long pieces an album
+    assert form_for(12, false, mixes(4, 360.0)) == "12/45" && form_for(12, false, mixes(5, 530.0)) == "12/33"
+    assert (Art { form: "-" }).cut() is .None
+}

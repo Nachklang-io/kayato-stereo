@@ -69,9 +69,9 @@ pub struct Motion {
     /// Knobs as they are drawn: they glide to where they are set.
     knobs: scene.Knobs = scene.Knobs {},
     start_down: f32 = 0.0,
-    /// How far LYRICS, YT SEARCH and TITLE are down, and which of them a finger holds.
-    keys: [f32; 3] = [0.0; 3],
-    finger: [bool; 3] = [false; 3],
+    /// How far LYRICS, YT SEARCH, TITLE and COVERS are down, and which of them a finger holds.
+    keys: [f32; 4] = [0.0; 4],
+    finger: [bool; 4] = [false; 4],
 }
 
 /// First and last radius of the grooves in millimetres.
@@ -201,12 +201,12 @@ priv fn Motion.bit(mut m: Motion, dt: f32, mut news: News) {
         }
     }
     m.start_down = glide(m.start_down, 0.0, dt * 5.0)
-    for i in 0..3u64 { m.keys[i] = glide(m.keys[i], if m.finger[i] { 1.0 } else { 0.0 }, dt / (if m.finger[i] { 0.04 } else { 0.11 })) }
+    for i in 0..4u64 { m.keys[i] = glide(m.keys[i], if m.finger[i] { 1.0 } else { 0.0 }, dt / (if m.finger[i] { 0.04 } else { 0.11 })) }
     let k = dt / 0.15
     m.knobs = scene.Knobs {
         speed: glide(m.knobs.speed, if m.fast { 1.0 } else { 0.0 }, k), cue: glide(m.knobs.cue, if m.cue_up { 1.0 } else { 0.0 }, k),
         size: glide(m.knobs.size, if m.big { 1.0 } else { 0.0 }, k), noise: m.noise, start: std.num.min(1.0, m.start_down * 1.6),
-        lyrics: m.keys[0], search: m.keys[1], title: m.keys[2],
+        lyrics: m.keys[0], search: m.keys[1], title: m.keys[2], covers: m.keys[3],
     }
 }
 

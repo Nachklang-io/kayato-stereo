@@ -223,7 +223,7 @@ test "fitting fills the screen's free height with the stack alone" {
 test "the keys beside the arm can be reached and do not lie on each other" {
     let s = Rack.new()
     let last: f32 = -9999.0
-    for id in ["ttLy", "ttYt", "ttPrint", "ttNoise"] {
+    for id in ["ttLy", "ttYt", "ttPrint", "ttCovers", "ttNoise"] {
         for q in s.fronts.sheet[front.Unit.Tt.ix()].parts {
             if q.id != id { continue }
             assert q.y > last && q.x + q.w < 1140.0 && q.w > 70.0
@@ -302,4 +302,11 @@ test "small print is set in the fine faces, which the ui does not enlarge" {
     assert front.font(front.NARROW, 6.0, "A").face == front.NARROW
     // a title in another script is left to the system's own faces
     assert front.font(front.NARROW, 3.2, "Песня").face == front.NARROW
+}
+
+test "COVERS puts the covers at the wall away and back" {
+    let s = Rack.new()
+    assert s.show_wall
+    press(mut s, "ttCovers"); assert !s.show_wall && !s.keep().show_wall
+    press(mut s, "ttCovers"); assert s.show_wall
 }
