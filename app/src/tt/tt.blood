@@ -148,7 +148,7 @@ pub fn Turntable.other_record(mut t: Turntable) {
 pub fn Turntable.learn(mut t: Turntable, key: u64, art: archive.Art) {
     if key == 0 { return }
     if t.next is .Some(n) && n.key == key { let r = n.clone(); r.art = art.clone(); if !art.sides.is_empty() { let _ = r.share_out(art.sides) }; t.next = .Some(move r) }
-    if t.disc is .Some(d) && d.key == key { let r = d.clone(); r.art = art.clone(); t.disc = .Some(move r); t.changes += 1; t.sort = !art.sides.is_empty() }
+    if t.disc is .Some(d) && d.key == key { let (r, other) = (d.clone(), art.sides != d.art.sides); r.art = art.clone(); t.disc = .Some(move r); t.changes += 1; if other { t.sort = !art.sides.is_empty() } }
 }
 /// The songs go to their real sides, while nothing plays.
 priv fn Turntable.sort_out(mut t: Turntable) {

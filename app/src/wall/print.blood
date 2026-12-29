@@ -113,9 +113,35 @@ priv fn trimmed(src: scene.Photo) -> scene.Photo {
     cut_out(src, (left + right).to_f32() * 0.5 / k, (top + bottom).to_f32() * 0.5 / k, std.num.min((right - left).to_f32(), (bottom - top).to_f32()) * 0.5 / k)
 }
 /// The print of a CD, as a square that the disc fills.
-priv fn disc_print(src: scene.Photo) -> scene.Photo {
-    let p = plain(512, 512, [0.0, 0.0, 0.0])
-    fill(mut p, trimmed(src), 0, 0, 512, 512)
+priv fn disc_print(src: scene.Photo, n: u64) -> scene.Photo {
+    let p = plain(n, n, [0.0, 0.0, 0.0])
+    fill(mut p, trimmed(src), 0, 0, n, n)
+    p
+}
+/// A disc whose print nobody knows: bare silver with its rainbow, and its name in black.
+priv fn disc_plain(name: str, artist: str, n: u64, assets: str) -> scene.Photo needs { host.Sys } {
+    let p = plain(n, n, [0.0, 0.0, 0.0])
+    let half = n.to_f32() * 0.5
+    for yi in 0..n { for xi in 0..n {
+        let (x, y) = ((xi.to_f32() + 0.5) / half - 1.0, (yi.to_f32() + 0.5) / half - 1.0)
+        let r = std.num.max(0.001, std.f32.sqrt(x * x + y * y))
+        // opposite fans of colour, as light falls on the grooves
+        let turn = std.f32.atan2(y, x)
+        let fan = std.f32.cos(turn * 2.0 + 0.9)
+        let c: [f32; 3] = [0.0; 3]
+        for j in 0..3u64 { c[j] = 196.0 + 26.0 * fan + 20.0 * fan * std.f32.sin(r * 5.0 + turn * 2.0 + j.to_f32() * 2.1) }
+        // the clear middle and the mirror round it
+        if r < 0.38 { for j in 0..3u64 { c[j] = c[j] * 0.86 } }
+        if r < 0.29 { c = [168.0, 172.0, 178.0] }
+        if std.f32.abs(r - 0.29) < 0.008 || std.f32.abs(r - 0.38) < 0.006 { for j in 0..3u64 { c[j] = c[j] * 0.75 } }
+        let at = (yi * n + xi) * 4
+        for j in 0..3u64 { p.px[at + j] = std.num.clamp(c[j], 0.0, 255.0).to_u8() }
+    } }
+    let font = "${assets}/ArchivoNarrow.ttf"
+    let line = ink(name, font, n * 62 / 100, n / 11, true)
+    dark(mut p, line, n * 19 / 100, n * 17 / 100)
+    let who = ink(artist, font, n * 56 / 100, n / 16, true)
+    dark(mut p, who, n * 22 / 100, n * 75 / 100)
     p
 }
 /// Another page of a sleeve: its back, an inner sleeve, a page of the booklet. A picture of another shape is shown whole.

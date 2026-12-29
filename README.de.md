@@ -3,7 +3,7 @@
 [English](README.md) · **Deutsch**
 
 Eine Stereoanlage für den Mac: Plattenspieler, Equalizer, Tuner, CD-Player, Kassettendeck, Übungsplayer, Netzwerkplayer
-und Verstärker, gezeichnet wie echte Geräte und verkabelt wie echte Geräte. Eine native macOS-App. Version 0.9.6.
+und Verstärker, gezeichnet wie echte Geräte und verkabelt wie echte Geräte. Eine native macOS-App. Version 0.9.7.
 
 <a href="https://blood-lang.org"><img src="docs/images/blood-icon.svg" alt="Blood" width="56" align="left" hspace="12"></a>
 
@@ -30,7 +30,7 @@ https://github.com/user-attachments/assets/054c372e-cf23-47ab-b56d-1386c6c46225
 - **Platten an der Wand.** Die letzten zehn Cover lehnen maßstabsgerecht neben der Anlage und lassen sich wieder auflegen.
 - **Echte Hüllen und Mittelbilder.** Vorderseite, Rückseite, beide Mittelbilder und die Titel von Seite A und B stammen von
   der echten Veröffentlichung, aus MusicBrainz und dem Cover Art Archive, mit eigenem Schlüssel auch von Discogs. Ein Doppelklick blättert, die rechte Maustaste
-  zeigt das Bild im Vollbild.
+  zeigt das Bild im Vollbild. Welche Version es ist, entscheidet die App oder du: Für Platten und CDs lässt sich jede Version des Covers wählen, und die Wahl bleibt.
 - **Steuert echte Hi-Fi-Geräte.** Infrarot und geschaltete Steckdosen über Home Assistant.
 - **Ein natives Programm.** Kein eigener Server, keine Datensammlung. Die Anlage steht ohne Fensterrahmen
   auf dem Schreibtisch, scharf in jeder Größe.
@@ -71,7 +71,7 @@ wieder auflegen. Platte, CD und Kassette liegen nach einem Neustart wieder in ih
 
 Nötig ist ein Mac mit Apple-Chip und macOS 15 oder neuer.
 
-1. `KAYATO-Blood-0.9.6.dmg` unter [Releases](../../releases) laden, öffnen und **KAYATO Blood** auf **Applications** ziehen.
+1. `KAYATO-Blood-0.9.7.dmg` unter [Releases](../../releases) laden, öffnen und **KAYATO Blood** auf **Applications** ziehen.
 2. Die App ist ad hoc signiert und **nicht von Apple beglaubigt**. Beim ersten Start meldet macOS, dass es die App nicht
    prüfen kann. **Fertig** wählen, **Systemeinstellungen → Datenschutz & Sicherheit** öffnen, neben dem Hinweis zu
    KAYATO Blood auf **Dennoch öffnen** klicken und bestätigen. Das ist einmal je Version nötig.

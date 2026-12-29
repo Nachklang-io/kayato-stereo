@@ -34,6 +34,9 @@ pub enum Msg {
     /// A switch of the stack in the room.
     Room { which: u64 }
     Music { ear: Ear }
+    /// The versions of a cover.
+    Version { act: Ver }
+    TrayMenu
     Quit
 }
 
@@ -43,7 +46,7 @@ pub enum Act { RecordFiles, LabelTape, DiscTitle { n: u64 }, Flip, TakeOff, Disc
 
 /// The menu that is open.
 @derive(Copy, Eq)
-pub enum Menu { None, Units, Platter, Tray, Well, Titles, Music, Name, Settings, Devices, Stations, Places, Videos, Titles737, Queue, Artist, Big, Infrared, Disc }
+pub enum Menu { None, Units, Platter, Tray, Well, Titles, Music, Name, Settings, Devices, Stations, Places, Videos, Titles737, Queue, Artist, Big, Infrared, Disc, Versions }
 
 /// A knob in the hand: which one, and where it stood when it was taken.
 struct Grab { id: str, from: f32 }
@@ -113,6 +116,7 @@ pub struct Rack {
     big: Option<(u64, u64)> = .None,
     /// What the Cover Art Archive is to be asked.
     art_asks: Vec<archive.Ask> = [],
+    versions: Versions = Versions {},
     /// Files to be read for a unit, and the unit that closes when its music is in.
     wants: Vec<sound.Want> = [],
     priv shut: Option<front.Unit> = .None,
@@ -208,7 +212,7 @@ pub fn Rack.calm(s: Rack) -> bool { s.awake <= 0.0 }
 pub fn Rack.wake(mut s: Rack) { s.awake = AWAKE }
 
 pub fn update(mut s: Rack, move m: Msg) {
-    if !(m is .Tick) || !s.tt.m.still() || s.tuner.busy() || s.loops.busy() || s.net.busy() || s.pod.busy_now() || !s.key_held.is_empty() || !s.fingers.is_empty() || s.cd.mode != .Stop || s.deck.mode != .Stop { s.awake = AWAKE }
+    if !(m is .Tick) || !s.tt.m.still() || s.tuner.busy() || s.loops.busy() || s.net.busy() || s.pod.busy_now() || !s.key_held.is_empty() || !s.fingers.is_empty() || s.cd.mode != .Stop || s.cd.moves() || s.deck.mode != .Stop { s.awake = AWAKE }
     match move m {
         .Tick => {
             s.deck.step(s.dt)
@@ -305,6 +309,8 @@ pub fn update(mut s: Rack, move m: Msg) {
         .Field { i, change } => { let _ = s.options.fields[i].apply_change(change) },
         .Room { which } => { if !s.options.has_token { s.option(.Open) } else if !s.home_busy { s.home_busy = true; s.home_asks.push(.Switch { which, on: s.home_now[which] != "on" }) } },
         .Music { ear } => s.listen(move ear),
+        .Version { act } => s.version(act),
+        .TrayMenu => { if s.cd.open { s.menu = .Tray } },
         .Quit => { s.quit = true },
         .UnitsMenu => { s.menu = if s.menu == .Units { .None } else { .Units } },
         .PlatterMenu => { s.menu = .Platter },
@@ -667,6 +673,7 @@ priv fn menu(mut v: ui.View<Msg>, s: Rack) {
         .Artist => { artist_panel(mut v, s); return },
         .Infrared => { infrared_panel(mut v, s); return },
         .Disc => { disc_panel(mut v, s); return },
+        .Versions => { versions_panel(mut v, s); return },
         .Big => { big_view(mut v, s); return },
         .Settings => { settings_panel(mut v, s); return },
         .Devices => { device_panel(mut v, s); return },
@@ -687,11 +694,13 @@ priv fn menu(mut v: ui.View<Msg>, s: Rack) {
                 lines.push(Line { text: w.t("Own audio file as an LP… (one file per side)"), msg: .Pick { act: .RecordFiles } })
                 if s.tt.m.record != 0 { lines.push(Line { text: w.t("Take off the record"), msg: .Pick { act: .TakeOff } }) }
             }
+            if s.sleeve_in(.Tt) is .Some(key) { lines.push(Line { text: w.t("Choose the version of the cover…"), msg: .Version { act: .Open { key } } }) }
             if s.credit_of(.Tt) is .Some(_) { lines.push(Line { text: DISCOGS, msg: .Pick { act: .Source { unit: .Tt } } }) }
         },
         .Tray => {
             title = w.t("CD tray")
             if s.credit_of(.Cd) is .Some(_) { lines.push(Line { text: DISCOGS, msg: .Pick { act: .Source { unit: .Cd } } }) }
+            if s.sleeve_in(.Cd) is .Some(key) { lines.push(Line { text: w.t("Choose the version of the cover…"), msg: .Version { act: .Open { key } } }) }
             lines.push(Line { text: w.t("CD from Spotify…"), msg: .Music { ear: .Open { unit: .Cd } } })
             lines.push(Line { text: w.t("Own audio files as a CD…"), msg: .Pick { act: .DiscFiles } })
             if s.cd.disc.is_some() { lines.push(Line { text: w.t("Take out the CD"), msg: .Pick { act: .DiscOut } }) }
@@ -810,6 +819,35 @@ pub fn Rack.place_bar(s: Rack, high: f32) -> f32 {
     std.f32.round(std.num.max(s.beyond[1], std.num.min(want, high - s.beyond[3] - BAR)))
 }
 
+/// The CD player's drawer stands out over the units below, so it is drawn after all of them.
+priv fn open_drawer(mut v: ui.View<Msg>, s: Rack) {
+    if s.hidden[front.Unit.Cd.ix()] || s.cd.out <= 0.0 { return }
+    let z = s.zoom
+    // from the lower edge of the window up to the player's top
+    let high = s.ground()
+    let below = true
+    for i in 0..s.order.len() {
+        let u = s.order[s.order.len() - 1 - i]
+        if s.hidden[u.ix()] || !below { continue }
+        high += front.snap(if u == .Tt { s.tt.m.frame().h } else { s.shown(u).height() + front.FEET }, z)
+        if u == .Cd { below = false }
+    }
+    let wide = front.snap(1140.0, z)
+    v.stack("drawers", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: std.num.max(0.0, std.f32.round((v.width() - wide) * 0.5)), top: 0.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        let top = std.num.max(0.0, v.height() - high) / z
+        v.stack("lay", ui.Box { w: .Fixed { pt: wide }, h: .Fill }) { mut v =>
+            front.drawer(mut v, z, s.art, s.cd.out, s.cd.lies(), top, v.height() / z - 4.0)
+            if s.cd.out > 0.5 {
+                front.at(mut v, z, "hand", 0, 258.0, top + 141.0, 386.0, front.drawer_low(s.cd.out) - 141.0) { mut v =>
+                    let bare = v.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, 0.0)), color: .Some(ui.Color.srgb(0, 0, 0, 0.0)) })
+                    v.button_box("b", "", .Fixed { pt: 386.0 * z }, .Fixed { pt: (std.num.min(front.drawer_low(s.cd.out), v.height() / z - top) - 141.0) * z }, bare, .TrayMenu)
+                    v.describe_click_label("CD tray")
+                }
+            }
+        }
+    }
+}
+
 pub fn draw(s: Rack, mut v: ui.View<Msg>) {
     let z = s.zoom
     v.stack("all", ui.Box { w: .Fill, h: .Fill }) { mut v =>
@@ -828,13 +866,14 @@ pub fn draw(s: Rack, mut v: ui.View<Msg>) {
                     if u == .Np { screen(mut v, z, s) }
                     if u == .Eq { spectrum(mut v, z, s.eq) }
                     if u == .Deck { meters(mut v, z, s.deck); front.well(mut v, z, s.art, s.deck.lean, s.deck.load()) }
-                    if u == .Cd { front.tray(mut v, z, s.art, s.cd.out, s.cd.disc.is_some()) }
+                    if u == .Cd { front.tray(mut v, z, s.art, s.cd.out) }
                     grab(mut v, 1140.0 * z, front.snap(h, z))
                     front.reach(mut v, z, u, s.fronts, touch)
                 }
             }
             if !tight { v.spacer("ground", .Fixed { pt: 1.0 }, .Fixed { pt: 8.0 }) }
         }
+        open_drawer(mut v, s)
         front.at(mut v, 1.0, "over", 0, s.beyond[0], s.place_bar(v.height()), std.num.max(200.0, v.width() - s.beyond[0] - s.beyond[2]), BAR) { mut v => bar(mut v, s) }
         menu(mut v, s)
         // 1 to 9 call the profiles, 0 fits the stack, + and − change its size

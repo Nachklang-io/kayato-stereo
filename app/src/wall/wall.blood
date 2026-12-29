@@ -55,8 +55,10 @@ pub enum Job {
     Sleeve { sleeve: Sleeve, page: u64, print: bool }
     /// `real`: the address of the record's own label, or empty.
     Label { under: bool, sleeve: Sleeve, real: str, title: str, side: str, print: bool }
-    /// The disc in the tray, with its own print if there is one.
-    Disc { at: str }
+    /// The disc in the tray, with its own print if there is one, `w` pixels wide. `mark` comes back with it.
+    Disc { mark: str, at: str, name: str, artist: str, w: u64 }
+    /// A small picture of a version of a cover.
+    Thumb { at: str }
     /// A picture by itself for the whole screen.
     Page { at: str }
     /// A cover by itself, small and large.
@@ -68,11 +70,15 @@ pub enum Job {
 pub enum Done {
     Sleeve { key: u64, title: str, form: Form, photo: scene.Photo }
     Label { under: bool, photo: scene.Photo }
-    Disc { px: Vec<u8> }
+    /// At each of [[front.TILTS]].
+    Disc { mark: str, photos: Vec<scene.Photo> }
+    Thumb { at: str, photo: scene.Photo }
     Page { at: str, photo: scene.Photo }
     Cover { at: str, small: scene.Photo, big: scene.Photo, tint: [u8; 3] }
     Front { unit: front.Unit, photo: scene.Photo }
 }
+/// Pixels of a small picture.
+pub const THUMB: u64 = 240
 /// The table between the window and the maker of the pictures.
 pub struct Desk { jobs: Vec<Job> = [], done: Vec<Done> = [], quit: bool = false, assets: str = "", dir: str = "", stock: front.Stock = front.Stock {}, badge: Option<scene.Photo> = .None }
 
@@ -104,7 +110,15 @@ pub fn paint(desk: std.sync.Shared<std.sync.Mutex<Desk>>) needs { host.Sys, std.
                     Done.Label { under, photo: label_photo(sleeve, c, title, side, print, assets) }
                 }
             },
-            .Disc { at } => { let c = cover_of(mut covers, at, dir); Done.Disc { px: front.disc_picture(if c.w > 0 { disc_print(c) } else { c }) } },
+            .Disc { mark, at, name, artist, w } => {
+                let c = cover_of(mut covers, at, dir)
+                let n = std.num.clamp(w, 256, 1000)
+                let face = if c.w > 0 { disc_print(c, n) } else { disc_plain(name, artist, n, assets) }
+                let photos: Vec<scene.Photo> = []
+                for k in front.TILTS { photos.push(front.disc_picture(face, n, k)) }
+                Done.Disc { mark: mark.clone(), photos: move photos }
+            },
+            .Thumb { at } => { let c = cover_of(mut covers, at, dir); Done.Thumb { at: at.clone(), photo: if c.w > 0 { square(c, THUMB) } else { c } } },
             .Page { at } => { let c = cover_of(mut covers, at, dir); Done.Page { at: at.clone(), photo: c } },
             .Cover { at } => { let c = cover_of(mut covers, at, dir); let tiny = square(c, 8); Done.Cover { at: at.clone(), small: square(c, 300), big: square(c, 640), tint: mean(tiny) } },
             .Front { unit, look, w, h } => Done.Front { unit, photo: front.front_picture(unit, fronts.sheet[unit.ix()], stock, look, w, h) },

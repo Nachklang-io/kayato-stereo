@@ -38,9 +38,9 @@ priv fn Rack.ask_art(mut s: Rack, x: wall.Sleeve, code: str, move songs: Vec<arc
     if !s.set.archive || (x.kind != "album" && x.kind != "track") { return }
     // what waits already is not asked twice, but the newer question knows more
     let rest: Vec<archive.Ask> = []
-    for a in s.art_asks { if a.key != x.key() { rest.push(a.clone()) } }
+    for a in s.art_asks { if a.list || a.key != x.key() { rest.push(a.clone()) } }
     // the music in the hand comes before the row at the wall
-    s.art_asks = [archive.Ask { key: x.key(), kind: kind_of(x.shape()), name: x.name.clone(), artist: x.artist.clone(), album: if x.kind == "album" { x.id.clone() } else { "" }, code: code.clone(), single: x.shape() == .Single, songs: move songs, had: had.clone() }]
+    s.art_asks = [archive.Ask { key: x.key(), kind: kind_of(x.shape()), name: x.name.clone(), artist: x.artist.clone(), album: if x.kind == "album" { x.id.clone() } else { "" }, code: code.clone(), single: x.shape() == .Single, songs: move songs, had: had.clone(), pick: x.art.pick.clone(), front: s.front_only(x.key()) }]
     for a in rest { s.art_asks.push(a.clone()) }
 }
 /// Asks for every sleeve of the row that was never looked up, and Discogs for those whose pictures come from there.
@@ -58,35 +58,46 @@ pub fn Rack.seek_all_art(mut s: Rack, gaps: bool = false) {
 pub fn Rack.browse(mut s: Rack, mut d: archive.Desk) {
     if !s.art_asks.is_empty() {
         let rest: Vec<archive.Ask> = []
-        for o in d.asks { let again = false; for a in s.art_asks { if a.key == o.key { again = true } }; if !again { rest.push(o.clone()) } }
+        for o in d.asks { let again = false; for a in s.art_asks { if a.key == o.key && a.list == o.list { again = true } }; if !again { rest.push(o.clone()) } }
         d.asks = s.art_asks.clone()
         for o in rest { d.asks.push(o.clone()) }
         s.art_asks = []
     }
     if d.here.len() != s.wall.len() || (!s.wall.is_empty() && d.here[0] != s.wall[0].key()) { d.here = []; for x in s.wall { d.here.push(x.key()) } }
+    for c in d.lists { s.told_versions(c) }
+    d.lists = []
     while !d.done.is_empty() { let (key, art) = d.done.remove(0) catch { _ => return }; s.told_art(key, art) }
 }
 /// The archive has answered for the sleeve with this number.
 pub fn Rack.told_art(mut s: Rack, key: u64, news: archive.Art) {
+    // an answer to what was asked before the hand chose something else
+    if news.pick != s.picked(key) { return }
     let art = news.clone()
     for x in s.wall { if x.key() == key { art = x.art.newer(news) } }
     for i in 0..s.wall.len() {
         if s.wall[i].key() != key { continue }
         s.wall[i].art = art.clone()
         if i == 0 { s.leaf = 0 }
-        if !art.pages.is_empty() { s.want_sleeve(i) }
+        if !art.pages.is_empty() || !art.pick.is_empty() { s.want_sleeve(i) }
     }
-    if art.release.is_empty() && art.discogs.is_empty() && art.sides.is_empty() { return }
+    if art.release.is_empty() && art.discogs.is_empty() && art.sides.is_empty() && art.pick.is_empty() { return }
     s.tt.learn(key, art)
     if s.cd.disc is .Some(d) && d.key == key { let r = d.clone(); r.print = art.label(0); s.cd.disc = .Some(move r) }
     s.wake()
 }
 /// Has the disc in the tray painted when it has another print.
 pub fn Rack.want_disc(mut s: Rack) {
-    let at = if s.set.archive && s.cd.disc is .Some(d) { d.print.clone() } else { "" }
-    if at == s.paints.disc { return }
-    s.paints.disc = at.clone()
-    s.paints.jobs.push(.Disc { at })
+    // the old one keeps its print while it is lifted out
+    if s.cd.fly == .Out { return }
+    let .Some(d) = s.cd.disc else { return }
+    let at = if s.set.archive { d.print.clone() } else { "" }
+    // nearly the size on the screen, in steps, so that not every step of the zoom paints it anew
+    let w = (std.f32.ceil(front.DISC * s.zoom * s.paints.dots / 32.0) * 32.0).to_u64()
+    let mark = "${d.key}|${d.title}|${d.artist}|${at}|${w}"
+    if mark == s.paints.disc { s.cd.printed = true }
+    if mark == s.paints.disc_asked { return }
+    s.paints.disc_asked = mark.clone()
+    s.paints.jobs.push(.Disc { mark, at, name: d.title.clone(), artist: d.artist.clone(), w })
 }
 
 /// What a hand did at the wall or on the whole screen, by the numbers of kayato_wall_asked.
@@ -107,6 +118,7 @@ pub fn Rack.touch_wall(mut s: Rack, kind: i32, key: u64) {
             for x in s.wall { if x.key() == k { let n = s.pages_of(x).len(); if n > 1 { s.big = .Some((k, (at + (if kind == 4 { 1 } else { n - 1 })) % n)); s.want_page(); return } } }
         },
         6 => { s.big = .None },
+        8 => s.version(.Open { key }),
         7 => { if s.credit() is .Some(link) { s.link = link.clone() } },
         _ => {},
     }
@@ -133,6 +145,7 @@ priv fn Rack.want_page(mut s: Rack) { if s.big_page() is .Some((at, _)) { if at.
 pub fn Rack.pictures_kept(s: Rack) -> Vec<str> {
     let out: Vec<str> = []
     for x in s.wall { for p in x.art.pages { out.push(p.clone()) }; for p in x.art.labels { out.push(p.clone()) } }
+    for c in s.set.covers { if s.sleeve_of(c.key) is .Some(_) { for p in c.auto.pages { out.push(p.clone()) }; for p in c.auto.labels { out.push(p.clone()) } } }
     if s.tt.disc is .Some(d) { for p in d.art.pages { out.push(p.clone()) }; for p in d.art.labels { out.push(p.clone()) } }
     if s.cd.disc is .Some(d) { out.push(d.print.clone()) }
     out

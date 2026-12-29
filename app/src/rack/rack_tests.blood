@@ -68,7 +68,7 @@ test "a disc plays track after track and stops at its end" {
     load(mut st, .Cd, [4.0, 3.0])
     let _ = run(mut s, mut st, 1.0)
     press(mut s, "cdOpen")
-    let _ = run(mut s, mut st, 3.0)
+    let _ = run(mut s, mut st, 5.5)
     assert s.cd.toc && s.cd.mode == .Stop
     assert (s.panel.read("cdTime") ?? "") == " 0:07"
     press(mut s, "cdPlay")
@@ -89,7 +89,7 @@ test "programme, repeat and pause of the CD player" {
     load(mut st, .Cd, [2.0, 2.0, 2.0])
     let _ = run(mut s, mut st, 0.5)
     press(mut s, "cdOpen")
-    let _ = run(mut s, mut st, 2.0)
+    let _ = run(mut s, mut st, 6.0)
     press(mut s, "cdKPROGRAM")
     press(mut s, "cdK3")
     press(mut s, "cdK1")
@@ -133,7 +133,7 @@ test "the deck records from the CD, finds the title and plays it" {
     load(mut st, .Cd, [6.0])
     let _ = run(mut s, mut st, 0.5)
     press(mut s, "cdOpen")
-    let _ = run(mut s, mut st, 3.0)
+    let _ = run(mut s, mut st, 6.0)
     press(mut s, "dkPower")
     press(mut s, "dkEject")
     update(mut s, .Pick { act: .BlankMetal })
@@ -196,11 +196,12 @@ test "the compact amplifier does what the full one does, and the stack gets lowe
     assert s.units_high(300.0) == high
 }
 test "music chosen again from the wall opens its machine" {
-    let (s, _) = new_stack()
+    let (s, st) = new_stack()
     s.chose(wall.Sleeve { name: "X", kind: "album", id: "abc", ..wall.Sleeve.new(.Disc) })
     s.choose_again(s.wall[0].key())
     assert s.cd.power && s.cd.open && s.music.asks.len() == 1
     s.receive(.Cd, spotify.Media { name: "X", kind: "album", id: "abc", songs: [spotify.Song { title: "T", uri: "spotify:track:1", secs: 100.0 }] })
+    let _ = run(mut s, mut st, 5.0)
     assert !s.cd.open && s.cd.disc.is_some() && s.wall.len() == 1
 }
 priv fn head_at(e: scene.Eye, f: scene.Frame, yaw: f32) -> (f32, f32) { scene.spot(e, f, scene.needle(yaw) + scene.v3(0.0, scene.ARM_Y - scene.REC_Y, 0.0)) }

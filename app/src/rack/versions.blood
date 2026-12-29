@@ -1,0 +1,222 @@
+/// The versions of a cover: which releases there are of the music in a unit or at the wall, one of them chosen by hand,
+/// and that choice kept for good. Without a choice the archive's part picks by itself.
+namespace rack
+
+/// How many small pictures are on a page of the panel: the first two are "by itself" and Spotify's cover.
+const TILES: u64 = 12
+/// Data from Discogs must not be shown for longer than six hours: after five the list is asked for anew.
+const STALE: f32 = 18000.0
+/// The most choices that are kept.
+const PICKS: u64 = 5000
+
+/// The panel's side of it. `key` is the number of the sleeve.
+pub struct Versions { key: u64 = 0, list: Vec<archive.Version> = [], page: u64 = 0,
+    /// Still being looked for; somebody did not answer.
+    busy: bool = false, short: bool = false,
+    /// The small pictures on this page, and the addresses that they come from.
+    tiles: [ui.ImageId; 12] = [ui.ImageId.none(); 12],
+    shown: Vec<str> = [],
+    /// When the list was asked for.
+    asked: f32 = 0.0,
+    /// The small pictures that have come, and those that cannot be had.
+    here: Vec<str> = [], lost: Vec<str> = [],
+    /// Small pictures to be made, by the second painter.
+    jobs: Vec<wall.Job> = [], priv drop: bool = false }
+
+@derive(Copy, Eq)
+pub enum Ver { Open { key: u64 }, Take { i: u64 }, Page { on: bool }, Again,
+    /// Discogs' own page.
+    Source }
+
+pub fn Rack.sleeve_of(s: Rack, key: u64) -> Option<wall.Sleeve> { for x in s.wall { if key != 0 && x.key() == key { return .Some(x.clone()) } }; .None }
+/// The sleeve of what lies in a unit, when it can have versions: albums and single songs, no playlists and no files.
+pub fn Rack.sleeve_in(s: Rack, unit: front.Unit) -> Option<u64> {
+    if !s.set.archive { return .None }
+    let key: u64 = 0
+    if unit == .Tt { if s.tt.disc is .Some(d) { key = d.key } } else if unit == .Cd { if s.cd.disc is .Some(d) { key = d.key } }
+    let .Some(x) = s.sleeve_of(key) else { return .None }
+    if x.kind == "album" || x.kind == "track" { .Some(key) } else { .None }
+}
+/// What a hand has chosen for this sleeve; empty when nothing.
+pub fn Rack.picked(s: Rack, key: u64) -> str { for p in s.set.covers { if p.key == key { return p.id.clone() } }; "" }
+/// The chosen release came out on something else than what the unit plays: only its front fits.
+pub fn Rack.front_only(s: Rack, key: u64) -> bool { for p in s.set.covers { if p.key == key { return p.front } }; false }
+/// A sleeve that comes to the wall takes the version that was chosen for it once.
+pub fn Rack.dress_sleeve(s: Rack, mut x: wall.Sleeve) {
+    let id = s.picked(x.key())
+    if x.art.pick != id { x.art = archive.Art { pick: id, sides: x.art.sides.clone() } }
+}
+
+priv fn Rack.ask_version(mut s: Rack, x: wall.Sleeve, list: bool) {
+    let songs: Vec<archive.Song> = []
+    if s.tt.disc is .Some(d) && d.key == x.key() { for t in d.stock { songs.push(archive.Song { uri: t.uri.clone(), name: name_alone(t.title), secs: t.secs }) } }
+    s.art_asks.push(archive.Ask { key: x.key(), kind: kind_of(x.shape()), name: x.name.clone(), artist: x.artist.clone(), album: if x.kind == "album" { x.id.clone() } else { "" }, single: x.shape() == .Single, songs: move songs, had: x.art.lasting(), pick: x.art.pick.clone(), front: s.front_only(x.key()), list, soon: true })
+}
+
+pub fn Rack.version(mut s: Rack, v: Ver) {
+    match v {
+        .Open { key } => {
+            let .Some(x) = s.sleeve_of(key) else { return }
+            if x.kind != "album" && x.kind != "track" { s.tell(s.words.t("Only albums and songs have versions of their cover")); return }
+            if !s.set.archive { s.tell(s.words.t("Real sleeves are switched off in the settings")); return }
+            s.menu = .Versions
+            if s.versions.key == key && !s.versions.list.is_empty() && !s.versions.short && s.clock - s.versions.asked < STALE { s.show_tiles(); return }
+            s.versions.asked = s.clock; s.versions.key = key; s.versions.list = []; s.versions.page = 0; s.versions.busy = true; s.versions.short = false
+            s.show_tiles()
+            s.ask_version(x, true)
+        },
+        .Again => { let .Some(x) = s.sleeve_of(s.versions.key) else { return }; if !s.versions.busy { s.versions.busy = true; s.versions.short = false; s.versions.lost = []; s.show_tiles(); s.ask_version(x, true) } },
+        .Source => { s.link = "https://www.discogs.com" },
+        .Page { on } => {
+            let n = s.pages_of_versions()
+            s.versions.page = (s.versions.page + (if on { 1 } else { n - 1 })) % n
+            s.show_tiles()
+        },
+        .Take { i } => {
+            if i > s.versions.list.len() + 1 { return }
+            s.take_version(s.versions.key, if i == 0 { "" } else if i == 1 { archive.SPOTIFY } else { s.versions.list[i - 2].id.clone() })
+        },
+    }
+}
+priv fn Rack.pages_of_versions(s: Rack) -> u64 { (s.versions.list.len() + 1) / TILES + 1 }
+
+/// Chooses a version for good; empty gives the choice back to the archive's part.
+pub fn Rack.take_version(mut s: Rack, key: u64, id: str) {
+    let .Some(x) = s.sleeve_of(key) else { return }
+    if !id.is_empty() && !archive.is_pick(id) { return }
+    if s.picked(key) == id && x.art.pick == id { return }
+    // what was found by itself is kept beside the choice, so that the way back is short
+    let auto = if x.art.pick.is_empty() { x.art.lasting() } else { archive.Art {} }
+    let front = false
+    for l in s.versions.list { if l.id == id { front = !l.fits } }
+    let rest: Vec<setup.Pick> = []
+    for p in s.set.covers { if p.key == key { auto = p.auto.clone() } else { rest.push(p.clone()) } }
+    if !id.is_empty() { rest.push(setup.Pick { key, id: id.clone(), front, auto: auto.clone() }) }
+    while rest.len() > PICKS { let _ = rest.remove(0) catch { _ => break } }
+    s.set.covers = move rest
+    if id.is_empty() || id == archive.SPOTIFY {
+        // both are there at once
+        let art = auto.clone()
+        if !id.is_empty() { art.pages = []; art.back = false; art.pick = id.clone() }
+        s.wear(key, art)
+        if !art.settled() || !art.discogs.is_empty() { if s.sleeve_of(key) is .Some(y) { let z = y.clone(); if !art.settled() { z.art = archive.Art { pick: id.clone() } }; s.ask_version(z, false) } }
+        return
+    }
+    // the old one is seen until the new one is there
+    let y = x.clone()
+    y.art = archive.Art { pick: id.clone(), sides: x.art.sides.clone() }
+    s.ask_version(y, false)
+}
+/// Puts other pictures on the sleeve at the wall, the record and the disc with this number.
+priv fn Rack.wear(mut s: Rack, key: u64, art: archive.Art) {
+    for i in 0..s.wall.len() {
+        if s.wall[i].key() != key { continue }
+        s.wall[i].art = art.clone()
+        if i == 0 { s.leaf = 0 }
+        s.want_sleeve(i)
+    }
+    s.tt.learn(key, art)
+    if s.cd.disc is .Some(d) && d.key == key { let r = d.clone(); r.print = art.label(0); s.cd.disc = .Some(move r) }
+    s.wake()
+}
+
+/// The list of versions has come, or a part of it.
+pub fn Rack.told_versions(mut s: Rack, c: archive.Choice) {
+    if c.key != s.versions.key { return }
+    s.versions.list = c.list.clone(); s.versions.busy = !c.end; s.versions.short = c.short
+    if s.versions.page >= s.pages_of_versions() { s.versions.page = 0 }
+    if s.menu == .Versions { s.show_tiles() }
+    s.wake()
+}
+priv fn Rack.tile_at(s: Rack, i: u64) -> str {
+    if i == 0 { // what is chosen without a hand
+        for p in s.set.covers { if p.key == s.versions.key { return p.auto.front() } }
+        return if s.sleeve_of(s.versions.key) is .Some(x) { x.art.front() } else { "" }
+    }
+    if i == 1 { return if s.sleeve_of(s.versions.key) is .Some(x) { x.cover.clone() } else { "" } }
+    if i >= 2 && i - 2 < s.versions.list.len() { return s.versions.list[i - 2].at.clone() }
+    ""
+}
+/// Has the small pictures of this page made; those of another page are not needed any more.
+priv fn Rack.show_tiles(mut s: Rack) {
+    let want: Vec<str> = []
+    for i in 0..TILES { want.push(s.tile_at(s.versions.page * TILES + i)) }
+    if want == s.versions.shown { return }
+    // what stays in its place is not made again
+    let (here, was): (Vec<str>, Vec<str>) = ([], s.versions.shown.clone())
+    s.versions.jobs = []; s.versions.drop = true
+    for i in 0..TILES {
+        if want[i].is_empty() { continue }
+        if i < was.len() && was[i] == want[i] && s.versions.here.contains(want[i]) { here.push(want[i].clone()) } else { s.versions.jobs.push(.Thumb { at: want[i].clone() }) }
+    }
+    s.versions.here = move here; s.versions.shown = move want
+}
+/// Hands the small pictures over to the second painter and takes what is ready.
+pub fn Rack.trade_tiles(mut s: Rack, mut d: wall.Desk) {
+    if s.versions.drop || s.menu != .Versions { d.jobs = []; s.versions.drop = false }
+    if s.menu != .Versions && !s.versions.shown.is_empty() { s.versions.shown = []; s.versions.here = []; s.versions.jobs = [] }
+    for j in s.versions.jobs { d.jobs.push(j.clone()) }
+    s.versions.jobs = []
+    while !d.done.is_empty() { s.paints.done.push(d.done.remove(0) catch { _ => return }) }
+}
+/// Where on the page a small picture belongs that has come. `there`: it could be had.
+pub fn Rack.tiles_for(mut s: Rack, at: str, there: bool) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..s.versions.shown.len() { if s.versions.shown[i] == at { out.push(i) } }
+    if there { if !out.is_empty() { s.versions.here.push(at.clone()) } } else { s.versions.lost.push(at.clone()) }
+    out
+}
+
+/// The panel: small pictures with what is known of each version; the chosen one has a golden frame.
+priv fn versions_panel(mut v: ui.View<Msg>, s: Rack) {
+    let w = s.words
+    let q = s.versions
+    let .Some(x) = s.sleeve_of(q.key) else { return }
+    let now = s.picked(q.key)
+    let n = s.pages_of_versions()
+    let rows: u64 = 3
+    sheet(mut v, s, "${w.t("Version of the cover")}  ·  ${x.name}", 632.0, 3.0 * 194.0 + 60.0) { mut v, k =>
+        for row in 0..rows {
+            v.row_at("row", row, ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                for col in 0..4u64 {
+                    let slot = row * 4 + col
+                    let i = q.page * TILES + slot
+                    if i > q.list.len() + 1 { continue }
+                    let id: str = if i == 0 { "" } else if i == 1 { archive.SPOTIFY } else { q.list[i - 2].id.clone() }
+                    let on = id == now
+                    let note: str = if i == 0 { w.t("Chosen automatically") } else if i == 1 { w.t("Spotify's cover") } else if q.list[i - 2].fits { q.list[i - 2].note.clone() } else { "${w.t("Front only")} · ${q.list[i - 2].note}" }
+                    v.stack_at("tile", col, ui.Box { w: .Fixed { pt: 145.0 }, h: .Fixed { pt: 188.0 } }) { mut v =>
+                        let st = v.style(ui.Style { radius: 6.0, border_w: if on { 2.0 } else { 1.0 }, border: .Some(if on { ui.Color.srgb(221, 184, 102, 1.0) } else { ui.Color.srgb(70, 70, 74, 1.0) }), bg: .Some(ui.Color.srgb(28, 28, 30, 1.0)), hover_bg: .Some(ui.Color.srgb(52, 52, 56, 1.0)), color: .Some(ui.Color.srgb(28, 28, 30, 0.0)) })
+                        v.button_box("b", "", .Fixed { pt: 145.0 }, .Fixed { pt: 188.0 }, st, .Version { act: .Take { i } })
+                        v.describe_click_label(note)
+                        let at = if slot < q.shown.len() { q.shown[slot].clone() } else { "" }
+                        if !at.is_empty() && q.here.contains(at) { front.at(mut v, 1.0, "p", 0, 12.0, 8.0, 120.0, 120.0) { mut v => v.image("i", ui.Size { w: 120.0, h: 120.0 }, q.tiles[slot]) } } else {
+                            front.plate(mut v, 1.0, "e", 0, 12.0, 8.0, 120.0, 120.0, ui.Style { bg: .Some(ui.Color.srgb(20, 20, 22, 1.0)) })
+                            front.write(mut v, 1.0, "et", 0, 12.0, 58.0, 120.0, 20.0, if i == 0 { "AUTO" } else if at.is_empty() || q.lost.contains(at) { "–" } else { "…" }, 16.0, front.NARROW, ui.Color.srgb(150, 148, 142, 1.0), .Center)
+                        }
+                        // the note on three lines of its own size
+                        front.at(mut v, 1.0, "n", 0, 7.0, 132.0, 131.0, 52.0) { mut v =>
+                            let words = v.style(ui.Style { color: .Some(if on { ui.Color.srgb(221, 184, 102, 1.0) } else { ui.Color.srgb(200, 198, 192, 1.0) }), font: ui.Font { face: front.NARROW, size_pt: 12.0, align: .Center } })
+                            v.text_box("t", note, .Fixed { pt: 131.0 }, .Fixed { pt: 50.0 }, words)
+                        }
+                    }
+                }
+            }
+        }
+        v.row("foot", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, gap: 8.0, align: .Center }) { mut v =>
+            let found: str = if q.busy { w.t("Looking for versions…") } else if q.short { w.t("Not every archive has answered") } else if q.list.is_empty() { w.t("No other version was found") } else { "${q.list.len()} ${w.t("versions")}" }
+            let from_discogs = false
+            for l in q.list { if archive.is_number(l.id) { from_discogs = true } }
+            v.text_box("found", found, .Hug, .Hug, k.quiet)
+            if from_discogs { v.button_box("source", DISCOGS, .Fixed { pt: 176.0 }, .Fixed { pt: 30.0 }, k.key, .Version { act: .Source }) }
+            v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+            if q.short && !q.busy { v.button_box("again", w.t("Ask again"), .Fixed { pt: 110.0 }, .Fixed { pt: 30.0 }, k.key, .Version { act: .Again }) }
+            if n > 1 {
+                v.button_box("less", "◀", .Fixed { pt: 34.0 }, .Fixed { pt: 30.0 }, k.key, .Version { act: .Page { on: false } })
+                v.text_box("page", "${q.page + 1}/${n}", .Hug, .Hug, k.quiet)
+                v.button_box("more", "▶", .Fixed { pt: 34.0 }, .Fixed { pt: 30.0 }, k.key, .Version { act: .Page { on: true } })
+            }
+            v.button_box("ok", w.t("Done"), .Fixed { pt: 80.0 }, .Fixed { pt: 30.0 }, k.key, .CloseMenu)
+        }
+    }
+}

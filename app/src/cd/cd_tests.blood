@@ -6,7 +6,7 @@ priv fn loaded(secs: Vec<f64>) -> Cd {
     let t: Vec<sound.Track> = []
     for i in 0..secs.len() { t.push(sound.Track { title: "T${i + 1}", secs: secs[i] }) }
     c.put(move t); c.close()
-    for _ in 0..60u64 { c.step(0.05) }
+    for _ in 0..160u64 { c.step(0.05) }
     c
 }
 test "EDIT fills the two sides of a cassette without cutting a title" {

@@ -74,8 +74,9 @@ test "an answer that is broken gives nothing" {
 priv fn hit(id: u64, title: str, form: str, have: u64) -> str { "{\"id\":${id},\"title\":\"${title}\",\"format\":[\"Vinyl\",\"${form}\"],\"community\":{\"have\":${have}}}" }
 test "a search at Discogs gives the releases of this name that most people own first" {
     let text = bytes("{\"results\":[${hit(1, "Band (2) - Time", "LP", 5)},${hit(2, "Band - Time", "LP", 900)},${hit(3, "Band - Time", "Single", 2000)},${hit(4, "Other - Time", "LP", 3000)},${hit(5, "Band - Else", "LP", 3000)}]}")
-    assert read_hits(text, "Time (Remaster)", "Band, Guest", false)? == ["2", "1"]
-    assert read_hits(text, "Time", "Band", true)? == ["3"]
+    let hits = read_hits(text, "Time (Remaster)", "Band, Guest", false)?
+    assert hits.len() == 2 && hits[0].id == "2" && hits[1].id == "1"
+    assert read_hits(text, "Time", "Band", true)?[0].id == "3"
 }
 test "a release at Discogs: pictures in their order, titles by sides" {
     let img = "https://i.discogs.com/"
@@ -108,4 +109,17 @@ test "an answer without pictures takes none away, and an old empty one is asked 
     assert kept.pages == [at(1)] && kept.release == ID && kept.sides.len() == 1
     assert good.newer(Art { asked: true, release: "y", pages: [at(2)] }).pages == [at(2)]
     assert good.settled() && !(Art { asked: true }).settled() && (Art { asked: true, way: WAY }).settled()
+}
+test "the versions of a cover: those for the unit first, each with what is known of it" {
+    let mine = "{\"id\":\"${ID}\",\"date\":\"1980-07-25\",\"country\":\"GB\",\"disambiguation\":\"red label\",\"label-info\":[{\"label\":{\"name\":\"Albert\"}}],\"cover-art-archive\":{\"front\":true,\"count\":3},\"media\":[{\"format\":\"12\\\" Vinyl\",\"track-count\":5},{\"format\":\"12\\\" Vinyl\",\"track-count\":5}]}"
+    let disc = "a${"${ID}"[1..36]}"
+    let bare = "c${"${ID}"[1..36]}"
+    let all: Vec<Release> = []
+    let _ = read_releases(bytes("{\"releases\":[${row(disc, "\"CD\"", 4, true)},${row(bare, "\"CD\"", 0, false)},${mine}]}"), mut all)?
+    let v = versions_of(all, .Vinyl, 10)
+    assert v.len() == 2 && v[0].id == ID && v[0].fits && v[0].note == "1980 · GB · 2×12\" Vinyl · Albert · red label"
+    assert v[1].id == disc && !v[1].fits && v[0].at == "https://coverartarchive.org/release/${ID}/front-250"
+    let c = versions_of(all, .Disc, 10)
+    assert c.len() == 2 && c[0].id == disc && c[0].fits
+    assert is_pick(ID) && is_pick("77") && is_pick(SPOTIFY) && !is_pick("") && !is_pick("../x")
 }

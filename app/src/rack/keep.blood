@@ -73,6 +73,7 @@ pub fn Rack.take_over(mut s: Rack, move k: setup.Settings) {
     if !s.set.units.order.is_empty() { let u = s.set.units.clone(); s.arrange(u) }
     s.list.open = s.set.list_open; s.on_top = s.set.on_top; s.show_wall = s.set.show_wall
     s.wall = s.set.recent.clone()
+    for i in 0..s.wall.len() { let x = s.wall[i].clone(); s.dress_sleeve(mut x); s.wall[i] = move x }
     s.lay_back(s.set.media)
     s.want_sleeves()
     s.seek_all_art()

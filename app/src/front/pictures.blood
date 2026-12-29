@@ -204,35 +204,106 @@ pub fn shell_picture(t: Tape) -> Vec<u8> {
     out
 }
 
-/// Size of the picture of a disc lying in the tray, three times its size (160 x 40).
-pub const DISC_W: u64 = 480
-pub const DISC_H: u64 = 120
+/// How flat things on the open tray look from where the listener stands: the height of a circle's picture to its width.
+pub const TILT: f32 = 0.36
+/// A disc turns from facing the listener to lying in the tray: the flatness of each of its pictures.
+pub const TILTS: [f32; 5] = [1.0, 0.8, 0.62, 0.48, TILT]
+/// Part of its width that the edge of a disc shows under it, 1.2 of 120 mm, when it is this flat.
+pub fn disc_edge(k: f32) -> f32 { 0.012 * std.f32.sqrt(std.num.max(0.0, 1.0 - k * k)) }
 
-/// A compact disc seen almost from the side, with its coloured shimmer, or with its own print, a square picture.
-pub fn disc_picture(print: scene.Photo = scene.Photo {}) -> Vec<u8> {
-    let tint: [[f32; 3]; 5] = [[184.0, 196.0, 214.0], [241.0, 224.0, 255.0], [191.0, 233.0, 255.0], [255.0, 233.0, 181.0], [154.0, 166.0, 181.0]]
-    let stop: [f32; 5] = [0.0, 0.3, 0.5, 0.7, 1.0]
-    let out: Vec<u8> = []
-    for yi in 0..DISC_H {
-        for xi in 0..DISC_W {
-            let (x, y) = ((xi.to_f32() + 0.5) / 3.0 - 80.0, (yi.to_f32() + 0.5) / 3.0 - 20.0)
-            let r = std.f32.sqrt(x * x / 6084.0 + y * y / 324.0)
-            let hole = std.f32.sqrt(x * x / 144.0 + y * y / 9.0)
-            let u = std.num.clamp((x + 78.0) / 156.0, 0.0, 1.0)
-            let c = tint[4]
-            for i in 1..5u64 {
-                if u <= stop[i] { c = blend(tint[i - 1], tint[i], (u - stop[i - 1]) / (stop[i] - stop[i - 1])); break }
+/// A compact disc with its print, a square picture, as it looks at a flatness `k`; `w` pixels wide.
+pub fn disc_picture(print: scene.Photo, w: u64, k: f32) -> scene.Photo {
+    let edge = disc_edge(k) * w.to_f32()
+    let h = (w.to_f32() * k + edge + 0.99).to_u64()
+    let p = scene.Photo { px: Vec.filled(w * h * 4, 0u8), w, h }
+    let half = w.to_f32() * 0.5
+    let n: u64 = 3
+    for yi in 0..h { for xi in 0..w {
+        let (sum, cover): ([f32; 3], f32) = ([0.0; 3], 0.0)
+        for b in 0..n { for a in 0..n {
+            let x = (xi.to_f32() + (a.to_f32() + 0.5) / 3.0) / half - 1.0
+            let y = (yi.to_f32() + (b.to_f32() + 0.5) / 3.0) / (half * k) - 1.0
+            let r = std.f32.sqrt(x * x + y * y)
+            let c: [f32; 3] = [0.0; 3]
+            if r <= 1.0 {
+                if r < 0.125 { // through the hole; its far wall catches light
+                    let low = y - edge / (half * k)
+                    if x * x + low * low < 0.0156 { continue }
+                    c = [150.0, 156.0, 164.0]
+                } else {
+                    c = [186.0, 190.0, 197.0]
+                    if print.w > 0 {
+                        let px = std.num.min(((x + 1.0) * 0.5 * print.w.to_f32()).to_u64(), print.w - 1)
+                        let i = (std.num.min(((y + 1.0) * 0.5 * print.h.to_f32()).to_u64(), print.h - 1) * print.w + px) * 4
+                        c = [print.px[i].to_f32(), print.px[i + 1].to_f32(), print.px[i + 2].to_f32()]
+                    }
+                    // two soft fans of light over the lacquer, and the clear edge outside the print
+                    let slope = (x * 0.62 + y * 0.78) / r
+                    let light = slope * slope
+                    light = light * light; light = light * light
+                    c = blend(c, [255.0, 255.0, 255.0], 0.16 * light * light)
+                    if r > 0.982 { c = blend(c, [226.0, 232.0, 240.0], 0.62) }
+                    if r < 0.14 { c = blend(c, [235.0, 239.0, 244.0], 0.5) }
+                }
+            } else {
+                // the edge below: clear plastic, brightest in the middle
+                let low = y - edge / (half * k)
+                if y < 0.0 || x * x + low * low > 1.0 { continue }
+                let l = 1.0 - std.f32.abs(x + 0.2) * 0.6
+                c = [150.0 * l + 40.0, 160.0 * l + 42.0, 168.0 * l + 46.0]
             }
-            if print.w > 0 && r < 1.0 {
-                let (px, py) = (std.num.min(((x / 78.0 + 1.0) * 0.5 * print.w.to_f32()).to_u64(), print.w - 1), std.num.min(((y / 18.0 + 1.0) * 0.5 * print.h.to_f32()).to_u64(), print.h - 1))
-                let i = (py * print.w + px) * 4
-                // the shimmer lies faintly over the print
-                c = blend([print.px[i].to_f32(), print.px[i + 1].to_f32(), print.px[i + 2].to_f32()], c, 0.18)
-            }
-            c = blend(c, [34.0, 34.0, 34.0], (1.0 - hole) * 9.0 + 0.5)
-            out.push(c[0].to_u8()); out.push(c[1].to_u8()); out.push(c[2].to_u8())
-            out.push((std.num.clamp((1.0 - r) * 54.0, 0.0, 1.0) * 255.0).to_u8())
+            for j in 0..3u64 { sum[j] += c[j] }
+            cover += 1.0
+        } }
+        if cover == 0.0 { continue }
+        let at = (yi * w + xi) * 4
+        for j in 0..3u64 { p.px[at + j] = std.num.clamp(sum[j] / cover + 0.5, 0.0, 255.0).to_u8() }
+        p.px[at + 3] = (cover / 9.0 * 255.0).to_u8()
+    } }
+    p
+}
+
+/// The open drawer from above: its picture is twice its size, 410 by 132 points, and a little wider at the front.
+pub const DRAWER_W: f32 = 410.0
+pub const DRAWER_H: f32 = 132.0
+pub fn drawer_picture() -> scene.Photo {
+    let (w, h) = (820u64, 264u64)
+    let p = scene.Photo { px: Vec.filled(w * h * 4, 0u8), w, h }
+    for yi in 0..h { for xi in 0..w {
+        let (x, y) = ((xi.to_f32() + 0.5) * 0.5 - DRAWER_W * 0.5, (yi.to_f32() + 0.5) * 0.5)
+        let side = 193.0 + 12.0 * y / DRAWER_H
+        let a = std.num.clamp(side - std.f32.abs(x) + 0.5, 0.0, 1.0)
+        // from the middle in millimetres, as if looked at straight from above
+        let (mx, my) = (x / 2.714, (y - DRAWER_H * 0.5) / 2.714 / TILT)
+        let r = std.f32.sqrt(mx * mx + my * my)
+        let c: f32 = 33.0 + 15.0 * y / DRAWER_H
+        // the hollow for a disc of 12 cm, in it the one for 8 cm, and the opening for the clamp and the laser
+        if r < 62.0 { c = 25.0 + 9.0 * y / DRAWER_H }
+        if r < 41.0 { c = 20.0 + 7.0 * y / DRAWER_H }
+        let hole = std.num.max(std.f32.abs(mx) - 15.0, std.num.max(0.0 - my - 60.0, my - 14.0))
+        if r < 15.0 || (hole < 0.0 && my < 0.0) { c = 5.0 }
+        // walls: the near side of a step is lit, the far side lies in shadow
+        for edge in [62.0f32, 41.0] {
+            let d = std.f32.abs(r - edge)
+            if d < 1.4 && !(edge < 50.0 && hole < 0.0 && my < 0.0) { c += (1.0 - d / 1.4) * (11.0 + 23.0 * std.num.clamp(my / edge, -1.0, 1.0)) }
         }
-    }
-    out
+        if side - std.f32.abs(x) < 1.6 { c += 24.0 }
+        // the slot throws its shadow on what is farthest inside
+        c = c * (0.45 + 0.55 * std.num.min(1.0, y / 26.0))
+        let at = (yi * w + xi) * 4
+        let v = std.num.clamp(c, 0.0, 255.0)
+        p.px[at] = v.to_u8(); p.px[at + 1] = v.to_u8(); p.px[at + 2] = std.num.min(255.0, v + 1.5).to_u8(); p.px[at + 3] = (a * 255.0).to_u8()
+    } }
+    p
+}
+/// The soft shadow of a round thing over the tray.
+pub fn shadow_picture() -> scene.Photo {
+    let (w, h) = (164u64, 64u64)
+    let p = scene.Photo { px: Vec.filled(w * h * 4, 0u8), w, h }
+    for yi in 0..h { for xi in 0..w {
+        let (x, y) = ((xi.to_f32() + 0.5) / 82.0 - 1.0, (yi.to_f32() + 0.5) / 32.0 - 1.0)
+        let t = std.num.clamp((1.0 - std.f32.sqrt(x * x + y * y)) / 0.3, 0.0, 1.0)
+        p.px[(yi * w + xi) * 4 + 3] = (t * t * (3.0 - 2.0 * t) * 150.0).to_u8()
+    } }
+    p
 }

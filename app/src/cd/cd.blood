@@ -11,7 +11,19 @@ const RESERVE: [str; 6] = ["OFF", "OPEN", "ALL", "SINGLE", "RND", "SCAN"]
 const SIDE: u64 = 1792
 
 /// `key` is the number of its sleeve, `print` the address of the picture that is printed on it.
-pub struct Disc { title: str, tracks: Vec<sound.Track>, key: u64 = 0, print: str = "" }
+pub struct Disc { title: str, tracks: Vec<sound.Track>, key: u64 = 0, print: str = "", artist: str = "" }
+
+/// A disc on its way: it waits for its print, comes down into the tray, or is lifted out of it.
+@derive(Copy, Eq, Show)
+pub enum Fly { None, Wait, In, Out }
+/// Seconds that a disc takes to come in and to go out, that it lies there before the tray shuts, and that it waits for
+/// its print at most.
+const IN: f32 = 1.0
+const OUT: f32 = 0.6
+const LIES: f32 = 0.25
+const PRINT: f32 = 1.5
+/// Seconds that the tray takes.
+const TRAY: f32 = 0.85
 
 /// What the engine has still to be told.
 @derive(Copy)
@@ -23,6 +35,14 @@ pub struct Cd {
     /// 0 shut to 1 open.
     out: f32 = 0.0,
     disc: Option<Disc> = .None,
+    fly: Fly = .None, priv fly_at: f32 = 0.0,
+    /// A new disc comes as soon as the old one is out.
+    priv next: bool = false,
+    priv still: bool = false,
+    /// The picture of the disc is the one of the disc that lies there.
+    printed: bool = false,
+    /// The tray shuts when the disc lies in it, and then it plays or not.
+    priv shuts: Option<bool> = .None,
     /// The table of contents has been read.
     toc: bool = false,
     mode: Mode = .Stop,
@@ -302,15 +322,53 @@ priv fn Cd.send(mut c: Cd, id: str) {
 priv fn digit(n: u64) -> str { if n == 0 { "num_10_0" } else { "num_${n}" } }
 
 /// Puts a disc of own files into the open tray, or takes it out.
-pub fn Cd.put(mut c: Cd, move tracks: Vec<sound.Track>, title: str = "MY CD", key: u64 = 0, print: str = "") {
+pub fn Cd.put(mut c: Cd, move tracks: Vec<sound.Track>, title: str = "MY CD", key: u64 = 0, print: str = "", artist: str = "") {
     if tracks.is_empty() { c.flash("NO FILE", 1.5); return }
     c.msg_left = 0.0
-    c.disc = .Some(Disc { title: title.clone(), tracks: move tracks, key, print: print.clone() })
+    if c.open {
+        // what lies there goes out first; the tray must not shut on a disc that a hand still holds
+        if c.disc.is_some() && (c.fly == .None || c.fly == .In) { c.fly = .Out; c.fly_at = 0.0 } else if c.fly != .Out { c.fly = .Wait; c.fly_at = 0.0 }
+        c.next = true; c.printed = false
+    }
+    c.disc = .Some(Disc { title: title.clone(), tracks: move tracks, key, print: print.clone(), artist: artist.clone() })
 }
-pub fn Cd.take_out(mut c: Cd) { if c.open { c.disc = .None } }
+pub fn Cd.take_out(mut c: Cd) {
+    if !c.open || c.disc.is_none() { return }
+    // one that has not come yet is not seen going
+    if c.fly == .Wait { c.fly = .None } else if c.fly != .Out { c.fly = .Out; c.fly_at = 0.0 }
+    c.next = false
+    c.disc = .None
+}
+/// Something of the tray moves.
+pub fn Cd.moves(c: Cd) -> bool { c.fly != .None || c.shuts.is_some() || c.out != (if c.open { 1.0 } else { 0.0 }) }
+/// Where the disc is that is to be seen: 0 far above the tray, 1 in it. None when there is none.
+pub fn Cd.lies(c: Cd) -> Option<f32> {
+    match c.fly {
+        .None => if c.disc.is_some() { .Some(1.0) } else { .None },
+        .Wait => .None,
+        .In => .Some(c.fly_at / IN),
+        .Out => .Some(1.0 - c.fly_at / OUT),
+    }
+}
+/// For pictures: a disc in the open tray, or on its way into it; negative while the tray is `t` parts out.
+pub fn Cd.pose(mut c: Cd, t: f32) { c.still = true; c.open = true; if t < 0.0 { c.out = 0.0 - t } else if t < 1.0 { c.fly = .In; c.fly_at = t * IN } }
+priv fn Cd.fly_on(mut c: Cd, dt: f32) {
+    if c.still { return }
+    if c.fly != .None {
+        // it comes when the tray is out
+        if c.fly != .Wait || c.out >= 1.0 { c.fly_at += dt }
+        if c.fly == .Out && c.fly_at >= OUT { c.fly = if c.next { .Wait } else { .None }; c.fly_at = 0.0 }
+        if c.fly == .Wait && c.out >= 1.0 && (c.printed || c.fly_at >= PRINT) { c.fly = .In; c.fly_at = 0.0 }
+        if c.fly == .In && c.fly_at >= IN { c.fly = .None; c.fly_at = 0.0; c.next = false }
+        return
+    }
+    if c.shuts is .Some(play) { c.fly_at += dt; if c.fly_at >= LIES { c.fly_at = 0.0; c.close(play) } }
+}
 pub fn Cd.loading(mut c: Cd) { c.flash("LOAD", 600.0) }
 
 pub fn Cd.close(mut c: Cd, then_play: bool = false) {
+    if c.open && c.fly != .None { c.shuts = .Some(then_play); return }
+    c.shuts = .None
     c.open = false
     c.then_play = then_play
     if c.disc.is_none() { c.toc = false; c.mode = .Stop; c.flash("NO DISC", 1.5); return }
@@ -330,7 +388,7 @@ pub fn Cd.eject(mut c: Cd) {
 pub fn Cd.press(mut c: Cd, id: str) {
     if id == "cdPower" {
         c.power = !c.power
-        if !c.power { c.stop(); c.open = false; c.toc = false; c.msg_left = 0.0 } else if !c.start_up() && c.disc.is_some() { c.close() }
+        if !c.power { c.stop(); c.open = false; c.fly = .None; c.shuts = .None; c.toc = false; c.msg_left = 0.0 } else if !c.start_up() && c.disc.is_some() { c.close() }
         return
     }
     if id == "cdPhones" { c.phones = !c.phones; return }
@@ -379,8 +437,9 @@ pub fn Cd.search(mut c: Cd, way: i64) {
 /// Moves the tray and the clock on by `dt` seconds.
 pub fn Cd.step(mut c: Cd, dt: f32) {
     let goal: f32 = if c.open { 1.0 } else { 0.0 }
-    let way = dt / 0.7
-    c.out += std.num.clamp(goal - c.out, 0.0 - way, way)
+    let way = dt / TRAY
+    if !c.still { c.out += std.num.clamp(goal - c.out, 0.0 - way, way) }
+    c.fly_on(dt)
     c.clock += dt
     if c.msg_left > 0.0 { c.msg_left -= dt }
     if c.mode == .Toc || c.mode == .Gap {

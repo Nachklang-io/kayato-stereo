@@ -29,7 +29,9 @@ pub struct Parts {
     door: ui.ImageId = ui.ImageId.none(),
     /// By tape kind: Normal, CrO2, Metal.
     shell: [ui.ImageId; 3] = [ui.ImageId.none(), ui.ImageId.none(), ui.ImageId.none()],
-    disc: ui.ImageId = ui.ImageId.none(),
+    /// The disc at each of [[TILTS]], and how wide its pictures are asked for in pixels.
+    disc: [ui.ImageId; 5] = [ui.ImageId.none(); 5],
+    drawer: ui.ImageId = ui.ImageId.none(), shadow: ui.ImageId = ui.ImageId.none(),
     logo: ui.ImageId = ui.ImageId.none(),
 }
 
@@ -161,25 +163,85 @@ pub fn well<Msg>(mut v: ui.View<Msg>, z: f32, art: Parts, lean: f32, load: Optio
     write(mut v, z, "dname", 1, 144.0, ty + 17.0 * k, 332.0, 11.0, "DOLBY HX PRO", 8.0, LEANS, C_GOLD, .Center)
 }
 
-/// The disc tray. `out` is 0 when it is shut and 1 when it stands out towards the listener.
-pub fn tray<Msg>(mut v: ui.View<Msg>, z: f32, art: Parts, out: f32, disc: bool) {
+/// Width of a compact disc on a front: 120 of the unit's 420 mm.
+pub const DISC: f32 = 325.7
+/// Where the slot is through which the drawer comes, how far its front comes down, and its height.
+const SLOT: f32 = 146.0
+const FRONT: f32 = 110.0
+priv fn ease(t: f32) -> f32 { let x = std.num.clamp(t, 0.0, 1.0); x * x * (3.0 - 2.0 * x) }
+
+/// The hole of the disc tray in the front, and the drawer while it is shut.
+pub fn tray<Msg>(mut v: ui.View<Msg>, z: f32, art: Parts, out: f32) {
     plate(mut v, z, "tray", 0, 252.0, 141.0, 398.0, 122.0, ui.Style { radius: 3.0, bg: .Some(ui.Color.srgb(255, 255, 255, 0.08)) })
     plate(mut v, z, "tray", 1, 252.0, 140.0, 398.0, 122.0, ui.Style { radius: 3.0, gradient: shade(rgb(3, 3, 3), rgb(12, 12, 13)) })
-    // coming out, the front grows a little and drops, with a deep shadow under it
-    let g = 1.0 + 0.03 * out
-    let (x, y) = (451.0 - 193.0 * g, 201.0 - 55.0 * g + 6.0 * out)
-    plate(mut v, z, "tray", 2, x, y, 386.0 * g, 110.0 * g, ui.Style { radius: 2.0, gradient: shade(rgb(35, 35, 37), rgb(20, 20, 21)), shadow_blur: 18.0 * out, shadow_dy: 10.0 * out, shadow_alpha: 0.8 * out })
-    plate(mut v, z, "tray", 3, x + 1.0, y, 386.0 * g - 2.0, 1.0, ui.Style { bg: .Some(ui.Color.srgb(255, 255, 255, 0.07 + 0.1 * out)) })
+    if out <= 0.0 { face_of(mut v, z, art, 258.0, SLOT, 1.0, FRONT, 0.0) }
+}
+/// The drawer's front with the emblem and the gold line. `g` is how much larger it looks, `h` how much of it can be seen.
+priv fn face_of<Msg>(mut v: ui.View<Msg>, z: f32, art: Parts, x: f32, y: f32, g: f32, h: f32, out: f32) {
+    plate(mut v, z, "tray", 2, x, y, 386.0 * g, h, ui.Style { radius: 2.0, gradient: shade(rgb(35, 35, 37), rgb(20, 20, 21)), shadow_blur: 18.0 * out, shadow_dy: 10.0 * out, shadow_alpha: 0.8 * out })
+    plate(mut v, z, "tray", 3, x + 1.0, y, 386.0 * g - 2.0, 1.0, ui.Style { bg: .Some(ui.Color.srgb(255, 255, 255, 0.07 + 0.2 * out)) })
     let (lw, lh) = (74.0 * g, 46.0 * g)
-    at(mut v, z, "cdlogo", 0, x + 156.0 * g, y + 8.0 * g, lw, lh) { mut v => if !art.logo.is_none() { v.image("i", ui.Size { w: lw * z, h: lh * z }, art.logo) } }
-    write(mut v, z, "tname", 0, x, y + 62.0 * g, 386.0 * g, 9.0, "STABLE PLATTER MECHANISM", 6.0 * g, MICRO, C_PRINT, .Center)
+    if h > 66.0 { at(mut v, z, "cdlogo", 0, x + 156.0 * g, y + 8.0 * g, lw, lh) { mut v => if !art.logo.is_none() { v.image("i", ui.Size { w: lw * z, h: lh * z }, art.logo) } } }
+    if h > 90.0 { write(mut v, z, "tname", 0, x, y + 62.0 * g, 386.0 * g, 9.0, "STABLE PLATTER MECHANISM", 6.0 * g, MICRO, C_PRINT, .Center) }
     // the gold line fades out at both ends
-    let (gx, gy, gw) = (x + 30.0 * g, y + 96.0 * g, 326.0 * g)
+    let (gx, gy, gw) = (x + 30.0 * g, y + h - 14.0 * g, 326.0 * g)
     let (gold, none) = (rgb(201, 164, 90), ui.Color.srgb(201, 164, 90, 0.0))
     plate(mut v, z, "gold", 0, gx, gy, gw * 0.2, 2.0, ui.Style { gradient: .Some(ui.Gradient { from: none, to: gold, vertical: false }) })
     plate(mut v, z, "gold", 1, gx + gw * 0.2, gy, gw * 0.6, 2.0, ui.Style { bg: .Some(gold) })
     plate(mut v, z, "gold", 2, gx + gw * 0.8, gy, gw * 0.2, 2.0, ui.Style { gradient: .Some(ui.Gradient { from: gold, to: none, vertical: false }) })
-    if disc && out > 0.5 && !art.disc.is_none() {
-        at(mut v, z, "disc", 0, x + 113.0 * g, y - 2.0, 160.0 * g, 40.0 * g) { mut v => v.image("i", ui.Size { w: 160.0 * g * z, h: 40.0 * g * z }, art.disc) }
+}
+/// How much room the drawer takes when it stands `out`, from the top of the player down.
+pub fn drawer_low(out: f32) -> f32 { SLOT + DRAWER_H * ease(out) + FRONT * (1.0 + 0.06 * ease(out)) }
+/// The drawer that has come out towards the listener, over everything below it, and the disc that lies in it or comes
+/// down to it. `out` is 0 when it is shut and 1 when it is open, `disc` 0 far above the tray and 1 in it; `top` is
+/// where the player begins in the window, and `low` where the window ends.
+pub fn drawer<Msg>(mut v: ui.View<Msg>, z: f32, art: Parts, out: f32, disc: Option<f32>, top: f32, low: f32) {
+    if out > 0.0 {
+        let e = ease(out)
+        let (g, y) = (1.0 + 0.06 * e, top + SLOT + DRAWER_H * e)
+        let wide = 386.0 * g / DRAWER_W
+        // what is still inside is not seen: the picture hangs from the lower edge of a box that ends at the slot
+        through(mut v, z, "drawer", 451.0 - DRAWER_W * 0.5 * wide, y - DRAWER_H, DRAWER_W * wide, DRAWER_H, y, top + SLOT, art.drawer)
+        if disc == .Some(1.0) { lying(mut v, z, art, y, top + SLOT) }
+        face_of(mut v, z, art, 451.0 - 193.0 * g, y, g, std.num.max(20.0, std.num.min(FRONT * g, low - y)), e)
+    }
+    let .Some(t) = disc else { return }
+    if t >= 1.0 { return }
+    // from above and facing the listener it comes down, leans back until it is as flat as the tray, and sinks into it
+    let (fall, turn) = (ease(t * 1.12), ease((t - 0.25) / 0.62))
+    let k = 1.0 + (TILT - 1.0) * turn
+    let big = 1.0 + 0.14 * (1.0 - fall)
+    // as high as the window lets it
+    let rest = top + SLOT + DRAWER_H * 0.5
+    let mid = rest - std.num.min(372.0, std.num.max(0.0, rest - DISC * 0.57)) * (1.0 - fall) - 12.0 * (1.0 - ease((t - 0.8) / 0.2))
+    let near = ease((t - 0.35) / 0.65)
+    if near > 0.0 && !art.shadow.is_none() {
+        let s = 1.12 - 0.1 * near
+        at(mut v, z, "dshade", 0, 451.0 - DISC * 0.5 * s, rest - DISC * 0.5 * s * TILT + 4.0, DISC * s, DISC * s * TILT) { mut v =>
+            let st = v.style(ui.Style { opacity: near })
+            v.image_styled("i", ui.Size { w: DISC * s * z, h: DISC * s * TILT * z }, art.shadow, st)
+        }
+    }
+    let i: u64 = 0
+    while i + 1 < TILTS.len && k < (TILTS[i] + TILTS[i + 1]) * 0.5 { i += 1 }
+    if art.disc[i].is_none() { return }
+    let (w, h) = (DISC * big, DISC * big * (k + disc_edge(k)))
+    at(mut v, z, "disc", 0, 451.0 - w * 0.5, mid - DISC * big * k * 0.5, w, h) { mut v =>
+        let st = v.style(ui.Style { opacity: std.num.clamp(t / 0.16, 0.0, 1.0) })
+        v.image_styled("i", ui.Size { w: w * z, h: h * z }, art.disc[i], st)
+    }
+}
+priv fn lying<Msg>(mut v: ui.View<Msg>, z: f32, art: Parts, y: f32, slot: f32) {
+    let top = y - DRAWER_H * 0.5 - DISC * TILT * 0.5
+    let h = DISC * (TILT + disc_edge(TILT))
+    through(mut v, z, "lies", 451.0 - DISC * 0.5, top, DISC, h, top + h, slot, art.disc[4])
+}
+/// A picture on the drawer, as much of it as has come through the slot.
+priv fn through<Msg>(mut v: ui.View<Msg>, z: f32, name: str, x: f32, y: f32, w: f32, h: f32, end: f32, slot: f32, pic: ui.ImageId) {
+    let top = std.num.max(slot, y)
+    if pic.is_none() || end <= top + 0.5 { return }
+    at(mut v, z, name, 0, x, top, w, end - top) { mut v =>
+        let st = v.style(ui.Style { clip_children: true })
+        v.col("cut", ui.Box { style: st, w: .Fixed { pt: w * z }, h: .Fixed { pt: (end - top) * z }, justify: .End }) { mut v => v.image("i", ui.Size { w: w * z, h: h * z }, pic) }
     }
 }

@@ -10,7 +10,7 @@ pub fn Rack.lying(s: Rack) -> setup.Media {
         for i in 0..d.sides.len() { for c in d.sides[i].cuts { m.record.push(setup.Song { title: c.1.title.clone(), uri: c.1.uri.clone(), file: c.1.file.clone(), secs: c.1.secs, start: c.0, side: i }) } }
     }
     if s.cd.disc is .Some(d) {
-        m.disc_name = d.title.clone(); m.disc_key = d.key; m.disc_print = if archive.is_discogs(d.print) { "" } else { d.print.clone() }
+        m.disc_name = d.title.clone(); m.disc_key = d.key; m.disc_artist = d.artist.clone(); m.disc_print = if archive.is_discogs(d.print) { "" } else { d.print.clone() }
         for t in d.tracks { m.disc.push(setup.Song { title: t.title.clone(), uri: t.uri.clone(), file: t.file.clone(), secs: t.secs }) }
     }
     if s.deck.cass is .Some(c) {
@@ -51,7 +51,7 @@ pub fn Rack.lay_back(mut s: Rack, m: setup.Media) {
     if !m.disc.is_empty() {
         let tracks: Vec<sound.Track> = []
         for x in m.disc { tracks.push(track_of(x)); need(mut files, x.file) }
-        s.cd.put(move tracks, m.disc_name, m.disc_key, m.disc_print)
+        s.cd.put(move tracks, m.disc_name, m.disc_key, m.disc_print, m.disc_artist)
     }
     if m.tape > 0 {
         let c = deck.Cassette.blank(match m.tape { 1 => .Normal, 2 => .CrO2, _ => .Metal })

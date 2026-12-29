@@ -8,8 +8,8 @@ pub struct Found { id: str, pics: Vec<str> = [], cuts: Vec<Cut> = [], records: u
 
 pub fn is_number(s: str) -> bool { if s.is_empty() || s.len() > 12 { return false }; for i in 0..s.len() { if s.byte(i) < '0' || s.byte(i) > '9' { return false } }; true }
 /// Reads which releases a search found that have this name, those that most people own first.
-pub fn read_hits(text: [u8], name: str, artist: str, single: bool) -> Vec<str> fails { std.json.Bad } {
-    let (out, marks): (Vec<str>, Vec<u64>) = ([], [])
+pub fn read_hits(text: [u8], name: str, artist: str, single: bool) -> Vec<Version> fails { std.json.Bad } {
+    let (out, marks): (Vec<Version>, Vec<u64>) = ([], [])
     let rows = list(std.json.Cursor.new(text), "results")? ?? return out
     while rows.next_elem()? is .Some(r) {
         let id = "${r.opt_u64("id")? ?? 0}"
@@ -20,13 +20,20 @@ pub fn read_hits(text: [u8], name: str, artist: str, single: bool) -> Vec<str> f
         let who = plain("${title[0..cut]}")
         if who.is_empty() || !(plain(artist).contains(who) || who.contains(plain(artist))) { continue }
         let small = false
-        if list(r, "format")? is .Some(l) { let f = l; while f.next_elem()? is .Some(w) { let x = w.as_str()?; if x == "Single" || x == "7\"" || x == "Maxi-Single" { small = true } } }
+        let forms = ""
+        if list(r, "format")? is .Some(l) { let f = l; while f.next_elem()? is .Some(w) { let x = w.as_str()?; if !forms.is_empty() { forms.push(", ") }; forms.push(x); if x == "Single" || x == "7\"" || x == "Maxi-Single" { small = true } } }
         if small != single { continue }
         let n: u64 = 0
         if r.opt_field("community")? is .Some(c) { if is_there(c) { n = c.opt_u64("have")? ?? 0 } }
         let at: u64 = 0
         while at < marks.len() && marks[at] >= n { at += 1 }
-        out.insert(at, id) catch { _ => {} }
+        let maker = ""
+        if list(r, "label")? is .Some(l) { let f = l; if f.next_elem()? is .Some(w) { maker = w.as_str()? } }
+        // the search gives the year as a text or as a number
+        let year = try r.opt_str("year")
+        let when = match year { .Ok(y) => y ?? "", .Err(_) => "${r.opt_u64("year")? ?? 0}" }
+        let pic = r.opt_str("cover_image")? ?? ""
+        out.insert(at, Version { id, note: noted([move when, r.opt_str("country")? ?? "", move forms, move maker]), at: if is_discogs(pic) { pic } else { "" } }) catch { _ => {} }
         marks.insert(at, n) catch { _ => {} }
     }
     out

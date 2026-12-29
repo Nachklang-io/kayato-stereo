@@ -116,7 +116,15 @@ priv fn hang(mut s: rack.Rack, mut r: ui.app.Runner<Win, rack.Msg>) -> bool need
                     s.paints.tint = tint; s.paints.cover_there = true; news = true
                 }
             },
-            .Disc { px } => { r.with_window(Win.Main) { mut w => s.art.disc = w.replace_image(s.art.disc, px, front.DISC_W, front.DISC_H) }; news = true },
+            .Disc { mark, photos } => {
+                r.with_window(Win.Main) { mut w => for i in 0..photos.len() { s.art.disc[i] = w.replace_image(s.art.disc[i], photos[i].px, photos[i].w, photos[i].h) } }
+                s.paints.disc = mark.clone(); news = true
+            },
+            .Thumb { at, photo } => {
+                let row = s.tiles_for(at, photo.w > 0)
+                if photo.w > 0 { r.with_window(Win.Main) { mut w => for i in row { s.versions.tiles[i] = w.replace_image(s.versions.tiles[i], photo.px, photo.w, photo.h) } } }
+                news = true
+            },
             .Page { at, photo } => {
                 if s.big_page() is .Some((want, words)) && want == at {
                     if photo.w > 0 { host.Sys.page_show(photo.px.view_of(), photo.w.to_u32(), photo.h.to_u32(), std.bytes.of_str(words).view_of()) } else { s.tell(s.words.t("The picture cannot be loaded")) }
@@ -289,7 +297,10 @@ pub fn main() -> u8 {
         let saved = s.keep()
         let save_at: f64 = 0.0
         if std.sys.Env.var("KAYATO_LANG") is .Some(l) { s.set.language = l.clone(); s.speak() }
-        if std.sys.Env.var("KAYATO_MENU") is .Some(m) { if m == "settings" { s.option(.Open) } else if m == "stations" { s.seek(.Open) } else if m == "pod" { s.show_unit(.Zs); s.pod.press("zsOptical"); s.pod.press("zsVolUp"); s.pod.step(5.0) } else if m == "ir" { s.menu = .Infrared } else if m == "net" || m == "netbig" {
+        if std.sys.Env.var("KAYATO_MENU") is .Some(m) { if m == "settings" { s.option(.Open) } else if m == "stations" { s.seek(.Open) } else if m == "pod" { s.show_unit(.Zs); s.pod.press("zsOptical"); s.pod.press("zsVolUp"); s.pod.step(5.0) } else if m == "ir" { s.menu = .Infrared } else if m == "versions" {
+            let x = wall.Sleeve { name: "T", artist: "B", kind: "album", id: "abc", ..wall.Sleeve.new(if std.sys.Env.var("KAYATO_DISC").is_some() { .Disc } else { .Album }) }
+            s.chose(x); s.version(.Open { key: s.wall[0].key() })
+        } else if m == "net" || m == "netbig" {
             s.show_unit(.Np); s.net.press("npPower")
             s.net.use(netplay.List { name: "Evening mix", kind: "playlist", id: "x", songs: [spotify.Song { title: "A blue song – The Band", uri: "spotify:track:x", secs: 251.0 }, spotify.Song { title: "The next one – The Band", uri: "spotify:track:y", secs: 200.0 }] })
             for _ in 0..1500 { s.net.step(0.033) }
@@ -317,7 +328,9 @@ pub fn main() -> u8 {
             if show == "music" { s.music.signed_in = true; s.listen(.Open { unit: .Cd }) }
             if show == "open" { s.tt.start() }
             if show == "open" { s.deck.door = true }
-            for _ in 0..40 { s.deck.step(0.033); s.cd.step(0.033) }
+            // and how far a disc is on its way into the tray
+            if std.sys.Env.var("KAYATO_DISC") is .Some(t) { s.cd.disc = .Some(cd.Disc { title: "The Name of the Album", artist: "The Band", tracks: [], print: std.sys.Env.var("KAYATO_PRINT") ?? "" }); s.cd.out = 1.0; s.cd.pose((std.num.parse_f64(t) catch { _ => 1.0 }).to_f32()) }
+            for _ in 0..40 { s.deck.step(0.033); if std.sys.Env.var("KAYATO_DISC").is_none() { s.cd.step(0.033) } }
             if show == "open" { for _ in 0..300 { s.tt.step(0.033) } }
         }
         s.model.prints = prints(dir)
@@ -336,6 +349,10 @@ pub fn main() -> u8 {
         let searcher = std.sys.Thread.spawn(gallery.share(), std.sys.Thread.Options { name: .Some("covers") }, { move d => archive.help(d); std.sync.Shared.release_mutex(move d) })
         let easel = std.sync.Shared.new_mutex(wall.Desk { dir: pictures.clone(), assets: dir.clone(), stock: stock(dir) })
         let painter = std.sys.Thread.spawn(easel.share(), std.sys.Thread.Options { name: .Some("painter") }, { move d => wall.paint(d); std.sync.Shared.release_mutex(move d) })
+        // somebody waits for the versions of a cover and their small pictures: a helper and a painter of their own
+        let guide = std.sys.Thread.spawn(gallery.share(), std.sys.Thread.Options { name: .Some("versions") }, { move d => archive.help(d, true); std.sync.Shared.release_mutex(move d) })
+        let tiles = std.sync.Shared.new_mutex(wall.Desk { dir: pictures.clone(), assets: dir.clone() })
+        let tiler = std.sys.Thread.spawn(tiles.share(), std.sys.Thread.Options { name: .Some("tiles") }, { move d => wall.paint(d); std.sync.Shared.release_mutex(move d) })
         let stage = std.sync.Shared.new_mutex(tt.Stage {})
         let drawer = std.sys.Thread.spawn(stage.share(), std.sys.Thread.Options { name: .Some("turntable") }, { move g => tt.draw_stage(g, tt.swing_height()); std.sync.Shared.release_mutex(move g) })
         let house = std.sync.Shared.new_mutex(home.Desk.new())
@@ -370,7 +387,7 @@ pub fn main() -> u8 {
                         sh.on_close(.List { act: .Close })
                         sh.on_change() { i => .List { act: .Size { h: i.h } } }
                     }
-                    sh.every("tick", std.time.millis(if s.calm() { 250 } else { 33 }), .Tick)
+                    sh.every("tick", std.time.millis(if s.calm() { 250 } else if s.cd.moves() { 8 } else { 33 }), .Tick)
                 },
                 { id, s, mut v => if id == Win.List || only_list { rack.draw_list(s, mut v) } else { rack.draw(s, mut v) } },
                 { mut s, move m, mut _c =>
@@ -496,6 +513,7 @@ pub fn main() -> u8 {
             s.want_cover()
             s.want_disc()
             std.sync.Shared.with_mutex(easel) { mut d => s.trade(mut d) }
+            std.sync.Shared.with_mutex(tiles) { mut d => s.trade_tiles(mut d) }
             let news = hang(mut s, mut r)
             if news { r.invalidate_all() }
             // the wall behind the stack
@@ -507,7 +525,7 @@ pub fn main() -> u8 {
             }
             host.Sys.wall_scale((s.zoom * scene.PT).to_f64(), if s.show_wall { 1 } else { 0 })
             let german = s.words.german
-            if spoken != .Some(german) { spoken = .Some(german); host.Sys.wall_words(std.bytes.of_str("${s.words.t("Full screen")}\n${s.words.t("Next picture")}").view_of()) }
+            if spoken != .Some(german) { spoken = .Some(german); host.Sys.wall_words(std.bytes.of_str("${s.words.t("Full screen")}\n${s.words.t("Next picture")}\n${s.words.t("Choose the version of the cover…")}").view_of()) }
             let key: [u64; 1] = [0]
             let did = host.Sys.wall_asked(mut key)
             if did != 0 { s.touch_wall(did, key[0]) }
@@ -533,7 +551,9 @@ pub fn main() -> u8 {
                 r.with_window(Win.Main) { mut w =>
                     s.art.logo = picture(mut w, "${dir}/cd-logo.png")
                     s.art.door = w.upload_image(front.metal_picture(332, 236), 332, 236)
-                    s.art.disc = w.upload_image(front.disc_picture(), front.DISC_W, front.DISC_H)
+                    let (d, h) = (front.drawer_picture(), front.shadow_picture())
+                    s.art.drawer = w.upload_image(d.px, d.w, d.h)
+                    s.art.shadow = w.upload_image(h.px, h.w, h.h)
                     s.art.shell = [
                         w.upload_image(front.shell_picture(.Normal), front.SHELL_W, front.SHELL_H),
                         w.upload_image(front.shell_picture(.CrO2), front.SHELL_W, front.SHELL_H),
@@ -552,11 +572,15 @@ pub fn main() -> u8 {
         std.sync.Shared.with_mutex(studio) { mut st => s.sync(mut st); st.quit = true }
         std.sync.Shared.with_mutex(desk) { mut d => d.quit = true }
         std.sync.Shared.with_mutex(easel) { mut d => d.quit = true }
+        std.sync.Shared.with_mutex(tiles) { mut d => d.quit = true }
         std.sync.Shared.with_mutex(house) { mut d => d.quit = true }
         std.sync.Shared.with_mutex(gallery) { mut d => d.quit = true }
         std.sync.Shared.with_mutex(shelf) { mut d => d.quit = true }
         std.sync.Shared.with_mutex(stage) { mut g => g.quit = true }
+        finish(move tiler)
+        std.sync.Shared.release_mutex(move tiles)
         finish(move searcher)
+        finish(move guide)
         std.sync.Shared.release_mutex(move gallery)
         finish(move seeker)
         std.sync.Shared.release_mutex(move shelf)

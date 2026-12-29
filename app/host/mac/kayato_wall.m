@@ -78,7 +78,7 @@ static void did(int32_t kind, uint64_t key) { if (g_did_n < 8) { g_did[g_did_n].
 static struct { int32_t kind; uint64_t key; double until; } g_wait;
 static uint64_t g_first; // the sleeve that the first of several clicks met
 static CATextLayer *g_credit; // names the source of the sleeve in front
-static NSString *g_full = @"Full screen", *g_next = @"Next picture";
+static NSString *g_full = @"Full screen", *g_next = @"Next picture", *g_version = @"Choose the version of the cover…";
 static void menu_shut(void);
 static void left(NSWindow *w); // the hand went to another window
 static void menu_open(NSPoint at, uint64_t key, bool front);
@@ -324,7 +324,7 @@ static const CGFloat ROW = 24;
 - (void)mouseUp:(NSEvent *)e {
     NSInteger i = [self line:e];
     if (i < 0) return;
-    did(i == 0 ? 3 : 2, self.key);
+    did(i == 0 ? 3 : i == (NSInteger)self.lines.count - 1 ? 8 : 2, self.key);
     menu_shut();
 }
 - (void)keyDown:(NSEvent *)e { if (e.keyCode == 53) menu_shut(); }
@@ -341,7 +341,7 @@ static const CGFloat ROW = 24;
 @end
 static void menu_shut(void) { NSWindow *w = g_menu; g_menu = nil; [w orderOut:nil]; }
 static void menu_open(NSPoint at, uint64_t key, bool front) {
-    NSArray<NSString *> *lines = front ? @[g_full, g_next] : @[g_full];
+    NSArray<NSString *> *lines = front ? @[g_full, g_next, g_version] : @[g_full, g_version];
     CGFloat wide = 0;
     for (NSString *l in lines) wide = MAX(wide, [l sizeWithAttributes:@{ NSFontAttributeName: [NSFont systemFontOfSize:13] }].width);
     NSRect f = NSMakeRect(at.x, at.y - ROW * lines.count - 10, ceil(wide) + 34, ROW * lines.count + 10);
@@ -460,7 +460,7 @@ void kayato_wall_credit(const uint8_t *t, size_t len) {
 }
 void kayato_wall_words(const uint8_t *t, size_t len) {
     NSArray<NSString *> *l = [text(t, len) componentsSeparatedByString:@"\n"];
-    if (l.count == 2) { g_full = l[0]; g_next = l[1]; }
+    if (l.count == 3) { g_full = l[0]; g_next = l[1]; g_version = l[2]; }
 }
 int32_t kayato_wall_asked(uint64_t *key, size_t len) {
     if (g_wait.kind && CACurrentMediaTime() > g_wait.until) {

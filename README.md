@@ -3,7 +3,7 @@
 **English** · [Deutsch](README.de.md)
 
 A hi-fi stack for the Mac: turntable, equalizer, tuner, CD player, cassette deck, practice player, network player and
-amplifier, drawn like real units and connected like real units. A native macOS app. Version 0.9.6.
+amplifier, drawn like real units and connected like real units. A native macOS app. Version 0.9.7.
 
 <a href="https://blood-lang.org"><img src="docs/images/blood-icon.svg" alt="Blood" width="56" align="left" hspace="12"></a>
 
@@ -29,6 +29,7 @@ https://github.com/user-attachments/assets/054c372e-cf23-47ab-b56d-1386c6c46225
 - **Records leaning at the wall.** The last ten covers stand beside the stack, true to scale, ready to be put on again.
 - **Real sleeves and labels.** Front, back, both labels and the titles of side A and B come from the real release, from
   MusicBrainz and the Cover Art Archive, and with a key of your own from Discogs. A double click turns the sleeve, the right button shows it on the full screen.
+  Which release it is, the app decides, or you: every version of the cover can be chosen, for records and CDs, and the choice stays.
 - **It steers real hi-fi units.** Infrared and switched sockets through Home Assistant.
 - **One native program.** No server of its own, no data collection. The stack stands on the desktop without a window frame, sharp at every size.
 
@@ -68,7 +69,7 @@ after a restart; nothing starts by itself.
 
 You need a Mac with Apple silicon and macOS 15 or later.
 
-1. Download `KAYATO-Blood-0.9.6.dmg` from [Releases](../../releases), open it and drag **KAYATO Blood** onto **Applications**.
+1. Download `KAYATO-Blood-0.9.7.dmg` from [Releases](../../releases), open it and drag **KAYATO Blood** onto **Applications**.
 2. The app is signed ad hoc and **not notarised by Apple**. On the first start macOS says that it cannot check the app.
    Choose **Done**, open **System Settings → Privacy & Security**, click **Open Anyway** next to the message about
    KAYATO Blood and confirm. This is needed once per version.

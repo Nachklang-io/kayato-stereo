@@ -58,10 +58,15 @@ pub struct Media {
     record: Vec<Song> = [], name: str = "", artist: str = "", cover: str = "", size: u64 = 30, rpm: f64 = 33.333, back: bool = false,
     /// Which record of an album, the number of its sleeve, and its real labels.
     lp: u64 = 0, key: u64 = 0, art: archive.Art = archive.Art {},
-    disc: Vec<Song> = [], disc_name: str = "", disc_key: u64 = 0, disc_print: str = "",
+    disc: Vec<Song> = [], disc_name: str = "", disc_key: u64 = 0, disc_print: str = "", disc_artist: str = "",
     /// 1 Normal, 2 CrO2, 3 Metal.
     tape: u64 = 0, tape_name: str = "", side_b: bool = false, pos: f64 = 0.0, takes: Vec<Take> = [],
 }
+
+/// A version of a cover, chosen for the sleeve with the number `key`: a release at MusicBrainz or Discogs, or Spotify's
+/// cover. `front`: only its front fits what the unit plays. `auto` is what was found by itself.
+@derive(std.Json, Eq)
+pub struct Pick { key: u64 = 0, id: str = "", front: bool = false, auto: archive.Art = archive.Art {} }
 
 @derive(std.Json, Eq)
 pub struct Settings {
@@ -94,10 +99,12 @@ pub struct Settings {
     recent: Vec<wall.Sleeve> = [], show_wall: bool = true,
     /// Sleeves and labels come from the Cover Art Archive where it has them.
     archive: bool = true,
+    /// The versions of covers that were chosen by hand.
+    covers: Vec<Pick> = [],
 }
 
 /// This version, as the settings show it. The same stands in package.blood; tools/bundle.sh compares them.
-pub const VERSION: str = "0.9.6"
+pub const VERSION: str = "0.9.7"
 /// Where the source and the versions are on GitHub.
 pub const REPO: str = "Nachklang-io/kayato-stereo"
 

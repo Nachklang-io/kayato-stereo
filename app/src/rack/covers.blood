@@ -20,8 +20,8 @@ pub struct Paints {
     made: Vec<u64> = [],
     /// The row at the wall changed.
     moved: bool = false,
-    /// The print of the disc in the tray that was asked for last.
-    priv disc: str = "",
+    /// The disc in the tray that was painted last, and the one that was asked for: its number, print and width.
+    disc: str = "", priv disc_asked: str = "",
     priv label: u64 = 0,
     priv print: bool = true,
 }
@@ -70,6 +70,7 @@ pub fn Rack.want_sleeve(mut s: Rack, i: u64) {
 /// The chosen music comes to the front of the row.
 pub fn Rack.chose(mut s: Rack, move x: wall.Sleeve) {
     for o in s.wall { if o.key() == x.key() { x.art = o.art.clone() } }
+    s.dress_sleeve(mut x)
     let turned = s.leaf != 0
     s.leaf = 0
     // the one that stood in front shows its front again when it goes back

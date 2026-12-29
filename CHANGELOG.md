@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.7 – 2026-12-29
+
+- The version of a cover can be chosen: **Choose the version of the cover…** in the menu of the platter, of the CD tray, and of the right button on a sleeve at the wall. It shows the releases of the album with pictures, year, country, format and label, and Spotify's cover. The choice counts for sleeve, labels and the print of the CD, and is kept for good; "Chosen automatically" leads back
+- CDs lie in the tray in their true size with their real print, or as bare silver discs with their name. The drawer comes out over the unit below it, with its hollow and the clamp's opening
+- A disc comes down into the open tray and leans back as it does, before the drawer shuts; the one before it is lifted out first
+
 ## 0.9.6 – 2026-12-29
 
 - Discogs as a second source for sleeves, labels and the sides of a record: with a free key of your own (⚙ → **Covers**) it is asked when MusicBrainz does not answer or something is missing there. Its name stands beside its data and leads to its page; its pictures are not stored
