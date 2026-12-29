@@ -41,6 +41,7 @@ static _Atomic bool g_covered; // nobody can see the window
 static _Atomic bool g_coarse; // a plain screen: the grooves are finer than its pixels
 static NSUInteger g_samples = 4; // edges of the model are smoothed over so many samples a pixel
 static _Atomic uint32_t g_shown, g_late, g_longest; // pictures on the screen, late ones, longest time between two in microseconds
+static _Atomic uint32_t g_effort; // the longest that the graphics card worked on one picture, in microseconds
 static NSLock *g_lock; // pictures come from the main thread while the other one draws
 
 static id<MTLRenderPipelineState> way(id<MTLLibrary> l, NSString *corner, NSString *colour, bool blend, MTLPixelFormat to, NSUInteger samples, bool deep, NSError **e) {
@@ -308,7 +309,12 @@ void kayato_stage_draw(const float *look, size_t len) {
         }];
         // half a refresh less, or rounding would now and then make it one more
         if (rate) [c presentDrawable:to afterMinimumDuration:1.0 / rate - atomic_load(&g_beat) / 2]; else [c presentDrawable:to];
+        [c addCompletedHandler:^(id<MTLCommandBuffer> b) { // one after the other
+            uint32_t us = (uint32_t)(MAX(0, b.GPUEndTime - b.GPUStartTime) * 1e6);
+            if (us > atomic_load(&g_effort)) atomic_store(&g_effort, us);
+        }];
         [c commit];
     }
 }
-void kayato_stage_health(double *out) { out[0] = atomic_exchange(&g_shown, 0); out[1] = atomic_exchange(&g_longest, 0) / 1000.0; out[2] = atomic_exchange(&g_late, 0); }
+// pictures, longest time between two, late ones, longest work on one, 1 while it keeps to 60 a second
+void kayato_stage_health(double *out) { out[3] = atomic_exchange(&g_effort, 0) / 1000.0; out[4] = atomic_load(&g_eased); out[0] = atomic_exchange(&g_shown, 0); out[1] = atomic_exchange(&g_longest, 0) / 1000.0; out[2] = atomic_exchange(&g_late, 0); }

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.10 – 2026-12-29
+
+- Swirl and splatter together: "Oxblood And Orange Swirl w/ Mustard Splatter" is drawn as two colours that flow into each other, with drops of the third on top. Until now the second colour became drops, too
+- Splatter looks like the real thing: thin, pale rays that start at the label, with a drop at the end, dense inside and rare outside, instead of big spots all over the record
+- The colours of the vinyl come out as they are named; middle tones were too light
+- `KAYATO_WATCH=1` also says how long the graphics card worked on a picture and whether the turntable keeps to 60 a second
+
 ## 0.9.9 – 2026-12-29
 
 - Maxi singles: when the release that the sleeve comes from is a 12" single, a large record goes on the platter and turns at 45. Size and speed come from Discogs; MusicBrainz knows the size only, there the speed is concluded from the number of songs. Albums cut at 45 turn at 45 too. A record that plays is changed only after the arm has gone home

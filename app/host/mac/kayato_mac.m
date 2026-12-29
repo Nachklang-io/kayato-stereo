@@ -90,7 +90,7 @@ void kayato_awake(int32_t on) {
 }
 void kayato_stage_health(double *out); // kayato_stage.m
 void kayato_health(double *out, size_t len) {
-    if (len < 5) return;
+    if (len < 7) return;
     out[0] = atomic_exchange(&g_gaps, 0);
     out[1] = atomic_exchange(&g_least, MAX_BUFFERS);
     kayato_stage_health(out + 2);

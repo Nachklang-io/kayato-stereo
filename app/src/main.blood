@@ -426,9 +426,9 @@ pub fn main() -> u8 {
             if awake == s.calm() { awake = !awake; host.Sys.awake(if awake { 1 } else { 0 }) }
             if watched && s.stepped - told > 10.0 {
                 told = s.stepped
-                let h: [f64; 5] = [0.0; 5]
+                let h: [f64; 7] = [0.0; 7]
                 host.Sys.health(mut h)
-                std.sys.Stdio.eprintln("sound: ${h[0]} gaps, least in hand ${h[1]} blocks; turntable: ${h[2]} pictures, longest ${h[3]} ms, ${h[4]} late; window: longest ${slowest * 1000.0} ms")
+                std.sys.Stdio.eprintln("sound: ${h[0]} gaps, least in hand ${h[1]} blocks; turntable: ${h[2]} pictures, longest ${h[3]} ms, ${h[4]} late, card at most ${h[5]} ms${if h[6] > 0.0 { ", kept to 60 a second" } else { "" }}; window: longest ${slowest * 1000.0} ms")
                 slowest = 0.0
             }
             // the list's window: where it was, and where it is

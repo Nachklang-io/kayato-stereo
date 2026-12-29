@@ -70,7 +70,7 @@ void kayato_stage_draw(const float *look, size_t len); // draws into it and show
 double kayato_clock(void); // seconds of a clock that never jumps
 void kayato_rank(uint32_t kind); // what the calling thread does: 0 sound, which must be ready in time, 1 pictures, 2 a helper that shares their locks
 void kayato_awake(int32_t on); // main thread; on: something plays or moves, so the system shall not slow the app down while it is covered
-void kayato_health(double *out, size_t len); // since the last call: times the sound ran dry, fewest blocks in hand, pictures of the turntable, longest time between two in ms, pictures that came late
+void kayato_health(double *out, size_t len); // since the last call: times the sound ran dry, fewest blocks in hand, pictures of the turntable, longest time between two in ms, pictures that came late, longest work of the graphics card on one in ms, 1 while the turntable keeps to 60 a second
 
 // ---- the sleeves that lean against the wall behind the stack, in a window of their own; all on the main thread
 // One line of text as coverage, w x h bytes, as large as it fits; `font` is a file. 0 = not possible. Any thread.
