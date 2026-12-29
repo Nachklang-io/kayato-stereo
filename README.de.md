@@ -12,6 +12,10 @@ Programmiersprache Blood geschrieben; nur eine dünne Schicht zu macOS ist Objec
 
 <br clear="left">
 
+[![Video ansehen: KAYATO in einer Minute](docs/images/promo.webp)](docs/video/kayato-promo.mp4)
+
+**[▶ Video ansehen](docs/video/kayato-promo.mp4)** (1 Minute, mit Ton, Texte auf Englisch)
+
 ![Die ganze Anlage](docs/images/stack.webp)
 
 ## Highlights
