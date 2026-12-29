@@ -12,9 +12,7 @@ programming language Blood; only a thin layer to macOS is Objective-C and Metal.
 
 <br clear="left">
 
-[![Watch the video: KAYATO in one minute](docs/images/promo.webp)](docs/video/kayato-promo.mp4)
-
-**[▶ Watch the video](docs/video/kayato-promo.mp4)** (1 minute, with sound)
+https://github.com/user-attachments/assets/054c372e-cf23-47ab-b56d-1386c6c46225
 
 ![The whole stack](docs/images/stack.webp)
 
