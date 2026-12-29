@@ -3,10 +3,10 @@
 [English](README.md) · **Deutsch**
 
 Eine Stereoanlage für den Mac: Plattenspieler, Equalizer, Tuner, CD-Player, Kassettendeck, Übungsplayer, Netzwerkplayer
-und Verstärker, gezeichnet wie echte Geräte und verkabelt wie echte Geräte. Eine native macOS-App. Version 0.9.10.
+und Verstärker, gezeichnet wie echte Geräte und verkabelt wie echte Geräte. Eine native macOS-App. Version 1.0.0.
 
 **Ein Leckerbissen für alle Vinylnostalgiker: Leg nicht irgendein Exemplar auf, sondern [deine eigene Pressung](#leg-deine-pressung-auf), mit ihrer
-Hülle, ihren Mittelbildern und ihren Seiten. Neu in 0.9.8: [auch in ihrer Farbe](#farbiges-vinyl-und-picture-discs).**
+Hülle, ihren Mittelbildern und ihren Seiten. Und [auch in ihrer Farbe](#farbiges-vinyl-und-picture-discs).**
 
 ![Rot mit schwarzem Splatter, blau-weiß marmoriert, orange in klar und eine Picture Disc auf dem PL-333; Album und Mittelbild sind für dieses Bild erfunden](docs/images/coloured-vinyl.webp)
 
@@ -119,7 +119,7 @@ wieder auflegen. Platte, CD und Kassette liegen nach einem Neustart wieder in ih
 
 Nötig ist ein Mac mit Apple-Chip und macOS 15 oder neuer.
 
-1. `KAYATO-Blood-0.9.10.dmg` unter [Releases](../../releases) laden, öffnen und **KAYATO Blood** auf **Applications** ziehen.
+1. `KAYATO-Blood-1.0.0.dmg` unter [Releases](../../releases) laden, öffnen und **KAYATO Blood** auf **Applications** ziehen.
 2. Die App ist ad hoc signiert und **nicht von Apple beglaubigt**. Beim ersten Start meldet macOS, dass es die App nicht
    prüfen kann. **Fertig** wählen, **Systemeinstellungen → Datenschutz & Sicherheit** öffnen, neben dem Hinweis zu
    KAYATO Blood auf **Dennoch öffnen** klicken und bestätigen. Das ist einmal je Version nötig.
@@ -293,6 +293,7 @@ Bilder ohne Bildschirm: `KAYATO_TALL=1 KAYATO_ASSETS=$PWD/app/assets build/kayat
 bestimmen, was zu sehen ist. Die Bilder in dieser Datei sind so entstanden; die Songs darin sind erfunden.
 
 Wie gleichmäßig es läuft: `KAYATO_WATCH=1` schreibt alle zehn Sekunden, wie oft der Ton leerlief und wie weit die Bilder auseinanderlagen.
+Wie lange die Grafikkarte am Plattenspieler arbeitet: `tools/stage_bench.m`, wie es geht, steht am Anfang der Datei.
 
 ## Lizenz
 

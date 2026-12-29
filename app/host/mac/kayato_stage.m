@@ -27,12 +27,13 @@ static KayatoStageView *g_view;
 static CAMetalLayer *g_layer;
 static id<MTLDevice> g_card;
 static id<MTLCommandQueue> g_queue;
-static id<MTLRenderPipelineState> g_solid, g_clear, g_shade, g_glass, g_finish;
+static id<MTLRenderPipelineState> g_solid, g_clear, g_shade, g_glass, g_finish, g_again, g_mask;
 static id<MTLDepthStencilState> g_deep, g_flat;
 static id<MTLBuffer> g_mesh[PARTS];
 static NSUInteger g_corners[PARTS];
-static id<MTLTexture> g_picture[SLOTS], g_map, g_many, g_depth, g_light;
+static id<MTLTexture> g_picture[SLOTS], g_map, g_many, g_depth, g_light, g_kept;
 static id<CAMetalDrawable> g_next;
+static _Atomic uint64_t g_meshes; // counts the parts that were given
 static _Atomic uint64_t g_changes;
 static _Atomic uint32_t g_rate; // most pictures a second; 0 = as many as the screen shows
 static _Atomic double g_beat = 1.0 / 60; // seconds between two refreshes of the screen
@@ -52,6 +53,7 @@ static id<MTLRenderPipelineState> way(id<MTLLibrary> l, NSString *corner, NSStri
     if (deep) d.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
     MTLRenderPipelineColorAttachmentDescriptor *c = d.colorAttachments[0];
     c.pixelFormat = to;
+    if (!colour) c.writeMask = MTLColorWriteMaskNone;
     if (blend) {
         c.blendingEnabled = YES;
         c.sourceRGBBlendFactor = c.sourceAlphaBlendFactor = MTLBlendFactorOne;
@@ -93,6 +95,33 @@ static void ease(double now, double gap) {
     from = now; all = late = 0;
 }
 
+// Everything that does not need a window.
+static bool prepare(const uint8_t *program, size_t program_len) {
+    NSError *e = nil;
+    id<MTLLibrary> l = [g_card newLibraryWithSource:[[NSString alloc] initWithBytes:program length:program_len encoding:NSUTF8StringEncoding] options:nil error:&e];
+    if (l) {
+        g_solid = way(l, @"corner_place", @"solid", false, MTLPixelFormatRGBA16Float, g_samples, true, &e);
+        g_clear = way(l, @"corner_place", @"solid", true, MTLPixelFormatRGBA16Float, g_samples, true, &e);
+        g_glass = way(l, @"corner_pane", @"glass", true, MTLPixelFormatRGBA16Float, g_samples, true, &e);
+        g_mask = way(l, @"corner_place", nil, false, MTLPixelFormatRGBA16Float, g_samples, true, &e);
+        g_again = way(l, @"corner_all", @"again", false, MTLPixelFormatRGBA16Float, g_samples, true, &e);
+        g_shade = way(l, @"corner_shade", nil, false, MTLPixelFormatInvalid, 1, true, &e);
+        g_finish = way(l, @"corner_all", @"finish", false, MTLPixelFormatBGRA8Unorm, 1, false, &e);
+    }
+    if (!g_solid || !g_clear || !g_glass || !g_mask || !g_again || !g_shade || !g_finish) { NSLog(@"turntable: %@", e.localizedDescription); return false; }
+    MTLDepthStencilDescriptor *d = [MTLDepthStencilDescriptor new];
+    d.depthCompareFunction = MTLCompareFunctionLess;
+    d.depthWriteEnabled = YES;
+    g_deep = [g_card newDepthStencilStateWithDescriptor:d];
+    d.depthWriteEnabled = NO;
+    g_flat = [g_card newDepthStencilStateWithDescriptor:d];
+    g_queue = [g_card newCommandQueue];
+    g_map = field(MTLPixelFormatDepth32Float, MAP, MAP, 1, true);
+    g_lock = [NSLock new];
+    const uint8_t grey[4] = { 70, 12, 12, 255 };
+    for (uint32_t i = 0; i < SLOTS; i++) kayato_stage_picture(i, grey, 4, 1, 1);
+    return true;
+}
 int32_t kayato_stage_open(const uint8_t *program, size_t program_len) {
     if (g_view) return 1;
     NSWindow *w = kayato_main_window();
@@ -101,27 +130,7 @@ int32_t kayato_stage_open(const uint8_t *program, size_t program_len) {
     // the coarser pixels of a plain screen need the finer edges
     if (w.backingScaleFactor < 2 && [g_card supportsTextureSampleCount:8]) g_samples = 8;
     @autoreleasepool {
-        NSError *e = nil;
-        id<MTLLibrary> l = [g_card newLibraryWithSource:[[NSString alloc] initWithBytes:program length:program_len encoding:NSUTF8StringEncoding] options:nil error:&e];
-        if (l) {
-            g_solid = way(l, @"corner_place", @"solid", false, MTLPixelFormatRGBA16Float, g_samples, true, &e);
-            g_clear = way(l, @"corner_place", @"solid", true, MTLPixelFormatRGBA16Float, g_samples, true, &e);
-            g_glass = way(l, @"corner_pane", @"glass", true, MTLPixelFormatRGBA16Float, g_samples, true, &e);
-            g_shade = way(l, @"corner_shade", nil, false, MTLPixelFormatInvalid, 1, true, &e);
-            g_finish = way(l, @"corner_all", @"finish", false, MTLPixelFormatBGRA8Unorm, 1, false, &e);
-        }
-        if (!g_solid || !g_clear || !g_glass || !g_shade || !g_finish) { NSLog(@"turntable: %@", e.localizedDescription); return 0; }
-        MTLDepthStencilDescriptor *d = [MTLDepthStencilDescriptor new];
-        d.depthCompareFunction = MTLCompareFunctionLess;
-        d.depthWriteEnabled = YES;
-        g_deep = [g_card newDepthStencilStateWithDescriptor:d];
-        d.depthWriteEnabled = NO;
-        g_flat = [g_card newDepthStencilStateWithDescriptor:d];
-        g_queue = [g_card newCommandQueue];
-        g_map = field(MTLPixelFormatDepth32Float, MAP, MAP, 1, true);
-        g_lock = [NSLock new];
-        const uint8_t grey[4] = { 70, 12, 12, 255 };
-        for (uint32_t i = 0; i < SLOTS; i++) kayato_stage_picture(i, grey, 4, 1, 1);
+        if (!prepare(program, program_len)) return 0;
         g_view = [[KayatoStageView alloc] initWithFrame:NSZeroRect];
         g_view.wantsLayer = YES;
         g_layer = (CAMetalLayer *)g_view.layer;
@@ -141,6 +150,7 @@ int32_t kayato_stage_open(const uint8_t *program, size_t program_len) {
 void kayato_stage_mesh(uint32_t part, const float *corners, size_t len) {
     if (part >= PARTS || !g_card) return;
     g_corners[part] = len / 8;
+    atomic_fetch_add(&g_meshes, 1);
     // a buffer of its own each time: the card may still read the last one
     g_mesh[part] = len ? [g_card newBufferWithBytes:corners length:len * sizeof *corners options:MTLResourceStorageModeShared] : nil;
 }
@@ -197,103 +207,154 @@ int32_t kayato_stage_next(void) {
         return g_next != nil;
     }
 }
-void kayato_stage_draw(const float *look, size_t len) {
-    if (!g_next || len < LOOKS * 4) return;
-    @autoreleasepool {
-        id<CAMetalDrawable> to = g_next;
-        g_next = nil;
-        NSUInteger w = to.texture.width, h = to.texture.height;
-        if (g_light.width != w || g_light.height != h) {
-            g_many = field(MTLPixelFormatRGBA16Float, w, h, g_samples, false);
-            g_depth = field(MTLPixelFormatDepth32Float, w, h, g_samples, false);
-            g_light = field(MTLPixelFormatRGBA16Float, w, h, 1, true);
-        }
-        float rows[LOOKS * 4];
-        memcpy(rows, look, sizeof rows);
-        // the app counts in pixels of its own; the layer may have others
-        float k = (float)w / rows[16];
-        rows[7] *= k; rows[11] *= k; rows[15] *= k; rows[16] = (float)w; rows[17] = (float)h;
-        rows[59 * 4 + 3] = atomic_load(&g_coarse) ? 1 : 0;
-        id<MTLCommandBuffer> c = [g_queue commandBuffer];
-        [g_lock lock];
-        id<MTLTexture> art[SLOTS];
-        for (int i = 0; i < SLOTS; i++) art[i] = g_picture[i];
-        if (rows[59 * 4 + 2] > 0.5f) { id<MTLTexture> a = art[1]; art[1] = art[2]; art[2] = a; a = art[5]; art[5] = art[6]; art[6] = a; } // side B faces up
-        [g_lock unlock];
+// True while the record turns and nothing else has moved so far that it shows; else `was` takes the new state. The arm
+// creeps on all the time: a tenth of a millimetre at the needle is let go.
+static bool same(float *was, const float *rows) {
+    for (int i = 0; i < LOOKS * 4; i++) {
+        int row = i / 4;
+        if (i == 18 || i == 19 || row == 7) continue; // turn and time, the groove under the raised needle
+        bool disc = row >= 11 + DISC * 4 + 1 && row <= 11 + DISC * 4 + 3, arm = row >= 11 && row < 31;
+        // a round record looks the same however it is turned, as long as its axis stays
+        if (disc && row != 11 + DISC * 4 + 2) continue;
+        if (fabsf(rows[i] - was[i]) > (arm ? (row % 4 == 3 ? 0.05f : 0.0004f) : 0)) { memcpy(was, rows, LOOKS * 16); return false; }
+    }
+    return true;
+}
+static void part_of(id<MTLRenderCommandEncoder> r, uint32_t i, bool colours) {
+    [r setVertexBuffer:g_mesh[i] offset:0 atIndex:0];
+    [r setVertexBytes:&i length:4 atIndex:2];
+    if (colours) [r setFragmentBytes:&i length:4 atIndex:2];
+    [r drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:g_corners[i]];
+}
+static id<MTLRenderCommandEncoder> view_into(id<MTLCommandBuffer> c, id<MTLTexture> to, const float *rows, id<MTLTexture> __strong *art) {
+    MTLRenderPassDescriptor *p = [MTLRenderPassDescriptor new];
+    p.colorAttachments[0].texture = g_many;
+    p.colorAttachments[0].resolveTexture = to;
+    p.colorAttachments[0].loadAction = MTLLoadActionClear;
+    p.colorAttachments[0].storeAction = MTLStoreActionMultisampleResolve;
+    p.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
+    p.depthAttachment.texture = g_depth;
+    p.depthAttachment.loadAction = MTLLoadActionClear;
+    p.depthAttachment.storeAction = MTLStoreActionDontCare;
+    p.depthAttachment.clearDepth = 1;
+    id<MTLRenderCommandEncoder> r = [c renderCommandEncoderWithDescriptor:p];
+    [r setDepthStencilState:g_deep];
+    [r setVertexBytes:rows length:LOOKS * 16 atIndex:1];
+    [r setFragmentBytes:rows length:LOOKS * 16 atIndex:1];
+    [r setFragmentTexture:g_map atIndex:0];
+    for (uint32_t i = 0; i < SLOTS - 1; i++) [r setFragmentTexture:art[i + 1] atIndex:i + 1];
+    return r;
+}
+// Draws the turntable into `to`. While only the record turns, the shadows and the body with the platter are taken from
+// the last picture (`keep`), which leaves the record, the arm and the cover to draw.
+static void paint(id<MTLCommandBuffer> c, id<MTLTexture> to, const float *look, bool keep) {
+    static float was[LOOKS * 4];
+    static uint64_t was_changes, was_meshes;
+    static bool kept;
+    NSUInteger w = to.width, h = to.height;
+    if (g_light.width != w || g_light.height != h) {
+        g_many = field(MTLPixelFormatRGBA16Float, w, h, g_samples, false);
+        g_depth = field(MTLPixelFormatDepth32Float, w, h, g_samples, false);
+        g_light = field(MTLPixelFormatRGBA16Float, w, h, 1, true);
+        g_kept = nil; kept = false;
+    }
+    float rows[LOOKS * 4];
+    memcpy(rows, look, sizeof rows);
+    // the app counts in pixels of its own; the layer may have others
+    float k = (float)w / rows[16];
+    rows[7] *= k; rows[11] *= k; rows[15] *= k; rows[16] = (float)w; rows[17] = (float)h;
+    rows[59 * 4 + 3] = atomic_load(&g_coarse) ? 1 : 0;
+    // counted before the pictures are read: one that comes in between is drawn again
+    uint64_t changes = atomic_load(&g_changes), meshes = atomic_load(&g_meshes);
+    bool still = same(was, rows) && changes == was_changes && meshes == was_meshes && keep;
+    was_changes = changes; was_meshes = meshes;
+    [g_lock lock];
+    id<MTLTexture> art[SLOTS];
+    for (int i = 0; i < SLOTS; i++) art[i] = g_picture[i];
+    if (rows[59 * 4 + 2] > 0.5f) { id<MTLTexture> a = art[1]; art[1] = art[2]; art[2] = a; a = art[5]; art[5] = art[6]; art[6] = a; } // side B faces up
+    [g_lock unlock];
 
+    id<MTLRenderCommandEncoder> r;
+    if (!still) {
+        kept = false;
         MTLRenderPassDescriptor *p = [MTLRenderPassDescriptor new];
         p.depthAttachment.texture = g_map;
         p.depthAttachment.loadAction = MTLLoadActionClear;
         p.depthAttachment.storeAction = MTLStoreActionStore;
         p.depthAttachment.clearDepth = 1;
-        id<MTLRenderCommandEncoder> r = [c renderCommandEncoderWithDescriptor:p];
+        r = [c renderCommandEncoderWithDescriptor:p];
         [r setRenderPipelineState:g_shade];
         [r setDepthStencilState:g_deep];
         [r setVertexBytes:rows length:sizeof rows atIndex:1];
-        for (uint32_t i = 0; i < PARTS; i++) if (g_mesh[i] && !(i == DISC && (rows[35] < 0.5f || (rows[23] > 1.5f && rows[23] < 2.5f)))) {
-            [r setVertexBuffer:g_mesh[i] offset:0 atIndex:0];
-            [r setVertexBytes:&i length:4 atIndex:2];
-            [r drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:g_corners[i]];
-        }
+        for (uint32_t i = 0; i < PARTS; i++) if (g_mesh[i] && !(i == DISC && (rows[35] < 0.5f || (rows[23] > 1.5f && rows[23] < 2.5f)))) part_of(r, i, false);
         [r endEncoding];
+    } else if (!kept) { // it stood still once: from now on it pays
+        if (!g_kept) g_kept = field(MTLPixelFormatRGBA16Float, w, h, 1, true);
+        r = view_into(c, g_kept, rows, art);
+        [r setRenderPipelineState:g_solid];
+        for (uint32_t i = 0; i < 2; i++) if (g_mesh[i]) part_of(r, i, true);
+        [r endEncoding];
+        kept = true;
+    }
 
-        p = [MTLRenderPassDescriptor new];
-        p.colorAttachments[0].texture = g_many;
-        p.colorAttachments[0].resolveTexture = g_light;
-        p.colorAttachments[0].loadAction = MTLLoadActionClear;
-        p.colorAttachments[0].storeAction = MTLStoreActionMultisampleResolve;
-        p.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
-        p.depthAttachment.texture = g_depth;
-        p.depthAttachment.loadAction = MTLLoadActionClear;
-        p.depthAttachment.storeAction = MTLStoreActionDontCare;
-        p.depthAttachment.clearDepth = 1;
-        r = [c renderCommandEncoderWithDescriptor:p];
-        [r setDepthStencilState:g_deep];
-        [r setVertexBytes:rows length:sizeof rows atIndex:1];
-        [r setFragmentBytes:rows length:sizeof rows atIndex:1];
-        [r setFragmentTexture:g_map atIndex:0];
-        for (uint32_t i = 0; i < SLOTS - 1; i++) [r setFragmentTexture:art[i + 1] atIndex:i + 1];
-        // the record comes last: it may be half clear
-        const uint32_t order[PARTS] = { 0, 1, 2, 4, DISC };
-        for (int n = 0; n < PARTS; n++) {
-            uint32_t i = order[n];
-            if (!g_mesh[i] || (i == DISC && rows[35] <= 0)) continue;
-            [r setRenderPipelineState:i == DISC && (rows[35] < 1 || (rows[23] > 1.5f && rows[23] < 2.5f)) ? g_clear : g_solid];
-            [r setVertexBuffer:g_mesh[i] offset:0 atIndex:0];
-            [r setVertexBytes:&i length:4 atIndex:2];
-            [r setFragmentBytes:&i length:4 atIndex:2];
-            [r drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:g_corners[i]];
-        }
-        // the cover's panes, the farthest from the eye first
-        [r setRenderPipelineState:g_glass];
+    r = view_into(c, g_light, rows, art);
+    if (kept) {
+        [r setRenderPipelineState:g_again];
         [r setDepthStencilState:g_flat];
-        [r setFragmentTexture:art[0] atIndex:0];
-        [r setFragmentTexture:art[1] atIndex:1];
-        [r setFragmentTexture:art[5] atIndex:2];
-        uint32_t pane[5] = { 0, 1, 2, 3, 4 };
-        float far[5];
-        for (int i = 0; i < 5; i++) {
-            const float *q = rows + (31 + i * 4) * 4;
-            far[i] = 0;
-            for (int j = 0; j < 3; j++) far[i] += (q[j] + q[4 + j] * q[3] / 2 + q[8 + j] * q[7] / 2 - rows[j]) * rows[12 + j];
-        }
-        for (int i = 1; i < 5; i++) for (int j = i; j > 0 && far[pane[j]] > far[pane[j - 1]]; j--) { uint32_t x = pane[j]; pane[j] = pane[j - 1]; pane[j - 1] = x; }
-        for (int i = 0; i < 5; i++) {
-            [r setVertexBytes:&pane[i] length:4 atIndex:2];
-            [r setFragmentBytes:&pane[i] length:4 atIndex:2];
-            [r drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
-        }
-        [r endEncoding];
-
-        p = [MTLRenderPassDescriptor new];
-        p.colorAttachments[0].texture = to.texture;
-        p.colorAttachments[0].loadAction = MTLLoadActionDontCare;
-        p.colorAttachments[0].storeAction = MTLStoreActionStore;
-        r = [c renderCommandEncoderWithDescriptor:p];
-        [r setRenderPipelineState:g_finish];
-        [r setFragmentTexture:g_light atIndex:0];
+        [r setFragmentTexture:g_kept atIndex:0];
         [r drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-        [r endEncoding];
+        [r setFragmentTexture:g_map atIndex:0];
+        // where the body stands in front of something, it still hides it
+        [r setRenderPipelineState:g_mask];
+        [r setDepthStencilState:g_deep];
+        for (uint32_t i = 0; i < 2; i++) if (g_mesh[i]) part_of(r, i, false);
+    }
+    // the record comes last: it may be half clear
+    const uint32_t order[PARTS] = { 0, 1, 2, 4, DISC };
+    for (int n = kept ? 2 : 0; n < PARTS; n++) {
+        uint32_t i = order[n];
+        if (!g_mesh[i] || (i == DISC && rows[35] <= 0)) continue;
+        [r setRenderPipelineState:i == DISC && (rows[35] < 1 || (rows[23] > 1.5f && rows[23] < 2.5f)) ? g_clear : g_solid];
+        part_of(r, i, true);
+    }
+    // the cover's panes, the farthest from the eye first
+    [r setRenderPipelineState:g_glass];
+    [r setDepthStencilState:g_flat];
+    [r setFragmentTexture:art[0] atIndex:0];
+    [r setFragmentTexture:art[1] atIndex:1];
+    [r setFragmentTexture:art[5] atIndex:2];
+    uint32_t pane[5] = { 0, 1, 2, 3, 4 };
+    float far[5];
+    for (int i = 0; i < 5; i++) {
+        const float *q = rows + (31 + i * 4) * 4;
+        far[i] = 0;
+        for (int j = 0; j < 3; j++) far[i] += (q[j] + q[4 + j] * q[3] / 2 + q[8 + j] * q[7] / 2 - rows[j]) * rows[12 + j];
+    }
+    for (int i = 1; i < 5; i++) for (int j = i; j > 0 && far[pane[j]] > far[pane[j - 1]]; j--) { uint32_t x = pane[j]; pane[j] = pane[j - 1]; pane[j - 1] = x; }
+    for (int i = 0; i < 5; i++) {
+        [r setVertexBytes:&pane[i] length:4 atIndex:2];
+        [r setFragmentBytes:&pane[i] length:4 atIndex:2];
+        [r drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+    }
+    [r endEncoding];
+
+    MTLRenderPassDescriptor *p = [MTLRenderPassDescriptor new];
+    p.colorAttachments[0].texture = to;
+    p.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+    p.colorAttachments[0].storeAction = MTLStoreActionStore;
+    r = [c renderCommandEncoderWithDescriptor:p];
+    [r setRenderPipelineState:g_finish];
+    [r setFragmentTexture:g_light atIndex:0];
+    [r drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [r endEncoding];
+}
+void kayato_stage_draw(const float *look, size_t len) {
+    if (!g_next || len < LOOKS * 4) return;
+    @autoreleasepool {
+        id<CAMetalDrawable> to = g_next;
+        g_next = nil;
+        id<MTLCommandBuffer> c = [g_queue commandBuffer];
+        paint(c, to.texture, look, true);
         uint32_t rate = atomic_load(&g_eased) ? 60 : atomic_load(&g_rate);
         [to addPresentedHandler:^(id<MTLDrawable> d) { // one after the other, on a thread of the system
             static CFTimeInterval last;

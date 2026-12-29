@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.0 – 2026-12-29
+
+- The turntable asks less of the graphics card: while a record turns, the shadows and everything that rests are taken from the last picture, and only the record, the arm and the cover are drawn anew. That leaves room for even pictures on fast screens
+- `tools/stage_bench.m` measures on a Mac how long the graphics card works on a picture
+
 ## 0.9.10 – 2026-12-29
 
 - Swirl and splatter together: "Oxblood And Orange Swirl w/ Mustard Splatter" is drawn as two colours that flow into each other, with drops of the third on top. Until now the second colour became drops, too

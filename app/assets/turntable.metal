@@ -65,22 +65,26 @@ static inline float windows(float3 d) {
 }
 
 // ---- shadow: how much of the main light reaches a point. The farther the part that is in the way, the softer.
+// places spread evenly over a round spot; each pixel turns them by its own angle
+constant float2 SPOT8[8] = { {0.250000f, 0.000000f}, {-0.319290f, 0.292496f}, {0.048872f, -0.556877f}, {0.402445f, 0.524917f}, {-0.738535f, -0.130636f}, {0.699604f, -0.445032f}, {-0.234003f, 0.870484f}, {-0.446273f, -0.859268f} };
+constant float2 SPOT20[20] = { {0.158114f, 0.000000f}, {-0.201937f, 0.184991f}, {0.030909f, -0.352200f}, {0.254528f, 0.331987f}, {-0.467091f, -0.082621f}, {0.442469f, -0.281463f}, {-0.147996f, 0.550543f}, {-0.282248f, -0.543449f}, {0.612363f, 0.223633f}, {-0.637061f, 0.262971f}, {0.307104f, -0.656268f}, {0.226945f, 0.723530f}, {-0.684011f, -0.396396f}, {0.802421f, -0.176412f}, {-0.489703f, 0.696557f}, {-0.113136f, -0.873041f}, {0.694529f, 0.585345f}, {-0.934615f, 0.038653f}, {0.681727f, -0.678416f}, {-0.045606f, 0.986367f} };
 static inline float reach(LOOK u, Depths map, float3 p, float grain) {
     float3 q = p - F3(WIDE * 0.5f, 0, DEEP * 0.5f);
     float2 at = F2(dot(q, u[SIDE].xyz), dot(q, u[OVER].xyz)) / MAP_MM + 0.5f;
     float z = 0.5f - dot(q, u[SUN].xyz) / 1200.0f;
     if (at.x < 0.01f || at.y < 0.01f || at.x > 0.99f || at.y > 0.99f) return 1;
     float a = grain * 6.2831853f, near = 0, n = 0;
+    float2 ax = F2(cos(a), sin(a)), ay = F2(-ax.y, ax.x);
     for (int i = 0; i < 8; i++) {
-        float r = sqrt((float(i) + 0.5f) / 8) * 9 / MAP_MM, w = a + float(i) * 2.399963f;
-        float d = depth_at(map, at + F2(cos(w), sin(w)) * r);
+        float2 o = SPOT8[i];
+        float d = depth_at(map, at + (ax * o.x + ay * o.y) * (9 / MAP_MM));
         if (d < z - 0.0012f) { near += d; n += 1; }
     }
     if (n < 0.5f) return 1;
     float wide = clamp((z - near / n) * 1200 * 0.075f, 0.7f, 9.0f) / MAP_MM, sum = 0;
     for (int i = 0; i < 20; i++) {
-        float r = sqrt((float(i) + 0.5f) / 20) * wide, w = a + float(i) * 2.399963f;
-        sum += behind(map, at + F2(cos(w), sin(w)) * r, z - 0.0009f);
+        float2 o = SPOT20[i];
+        sum += behind(map, at + (ax * o.x + ay * o.y) * wide, z - 0.0009f);
     }
     return sum / 20;
 }
@@ -378,6 +382,8 @@ vertex Glass corner_pane(uint i [[vertex_id]], LOOK u [[buffer(1)]], constant ui
 fragment float4 glass(Glass s [[stage_in]], LOOK u [[buffer(1)]], constant uint &k [[buffer(2)]], Picture badge [[texture(0)]], Picture art [[texture(1)]], Picture ink [[texture(2)]]) {
     return pane(u, int(k), s.p, normalize(s.p - u[EYE].xyz), badge, art, ink);
 }
+// a picture that was kept, laid down again
+fragment float4 again(float4 at [[position]], texture2d<float> kept [[texture(0)]]) { return kept.read(uint2(at.xy)); }
 // the finished picture: light to screen values, colours multiplied by their cover as the window server wants them
 vertex float4 corner_all(uint i [[vertex_id]]) { return float4(float2(i & 1, i >> 1) * 4 - 1, 0, 1); }
 fragment float4 finish(float4 at [[position]], texture2d<float> lights [[texture(0)]]) {

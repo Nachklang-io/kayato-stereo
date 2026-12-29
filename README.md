@@ -3,10 +3,10 @@
 **English** · [Deutsch](README.de.md)
 
 A hi-fi stack for the Mac: turntable, equalizer, tuner, CD player, cassette deck, practice player, network player and
-amplifier, drawn like real units and connected like real units. A native macOS app. Version 0.9.10.
+amplifier, drawn like real units and connected like real units. A native macOS app. Version 1.0.0.
 
 **A treat for everybody who misses vinyl: put on not just any copy of an album, but [your own pressing](#put-on-your-pressing), with its
-sleeve, its labels and its sides. New in 0.9.8: [in its colour, too](#coloured-vinyl-and-picture-discs).**
+sleeve, its labels and its sides. And [in its colour, too](#coloured-vinyl-and-picture-discs).**
 
 ![Red with black splatter, blue and white marbled, orange in clear, and a picture disc on the PL-333; album and label are made up for this picture](docs/images/coloured-vinyl.webp)
 
@@ -114,7 +114,7 @@ after a restart; nothing starts by itself.
 
 You need a Mac with Apple silicon and macOS 15 or later.
 
-1. Download `KAYATO-Blood-0.9.10.dmg` from [Releases](../../releases), open it and drag **KAYATO Blood** onto **Applications**.
+1. Download `KAYATO-Blood-1.0.0.dmg` from [Releases](../../releases), open it and drag **KAYATO Blood** onto **Applications**.
 2. The app is signed ad hoc and **not notarised by Apple**. On the first start macOS says that it cannot check the app.
    Choose **Done**, open **System Settings → Privacy & Security**, click **Open Anyway** next to the message about
    KAYATO Blood and confirm. This is needed once per version.
@@ -283,6 +283,7 @@ Pictures without a screen: `KAYATO_TALL=1 KAYATO_ASSETS=$PWD/app/assets build/ka
 The pictures in this file were made like this; the songs in them are invented.
 
 How evenly it runs: `KAYATO_WATCH=1` prints every ten seconds how often the sound ran dry and how far apart the pictures came.
+How long the graphics card works on the turntable: `tools/stage_bench.m`, its first lines say how.
 
 ## Licence
 

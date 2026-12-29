@@ -78,12 +78,15 @@ priv fn stage_files(dir: str, path: str) -> u8 needs { std.sys.Env, std.sys.Fs }
     if dye is .Some(d) { m.ink = if d.see_through() { 2 } else { 1 } }
     m.starts[0] = 2.0; m.starts[1] = 405.0; m.starts[2] = 788.0
     let still = scene.Mesh.new()
-    scene.body(mut still); scene.platter(mut still); scene.controls(mut still, scene.Knobs {})
+    scene.body(mut still); scene.platter(mut still)
     let (yoke, wand, disc) = (scene.Mesh.new(), scene.Mesh.new(), scene.Mesh.new())
     let o = scene.Place.flat(scene.all(0.0))
     scene.yoke(mut yoke, o); scene.wand(mut wand, o)
     if m.record != 0 { scene.disc(mut disc, o, m.record) }
-    let out: [Vec<f32>; 5] = [still.packed(), [], yoke.packed(), disc.packed(), wand.packed()]
+    let knobs = scene.Mesh.new()
+    scene.controls(mut knobs, m.knobs)
+    if m.record == 17 { scene.adapter(mut knobs) } else { scene.puck(mut knobs) }
+    let out: [Vec<f32>; 5] = [still.packed(), knobs.packed(), yoke.packed(), disc.packed(), wand.packed()]
     for i in 0..5u64 { if !keep(path, "mesh${i}", out[i]) { return 1 } }
     if !keep(path, "look", tt.look(m, .Black, 1.0, tt.swing_height())) { return 1 }
     let p = prints(dir)
