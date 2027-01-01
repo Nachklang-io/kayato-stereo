@@ -304,9 +304,33 @@ test "small print is set in the fine faces, which the ui does not enlarge" {
     assert front.font(front.NARROW, 3.2, "Песня").face == front.NARROW
 }
 
-test "COVERS puts the covers at the wall away and back" {
+test "COVERS opens the window with all sleeves and leaves the wall alone" {
+    let (s, _) = new_stack()
+    assert s.show_wall && !s.shelf.open
+    press(mut s, "ttCovers"); assert s.shelf.open && s.show_wall && s.keep().shelf.open
+    s.option(.Wall); assert !s.show_wall && !s.keep().show_wall && s.shelf.open
+}
+
+test "the turntable on the whole screen takes what its keys ask for" {
     let s = Rack.new()
-    assert s.show_wall
-    press(mut s, "ttCovers"); assert !s.show_wall && !s.keep().show_wall
-    press(mut s, "ttCovers"); assert s.show_wall
+    s.whole.open = true
+    assert s.whole_behind() == "design|1"
+    s.touch_whole(5, 5.0)
+    assert s.whole_behind() == "plain|" // no record, no cover
+    s.touch_whole(5, 6.0)
+    assert s.set.show.back == 5 // no picture of one's own yet
+    s.set.show.own = true
+    s.touch_whole(5, 6.0)
+    assert s.whole_behind() == "own|false"
+    s.touch_whole(7, 0.0)
+    assert s.whole_behind() == "own|true" && s.set.show.soft // each has its own switch
+    s.touch_whole(3, 99.0)
+    assert s.set.show.tempo == 20.0
+    let open = s.tt.m.open
+    s.touch_whole(4, 0.0)
+    assert s.tt.m.open != open
+    s.whole.behind = "cover|true|https://a/b.jpg"
+    assert s.whole.wants("https://a/b.jpg") && !s.whole.wants("https://a/c.jpg") && !s.whole.wants("")
+    s.touch_whole(1, 0.0)
+    assert !s.whole.open && !s.whole.wants("https://a/b.jpg")
 }

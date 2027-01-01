@@ -1,0 +1,290 @@
+/// The user's own records and CDs at Discogs. The list lives in memory only and is never shown when it is older than six
+/// hours: Discogs' terms want that. What is kept for good belongs to the user: which album plays for which record.
+namespace archive
+
+/// A record or a CD of the collection. `small` is a 7-inch record.
+@derive(Eq)
+pub struct Owned { id: str, name: str, artist: str, year: u64 = 0, pic: str = "", note: str = "", kind: Kind = Kind.Vinyl, small: bool = false }
+/// All that is there to look at of one of them: its pictures, the front first, and its titles by their places. `id` is a
+/// number at Discogs or a release at MusicBrainz. The front and the back may be there several times, as other scans or
+/// from other sources: all of them are in `fronts` and `backs`, the best first, and only that one is a page.
+@derive(Eq)
+pub struct Opened { id: str, pages: Vec<str> = [], titles: Vec<Cut> = [], fronts: Vec<str> = [], backs: Vec<str> = [],
+    /// What shows the record itself or its labels. Then the release at Discogs, with all its pictures in their order: it
+    /// does not say what they show.
+    media: Vec<str> = [], discogs: str = "", own: Vec<str> = [],
+    /// When it came, by the wall clock: what Discogs has may not be shown for longer than six hours.
+    came: i64 = 0 }
+
+/// How long the list is good, in seconds: it is read anew after `NEW`, taken away after `OLD`, and asked for again after
+/// `RETRY` when nobody answered.
+const NEW: i64 = 18000
+pub const OLD: i64 = 21300
+const RETRY: i64 = 600
+const MOST_PAGES: u64 = 200
+const MOST_PICS: u64 = 24
+
+/// The table between the window and the reader. `came` is the time of the list by the wall clock, 0 when there is none.
+pub struct Stock { on: bool = false, user: str = "",
+    /// It is to be read at once.
+    now: bool = false,
+    list: Vec<Owned> = [], rev: u64 = 0, came: i64 = 0, priv tried: i64 = 0, busy: bool = false, trouble: str = "",
+    /// Those that somebody looks at, by their numbers, and what was found of them.
+    opens: Vec<str> = [], opened: Vec<Opened> = [], quit: bool = false }
+
+pub fn Stock.new() -> Stock { Stock {} }
+
+/// An album's name for a search: without what a source adds to it.
+pub fn bare(name: str) -> str {
+    let end = name.len()
+    for m in [" (", " [", " - "] { let at = std.text.find(name, m) ?? continue; if at > 0 && at < end { end = at } }
+    "${name[0..end]}"
+}
+/// How well an album of this name fits: 3 for sure, 2 and 1 perhaps, 0 not at all.
+pub fn Owned.rate(o: Owned, name: str, artist: str) -> u64 {
+    let (a, b, who, by) = (plain(bare(o.name)), plain(bare(name)), plain(o.artist), plain(artist))
+    if a.is_empty() || b.is_empty() { return 0 }
+    let first = plain(o.first())
+    let same = !who.is_empty() && !by.is_empty() && !first.is_empty() && (who == by || first == by || by.starts_with(first) || who.starts_with(by))
+    // what stands in brackets tells editions apart: with it the album is not another, only perhaps longer
+    if a == b { return if same { 3 } else { 1 } }
+    if same && std.num.min(a.len(), b.len()) > 3 && (a.starts_with(b) || b.starts_with(a)) { 2 } else { 0 }
+}
+/// The first of several artists.
+pub fn Owned.first(o: Owned) -> str {
+    let end = std.text.find(o.artist, ",") ?? o.artist.len()
+    let and = std.text.find(o.artist, " & ") ?? end
+    "${o.artist[0..std.num.min(end, and)]}"
+}
+
+/// The artists as they stand on this sleeve. "Genesis (2)" is the second of that name.
+priv fn credits(x: std.json.Cursor) -> str fails { std.json.Bad } {
+    let out = ""
+    let glue = ""
+    let rows = list(x, "artists")? ?? return out
+    while rows.next_elem()? is .Some(a) {
+        let who = a.opt_str("anv")? ?? ""
+        if who.is_empty() {
+            who = a.opt_str("name")? ?? ""
+            let at = std.text.rfind(who, " (") ?? 0
+            if at > 0 && who.ends_with(")") && is_number("${who[at + 2..who.len() - 1]}") { who = "${who[0..at]}" }
+        }
+        if who.is_empty() { continue }
+        out.push(glue); out.push(who)
+        let join = "${std.text.trim(a.opt_str("join")? ?? "")}"
+        glue = if join.is_empty() || join == "," { ", " } else { " ${join} " }
+    }
+    out
+}
+/// Reads a page of a collection: what is on vinyl or on a CD.
+pub fn read_owned(text: [u8], mut out: Vec<Owned>, mut seen: Set<str>) fails { std.json.Bad } {
+    let rows = list(std.json.Cursor.new(text), "releases")? ?? return
+    while rows.next_elem()? is .Some(r) {
+        let x = r.opt_field("basic_information")? ?? continue
+        if !is_there(x) { continue }
+        let id = "${x.opt_u64("id")? ?? 0}"
+        if id == "0" { continue }
+        let (vinyl, disc) = (false, false)
+        let (words, dye): (Vec<str>, str) = ([], "")
+        if list(x, "formats")? is .Some(l) { let forms = l; while forms.next_elem()? is .Some(f) {
+            let name = f.opt_str("name")? ?? ""
+            if name == "Vinyl" { vinyl = true; if list(f, "descriptions")? is .Some(d) { let w = d; while w.next_elem()? is .Some(y) { words.push(y.as_str()?) } } }
+            if name.starts_with("CD") || name == "SACD" { disc = true }
+            if dye.is_empty() { dye = dye_in(f)? }
+        } }
+        if !vinyl && !disc { continue }
+        let pic = ""
+        for k in ["cover_image", "thumb"] { if pic.is_empty() { let p = x.opt_str(k)? ?? ""; if is_discogs(p) { pic = move p } } }
+        // who has a record twice sees it once
+        if !seen.insert(id.clone()) { continue }
+        out.push(Owned { id, name: x.opt_str("title")? ?? "", artist: credits(x)?, year: x.opt_u64("year")? ?? 0, pic, note: dye, kind: if vinyl { .Vinyl } else { .Disc }, small: vinyl && form_in(words).starts_with("7/") })
+    }
+}
+/// Reads the titles of a release with their places, as Discogs names them.
+pub fn read_titles(text: [u8]) -> Vec<Cut> fails { std.json.Bad } {
+    let out: Vec<Cut> = []
+    let rows = list(std.json.Cursor.new(text), "tracklist")? ?? return out
+    while rows.next_elem()? is .Some(t) {
+        if (t.opt_str("type_")? ?? "track") == "heading" { continue }
+        out.push(Cut { side: t.opt_str("position")? ?? "", name: t.opt_str("title")? ?? "", secs: read_time(t.opt_str("duration")? ?? "") })
+    }
+    out
+}
+/// The releases at MusicBrainz that name an address, which is that of one pressing at Discogs.
+pub fn read_links(text: [u8]) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    let rows = list(std.json.Cursor.new(text), "relations")? ?? return out
+    while rows.next_elem()? is .Some(r) { if r.opt_field("release")? is .Some(x) { if is_there(x) { let id = x.str_or("id", "")?; if is_id(id) && !out.contains(id) { out.push(id) } } } }
+    out
+}
+/// All scans that show nothing but this side of the sleeve; those that are not trimmed or carry a mark come last.
+priv fn scans(pics: Vec<Pic>, side: str) -> Vec<str> {
+    let (out, rest): (Vec<str>, Vec<str>) = ([], [])
+    for p in pics {
+        let alone = p.is(side)
+        for t in p.types { if t != side && t != "Raw/Unedited" && t != "Watermark" { alone = false } }
+        if alone { if p.rough() { rest.push(p.at.clone()) } else { out.push(p.at.clone()) } }
+    }
+    for p in rest { out.push(p.clone()) }
+    out
+}
+/// All pictures of a release, when its front is among them: that one first, then the back, then the others.
+pub fn opened_from(id: str, pics: Vec<Pic>) -> Opened {
+    let o = Opened { id: id.clone(), fronts: scans(pics, "Front"), backs: scans(pics, "Back") }
+    for rough in [false, true] { for p in pics { if p.rough() == rough && p.is("Medium") && !p.is("Matrix/Runout") { o.media.push(p.at.clone()) } } }
+    // a front that shows more than the front
+    if o.fronts.is_empty() { for p in pics { if o.fronts.is_empty() && p.is("Front") && !p.rough() { o.fronts.push(p.at.clone()) } } }
+    if o.fronts.is_empty() { return Opened { id: id.clone(), media: o.media.clone() } }
+    o.pages.push(o.fronts[0].clone())
+    if !o.backs.is_empty() { o.pages.push(o.backs[0].clone()) }
+    for p in pics { if !p.rough() && o.pages.len() < MOST_PICS && !o.fronts.contains(p.at) && !o.backs.contains(p.at) { o.pages.push(p.at.clone()) } }
+    o
+}
+/// What Discogs has of a release.
+priv fn opened_own(id: str, f: Found) -> Opened {
+    let o = Opened { id: id.clone(), discogs: id.clone() }
+    for p in f.pics { if o.own.len() < MOST_PICS { o.own.push(p.clone()) } }
+    o.pages = o.own.clone()
+    if !o.own.is_empty() { o.fronts.push(o.own[0].clone()) }
+    o
+}
+/// Adds the sleeve of another release of the same pressing, or of another source, as further versions.
+pub fn Opened.join(mut o: Opened, more: Opened) {
+    if o.pages.is_empty() { o.pages = more.pages.clone() }
+    for p in more.fronts { if !o.fronts.contains(p) { o.fronts.push(p.clone()) } }
+    for p in more.media { if !o.media.contains(p) { o.media.push(p.clone()) } }
+    if o.own.is_empty() { o.own = more.own.clone(); o.discogs = more.discogs.clone() }
+    for p in more.backs { if !o.backs.contains(p) { o.backs.push(p.clone()) } }
+}
+/// The address of the picture as it was scanned, which may be many times as large; empty when there is no other.
+pub fn original(at: str) -> str {
+    if !is_address(at) || !at.ends_with(".jpg") { return "" }
+    for size in ["-1200.jpg", "-500.jpg", "-250.jpg"] { if at.ends_with(size) { return "${at[0..at.len() - size.len()]}.jpg" } }
+    ""
+}
+/// Who shows this picture, to be written beside it; empty when it is a file of the user's own.
+pub fn source(at: str) -> str { if is_address(at) { "Cover Art Archive" } else if is_discogs(at) { "Discogs" } else if at.starts_with("https://i.scdn.co/") { "Spotify" } else { "" } }
+
+/// Where a question to Discogs went wrong.
+priv enum Wrong { Away, Key, None }
+/// Asks once more when the server is busy.
+priv fn ask_own(desk: std.sync.Shared<std.sync.Mutex<Desk>>, path: str) -> Vec<u8> needs { host.Sys, std.sys.Clock } fails { Wrong } {
+    for i in 0..3u64 {
+        wait_turn(desk, 1)
+        let r = host.ask_discogs(path)
+        if r.status == 200 { return r.body.clone() }
+        if r.status == 404 { fail Wrong.None }
+        if r.status == 401 || r.status == 403 { fail Wrong.Key }
+        if r.status == 0 { break }
+        std.sys.Clock.sleep(std.time.millis(4000 * (i.to_i64() + 1)))
+    }
+    fail Wrong.Away
+}
+priv fn wall_clock() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000000 }
+
+/// Reads the whole list, the newest first. What is there after each page is shown at once when nothing was there before.
+priv fn read_all(stock: std.sync.Shared<std.sync.Mutex<Stock>>, desk: std.sync.Shared<std.sync.Mutex<Desk>>, user: str) -> bool needs { host.Sys, std.sys.Clock } fails { Wrong } {
+    let who = user.clone()
+    if who.is_empty() {
+        let text = ask_own(desk, "oauth/identity")?
+        who = std.json.Cursor.new(text).str_or("username", "") catch { _ => "" }
+    }
+    if who.is_empty() { fail Wrong.None }
+    let (all, seen): (Vec<Owned>, Set<str>) = ([], Set.new())
+    let (page, last): (u64, u64) = (1, 1)
+    let empty = std.sync.Shared.with_mutex(stock) { mut d => d.list.is_empty() }
+    while page <= last {
+        let text = ask_own(desk, "users/${escape(who)}/collection/folders/0/releases?per_page=100&page=${page}&sort=added&sort_order=desc")?
+        read_owned(text, mut all, mut seen) catch { _ => fail Wrong.Away }
+        last = std.num.min(MOST_PAGES, read_pages(text) catch { _ => 1 })
+        page += 1
+        let stop = false
+        std.sync.Shared.with_mutex(stock) { mut d =>
+            // somebody has changed the settings meanwhile
+            stop = d.quit || !d.on || d.user != user
+            if !stop && (empty || page > last) { d.list = all.clone(); d.rev += 1; d.came = wall_clock() }
+        }
+        if stop { return false }
+        look_at(stock, desk)
+    }
+    true
+}
+/// Serves those who look at a record: first what Discogs has, which is there at once, then the pictures of the Cover Art
+/// Archive if it has exactly this pressing, for they are larger. A release at MusicBrainz is looked up there alone.
+priv fn look_at(stock: std.sync.Shared<std.sync.Mutex<Stock>>, desk: std.sync.Shared<std.sync.Mutex<Desk>>) needs { host.Sys, std.sys.Clock } {
+    loop {
+        let id = ""
+        std.sync.Shared.with_mutex(stock) { mut d => if d.quit { d.opens = [] }; if !d.opens.is_empty() { id = d.opens.remove(0) catch { _ => return } } }
+        if id.is_empty() { return }
+        if is_id(id) {
+            let more = get("${CAA}/release/${id}/") catch { _ => [] }
+            let o = opened_from(id, read_pictures(more) catch { _ => [] })
+            std.sync.Shared.with_mutex(stock) { mut d => d.opened.push(o.clone()) }
+            if host.Sys.token_has(2) == 0 { continue }
+            // the same pressing at Discogs, when the release names it
+            wait_turn(desk, 0)
+            let about = get("${MB}/release/${id}?inc=url-rels&fmt=json") catch { _ => [] }
+            let no = (read_about(about) catch { _ => ("", "") }).1
+            if !is_number(no) { continue }
+            let theirs = ask_own(desk, "releases/${no}") catch { _ => [] }
+            o.join(opened_own(no, read_found(theirs) catch { _ => Found { id: "" } }))
+            std.sync.Shared.with_mutex(stock) { mut d => d.opened.push(o.clone()) }
+            continue
+        }
+        if !is_number(id) { continue }
+        let text = ask_own(desk, "releases/${id}") catch { _ => [] }
+        let f = read_found(text) catch { _ => Found { id: "" } }
+        let titles = read_titles(text) catch { _ => [] }
+        let own = opened_own(id, f)
+        own.titles = titles.clone()
+        std.sync.Shared.with_mutex(stock) { mut d => d.opened.push(own.clone()) }
+        wait_turn(desk, 0)
+        let link = get("${MB}/url?resource=${escape("https://www.discogs.com/release/${id}")}&inc=release-rels&fmt=json") catch { _ => [] }
+        let same = read_links(link) catch { _ => [] }
+        let theirs = Opened { id: id.clone(), titles: titles.clone() }
+        for i in 0..std.num.min(3, same.len()) {
+            let more = get("${CAA}/release/${same[i]}/") catch { _ => [] }
+            theirs.join(opened_from(id, read_pictures(more) catch { _ => [] }))
+        }
+        if theirs.pages.is_empty() { continue }
+        theirs.join(own)
+        std.sync.Shared.with_mutex(stock) { mut d => d.opened.push(theirs.clone()) }
+    }
+}
+/// Reads the collection when it is time for it, until the program ends. `desk` holds the pace that Discogs and
+/// MusicBrainz ask for, together with the other helpers.
+pub fn help_stock(stock: std.sync.Shared<std.sync.Mutex<Stock>>, desk: std.sync.Shared<std.sync.Mutex<Desk>>) needs { host.Sys, std.sys.Clock } {
+    loop {
+        let (quit, due): (bool, bool) = (false, false)
+        let user = ""
+        let time = wall_clock()
+        let key = host.Sys.token_has(2) != 0
+        std.sync.Shared.with_mutex(stock) { mut d =>
+            quit = d.quit
+            // also when the clock was set back
+            let age = if d.came == 0 { OLD } else if time < d.came { OLD } else { time - d.came }
+            if !d.list.is_empty() && (age >= OLD || !d.on || !key) { d.list = []; d.came = 0; d.rev += 1 }
+            due = d.on && key && (d.now || (age >= NEW && (time < d.tried || time - d.tried >= RETRY)))
+            if d.on && !key { d.trouble = "A Discogs key is needed for this" }
+            if due { d.now = false; d.busy = true; d.tried = time; user = d.user.clone() }
+        }
+        if quit { return }
+        if due {
+            let said = ""
+            let whole = read_all(stock, desk, user) catch { e => { said = match e { .Away => "Discogs does not answer", .Key => "Discogs refuses the key", .None => "Discogs does not know this user" }; false } }
+            std.sync.Shared.with_mutex(stock) { mut d =>
+                d.busy = false; d.trouble = said.clone(); d.rev += 1
+                // the settings were changed on the way: then it begins anew
+                if !whole && said.is_empty() { d.tried = 0; d.list = []; d.came = 0 }
+            }
+        }
+        look_at(stock, desk)
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+}
+/// One try at a small picture; an empty answer when it does not come.
+pub fn quick(at: str) -> Vec<u8> needs { host.Sys } {
+    if !is_discogs(at) && !at.starts_with("https://i.scdn.co/") && !is_address(at) && !at.starts_with("https://") { return [] }
+    for _ in 0..2u64 { let r = host.fetch("GET", at, "", "", ""); if r.status == 200 { return r.body.clone() }; if r.status == 404 || r.status == 403 { break } }
+    []
+}

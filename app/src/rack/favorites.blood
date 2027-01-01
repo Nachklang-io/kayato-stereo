@@ -21,7 +21,7 @@ priv fn track_id(uri: str) -> str { if uri.starts_with("spotify:track:") { "${ur
 
 pub fn Rack.is_favorite(s: Rack, kind: str, id: str) -> bool { for f in s.set.favorites { if f.kind == kind && f.id == id { return true } }; false }
 /// Puts it at the end of its list, or takes it out.
-priv fn Rack.mark_favorite(mut s: Rack, move f: setup.Favorite) {
+fn Rack.mark_favorite(mut s: Rack, move f: setup.Favorite) {
     if f.id.is_empty() || !(f.kind == "album" || f.kind == "playlist" || f.kind == "track") { return }
     for i in 0..s.set.favorites.len() {
         if s.set.favorites[i].kind != f.kind || s.set.favorites[i].id != f.id { continue }
@@ -77,6 +77,14 @@ priv fn sort_name(name: str) -> str {
     out
 }
 
+/// Gets a favorite for a unit.
+fn Rack.fetch_favorite(mut s: Rack, f: setup.Favorite, unit: front.Unit) {
+    let k = spotify.Kind.of(f.kind) ?? return
+    let song: Option<spotify.Media> = if k == .Track { .Some(spotify.Media { name: f.name.clone(), artist: f.artist.clone(), cover: f.cover.clone(), songs: [spotify.Song { title: if f.artist.is_empty() { f.name.clone() } else { "${f.name} – ${f.artist}" }, uri: "spotify:track:${f.id}", secs: f.secs }] }) } else { .None }
+    s.music.coming = true
+    s.music.asks.push(.Fetch { entry: spotify.Entry { kind: k, id: f.id.clone(), name: f.name.clone(), song: move song }, unit })
+}
+
 pub fn Rack.favor(mut s: Rack, act: Fav) {
     let kind = s.music.kind.word().clone()
     let list = s.favorites_of(kind)
@@ -86,10 +94,7 @@ pub fn Rack.favor(mut s: Rack, act: Fav) {
         .Play { i } => {
             if i >= list.len() || s.music.coming { return }
             let f = s.set.favorites[list[i]].clone()
-            let k = spotify.Kind.of(f.kind) ?? return
-            let song: Option<spotify.Media> = if k == .Track { .Some(spotify.Media { name: f.name.clone(), artist: f.artist.clone(), cover: f.cover.clone(), songs: [spotify.Song { title: if f.artist.is_empty() { f.name.clone() } else { "${f.name} – ${f.artist}" }, uri: "spotify:track:${f.id}", secs: f.secs }] }) } else { .None }
-            s.music.coming = true
-            s.music.asks.push(.Fetch { entry: spotify.Entry { kind: k, id: f.id.clone(), name: f.name.clone(), song: move song }, unit: s.music.unit })
+            s.fetch_favorite(f, s.music.unit)
         },
         .Move { i, down } => {
             // two neighbours of the same kind change places; the other kinds between them stay where they are
@@ -103,7 +108,7 @@ pub fn Rack.favor(mut s: Rack, act: Fav) {
         .Mark { i } => {
             if i >= s.music.entries.len() { return }
             let e = s.music.entries[i].clone()
-            let f = setup.Favorite { kind: e.kind.word().clone(), id: e.id.clone(), name: e.name.clone(), artist: if e.kind == .Album { e.sub.clone() } else { "" } }
+            let f = setup.Favorite { kind: e.kind.word().clone(), id: e.id.clone(), name: e.name.clone(), artist: if e.kind == .Album { e.sub.clone() } else { "" }, cover: e.cover.clone() }
             if e.song is .Some(m) { f.artist = m.artist.clone(); f.cover = m.cover.clone(); if !m.songs.is_empty() { f.secs = m.songs[0].secs; f.id = track_id(m.songs[0].uri) } }
             s.mark_favorite(move f)
         },

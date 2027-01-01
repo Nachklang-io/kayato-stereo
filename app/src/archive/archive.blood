@@ -131,9 +131,9 @@ pub fn Release.is_a(r: Release, k: Kind) -> bool { match k { .Vinyl => r.vinyl >
 /// A picture of a release.
 @derive(Eq)
 pub struct Pic { types: Vec<str>, comment: str, at: str }
-priv fn Pic.is(p: Pic, t: str) -> bool { p.types.contains(t) }
+fn Pic.is(p: Pic, t: str) -> bool { p.types.contains(t) }
 /// Scans that are not trimmed or carry somebody's mark.
-priv fn Pic.rough(p: Pic) -> bool { p.is("Raw/Unedited") || p.is("Watermark") }
+fn Pic.rough(p: Pic) -> bool { p.is("Raw/Unedited") || p.is("Watermark") }
 
 /// A title on a side: the side's letters with the number of the record, its name and length.
 @derive(Eq)

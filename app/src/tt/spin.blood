@@ -1,0 +1,223 @@
+/// The turntable in the hand, on the whole screen: it can be turned about every axis, and it turns by itself as a show.
+/// The eye and the light stay where they are. All of it is plain numbers; directions are those of the room.
+namespace tt
+
+/// Who turns it.
+@derive(Copy, Eq)
+pub enum Who { Hand, Left, Right, Any }
+pub fn Who.of(i: u64) -> Who { match i { 0 => .Hand, 1 => .Left, 3 => .Any, _ => .Right } }
+/// Turns a minute of the show: the least, the most, and at first.
+pub const TEMPO: [f32; 3] = [1.0, 20.0, 5.0]
+
+/// What the hand did since the last picture: how far it went in pixels, how far two fingers turned (to the left, in radians) and by
+/// how much they enlarged, whether it still holds the model, and whether it asks for the usual view.
+@derive(Copy)
+pub struct Hand { x: f32 = 0.0, y: f32 = 0.0, twist: f32 = 0.0, zoom: f32 = 1.0, holds: bool = false, home: bool = false }
+
+/// From how high above the eye looks at it, in degrees.
+const ABOVE: f32 = 24.0
+/// Seconds in which a swing dies down to a third, and in which the show takes over.
+const COAST: f32 = 0.45
+const TAKE: f32 = 0.55
+
+@derive(Copy)
+pub struct Spin {
+    /// How the model stands in the room: a quaternion x, y, z, w.
+    priv q: [f32; 4] = [0.0, 0.0, 0.0, 1.0],
+    /// How fast it turns, in radians a second about the room's axes.
+    priv turn: simd<f32, 4> = scene.all(0.0),
+    /// The axis of the show that goes about all of them, for how long still, and the chance behind it.
+    priv axis: simd<f32, 4> = scene.v3(0.0, 1.0, 0.0),
+    priv left: f32 = 0.0,
+    priv seed: u64 = 2463534242,
+    priv zoom: f32 = 1.0,
+    /// Pixels a millimetre; 0 until the first picture.
+    priv fit: f32 = 0.0,
+    priv home: bool = false,
+}
+
+/// A turn about `v` by its length.
+priv fn turn_of(v: simd<f32, 4>) -> [f32; 4] {
+    let a = std.f32.sqrt(scene.dot(v, v))
+    if a < 0.0000001 { return [0.0, 0.0, 0.0, 1.0] }
+    let (s, c) = std.f32.sin_cos(a * 0.5)
+    let n = v * scene.all(s / a)
+    [scene.x_of(n), scene.y_of(n), scene.z_of(n), c]
+}
+/// First `b`, then `a`; kept at length one.
+priv fn after(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    let q: [f32; 4] = [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ]
+    let l = std.f32.sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3])
+    [q[0] / l, q[1] / l, q[2] / l, q[3] / l]
+}
+/// Brings a direction of the model into the room.
+priv fn put(q: [f32; 4], v: simd<f32, 4>) -> simd<f32, 4> {
+    let n = scene.v3(q[0], q[1], q[2])
+    let t = scene.cross(n, v) * scene.all(2.0)
+    v + t * scene.all(q[3]) + scene.cross(n, t)
+}
+/// The turn that is left to the usual stand, about the nearer way.
+priv fn back_home(q: [f32; 4]) -> simd<f32, 4> {
+    let side: f32 = if q[3] < 0.0 { -1.0 } else { 1.0 }
+    let n = scene.v3(q[0], q[1], q[2]) * scene.all(side)
+    let s = std.f32.sqrt(scene.dot(n, n))
+    if s < 0.00001 { return scene.all(0.0) }
+    n * scene.all(-2.0 * std.f32.atan2(s, q[3] * side) / s)
+}
+
+/// Turned from the usual stand by degrees about the room's axes, one after the other; for pictures.
+pub fn Spin.turned(x: f32, y: f32, z: f32) -> Spin {
+    let k: f32 = 0.017453293
+    Spin { q: after(turn_of(scene.v3(0.0, 0.0, z * k)), after(turn_of(scene.v3(x * k, 0.0, 0.0)), turn_of(scene.v3(0.0, y * k, 0.0)))) }
+}
+/// A direction of the room as the model sees it.
+pub fn Spin.seen(s: Spin, v: simd<f32, 4>) -> simd<f32, 4> { put([0.0 - s.q[0], 0.0 - s.q[1], 0.0 - s.q[2], s.q[3]], v) }
+/// A direction of the model as it stands in the room.
+pub fn Spin.stands(s: Spin, v: simd<f32, 4>) -> simd<f32, 4> { put(s.q, v) }
+/// Nothing turns any more, and nothing shall.
+pub fn Spin.rests(s: Spin, way: Who) -> bool { way == .Hand && !s.home && scene.dot(s.turn, s.turn) < 0.000004 }
+
+priv fn Spin.chance(mut s: Spin) -> f32 {
+    s.seed = (s.seed * 48271) % 2147483647
+    s.seed.to_f32() / 2147483647.0
+}
+/// Another axis, any one on the ball.
+priv fn Spin.other_axis(mut s: Spin, tempo: f32) {
+    let z = s.chance() * 2.0 - 1.0
+    let (b, a) = std.f32.sin_cos(s.chance() * 6.2831855)
+    let r = std.f32.sqrt(std.num.max(0.0, 1.0 - z * z))
+    s.axis = scene.v3(r * a, z, r * b)
+    s.left = (2.5 + 3.0 * s.chance()) * std.num.min(3.0, 5.0 / std.num.max(TEMPO[0], tempo) + 0.5) // slow ones stay longer
+}
+
+/// Moves on by `dt` seconds. `tempo` is in turns a minute, `wide` the picture's width in pixels.
+pub fn Spin.step(mut s: Spin, dt: f32, way: Who, tempo: f32, hand: Hand, wide: f32) {
+    if dt <= 0.0 { return }
+    s.zoom = std.num.clamp(s.zoom * hand.zoom, 0.6, 2.5)
+    let (sn, cs) = std.f32.sin_cos(ABOVE * 0.017453293)
+    let (up, to_eye) = (scene.v3(0.0, cs, 0.0 - sn), scene.v3(0.0, sn, cs))
+    if hand.home { s.home = true }
+    // the point under the finger goes with it: half the picture's width is half a turn
+    let k = 6.2831855 / std.num.max(1.0, wide)
+    let by = up * scene.all(hand.x * k) + scene.v3(hand.y * k, 0.0, 0.0) + to_eye * scene.all(hand.twist)
+    if hand.holds || scene.dot(by, by) > 0.0 {
+        s.q = after(turn_of(by), s.q)
+        s.home = false
+        // how fast the hand is, over its last moments: with that the model goes on when it is let go
+        s.turn = s.turn + (by * scene.all(1.0 / dt) - s.turn) * scene.all(1.0 - std.f32.exp(0.0 - dt / 0.05))
+        return
+    }
+    let fast = std.num.clamp(tempo, TEMPO[0], TEMPO[1]) * 0.10471976
+    let (want, soft): (simd<f32, 4>, f32) = if s.home { (back_home(s.q) * scene.all(3.5), 0.12) } else {
+        match way {
+            .Hand => (scene.all(0.0), COAST),
+            .Left | .Right => {
+                // about the turntable's own upright axis, which meanwhile rights itself
+                let own = s.stands(scene.v3(0.0, 1.0, 0.0))
+                let lean = scene.cross(own, scene.v3(0.0, 1.0, 0.0))
+                let l = std.f32.sqrt(scene.dot(lean, lean))
+                let far = std.f32.atan2(l, scene.y_of(own))
+                // upside down every way is as near: over the side that the eye sees
+                let about = if l > 0.001 { lean * scene.all(1.0 / l) } else { scene.v3(1.0, 0.0, 0.0) }
+                (own * scene.all(if way == .Right { fast } else { 0.0 - fast }) + about * scene.all(std.num.min(1.6, far * 1.4)), TAKE)
+            },
+            .Any => {
+                s.left -= dt
+                if s.left <= 0.0 { s.other_axis(tempo) }
+                (s.axis * scene.all(fast), TAKE)
+            },
+        }
+    }
+    s.turn = s.turn + (want - s.turn) * scene.all(1.0 - std.f32.exp(0.0 - dt / soft))
+    s.q = after(turn_of(s.turn * scene.all(dt)), s.q)
+    if s.home { let rest = back_home(s.q); if scene.dot(rest, rest) < 0.00002 { s.home = false; if way == .Hand { s.turn = scene.all(0.0) } } }
+}
+
+/// The eye as the model sees it, in a picture of `w` by `h` pixels; `lid` is how far the cover is open, 0 to 1.
+pub fn Spin.lens(mut s: Spin, dt: f32, way: Who, lid: f32, w: f32, h: f32) -> scene.Lens {
+    // the middle of what is there, and the ball round it; standing upright it needs less height
+    let mid = scene.v3(scene.WIDE * 0.5, 2.0 + 93.0 * lid, 170.0 - 10.0 * lid)
+    let ball = (276.0 + 36.0 * lid) * 1.06
+    let (across, high) = if way == .Left || way == .Right { (303.0f32, 172.0 + 130.0 * lid) } else { (ball, ball) }
+    let want = std.num.min(w * 0.47 / across, h * 0.42 / high)
+    s.fit = if s.fit == 0.0 { want } else { s.fit + (want - s.fit) * (1.0 - std.f32.exp(0.0 - dt * 2.5)) }
+    let (sn, cs) = std.f32.sin_cos(ABOVE * 0.017453293)
+    let ahead = s.seen(scene.v3(0.0, 0.0 - sn, 0.0 - cs))
+    scene.Lens { eye: mid - ahead * scene.all(scene.FAR), right: s.seen(scene.v3(1.0, 0.0, 0.0)), up: s.seen(scene.v3(0.0, cs, 0.0 - sn)), ahead,
+        cx: w * 0.5, cy: h * 0.46, k: s.fit * s.zoom }
+}
+
+priv fn near_to(a: simd<f32, 4>, x: f32, y: f32, z: f32, off: f32) -> bool { let d = a - scene.v3(x, y, z); scene.dot(d, d) < off * off }
+
+test "a finger turns the model by half a turn over half the picture, and it coasts out" {
+    let s = Spin {}
+    for _ in 0..50u64 { s.step(0.01, .Hand, 5.0, Hand { x: 10.0, holds: true }, 2000.0) }
+    // 500 of 2000 pixels to the right: the front looks to the right, seen along the picture's own axis
+    let front = s.stands(scene.v3(1.0, 0.0, 0.0))
+    assert scene.dot(front, scene.v3(1.0, 0.0, 0.0)) < 0.01
+    assert !s.rests(.Hand)
+    let before = s.stands(scene.v3(1.0, 0.0, 0.0))
+    for _ in 0..20u64 { s.step(0.01, .Hand, 5.0, Hand {}, 2000.0) }
+    let d = s.stands(scene.v3(1.0, 0.0, 0.0)) - before
+    assert scene.dot(d, d) > 0.1
+    for _ in 0..400u64 { s.step(0.01, .Hand, 5.0, Hand {}, 2000.0) }
+    assert s.rests(.Hand)
+    // and the way back
+    s.step(0.01, .Hand, 5.0, Hand { home: true }, 2000.0)
+    for _ in 0..400u64 { s.step(0.01, .Hand, 5.0, Hand {}, 2000.0) }
+    assert near_to(s.stands(scene.v3(1.0, 0.0, 0.0)), 1.0, 0.0, 0.0, 0.01) && s.rests(.Hand)
+}
+test "the show keeps its speed, turns to its side and rights the model" {
+    for way in [Who.Left, Who.Right] {
+        let s = Spin {}
+        for _ in 0..100u64 { s.step(0.01, way, 10.0, Hand {}, 2000.0) }
+        let front = s.stands(scene.v3(0.0, 0.0, 1.0))
+        assert if way == .Left { scene.x_of(front) < -0.2 } else { scene.x_of(front) > 0.2 }
+        // thrown about by the hand it comes upright again and goes on
+        for _ in 0..40u64 { s.step(0.01, way, 10.0, Hand { y: 24.0, x: 3.0, holds: true }, 2000.0) }
+        assert scene.y_of(s.stands(scene.v3(0.0, 1.0, 0.0))) < 0.3
+        for _ in 0..900u64 { s.step(0.01, way, 10.0, Hand {}, 2000.0) }
+        assert scene.y_of(s.stands(scene.v3(0.0, 1.0, 0.0))) > 0.999
+        // ten turns a minute: a quarter in a second and a half
+        let a = s.stands(scene.v3(0.0, 0.0, 1.0))
+        for _ in 0..150u64 { s.step(0.01, way, 10.0, Hand {}, 2000.0) }
+        assert std.f32.abs(scene.dot(a, s.stands(scene.v3(0.0, 0.0, 1.0)))) < 0.03
+    }
+}
+test "the show about all axes never jerks, never stops for long and shows the underside" {
+    let s = Spin {}
+    let (most, low): (f32, f32) = (0.0, 1.0)
+    for i in 0..12000u64 {
+        let was = s.turn
+        s.step(0.01, .Any, 20.0, Hand {}, 2000.0)
+        let d = s.turn - was
+        most = std.num.max(most, std.f32.sqrt(scene.dot(d, d)))
+        low = std.num.min(low, scene.y_of(s.stands(scene.v3(0.0, 1.0, 0.0))))
+        assert std.f32.abs(s.q[0] * s.q[0] + s.q[1] * s.q[1] + s.q[2] * s.q[2] + s.q[3] * s.q[3] - 1.0) < 0.001
+    }
+    assert most < 0.08 && low < -0.8
+}
+test "the model stays inside the picture, however it is turned" {
+    for way in [Who.Left, Who.Any] {
+        for lid in [0.0f32, 1.0f32] {
+            let s = Spin {}
+            for _ in 0..1500u64 {
+                s.step(0.03, way, 20.0, Hand {}, 1600.0)
+                let l = s.lens(0.03, way, lid, 1600.0, 1000.0)
+                let all: Vec<simd<f32, 4>> = [scene.v3(0.0, -42.0, 0.0), scene.v3(scene.WIDE, -42.0, 0.0), scene.v3(0.0, -27.0, scene.DEEP), scene.v3(scene.WIDE, -27.0, scene.DEEP)]
+                for p in scene.panes(scene.LID_OPEN * lid) { all.push(p.at); all.push(p.at + p.u * scene.all(p.long)); all.push(p.at + p.w * scene.all(p.wide)) }
+                for p in all {
+                    let r = p - l.eye
+                    let q = scene.FAR / scene.dot(r, l.ahead) * l.k
+                    let (x, y) = (l.cx + scene.dot(r, l.right) * q, l.cy - scene.dot(r, l.up) * q)
+                    assert x > 0.0 && x < 1600.0 && y > 0.0 && y < 1000.0
+                }
+            }
+        }
+    }
+}

@@ -251,7 +251,7 @@ pub fn Motion.frame(m: Motion) -> scene.Frame {
     let edge = edge_at(m.lid)
     // down to the ground the feet stand on: exactly there the next unit begins, with no gap
     let f = scene.Frame { w: WIDE, h: 0.0, edge, res: 2.0 }
-    let (_, ground) = scene.spot(m.eye(), f, scene.v3(scene.WIDE * 0.5, 0.0 - scene.FRONT - scene.FEET, scene.DEEP - scene.FOOT_IN))
+    let (_, ground) = scene.spot(m.eye(), f, scene.v3(scene.WIDE * 0.5, scene.GROUND, scene.DEEP - scene.FOOT_IN))
     scene.Frame { h: std.f32.floor(ground - 0.5), ..f }
 }
 /// The same view in a frame that is `high` points high and ends at the same ground.

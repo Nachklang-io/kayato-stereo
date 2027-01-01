@@ -265,7 +265,7 @@ priv fn colour(p: simd<f32, 4>, n0: simd<f32, 4>, see: simd<f32, 4>, skin: Skin,
         }
     }
     if skin == .Sticker && y_of(n) > 0.9 {
-        base = prints.sticker.at((x_of(p) - ARM_X + 20.5) / 41.0, (z_of(p) - ARM_Z - STICK_Z + 12.0) / 24.0) * all(0.8)
+        base = prints.sticker.at((x_of(p) - ARM_X + 20.5) / 70.0, (z_of(p) - ARM_Z - STICK_Z + 12.0) / 46.0) * all(0.8)
     }
     if skin == .Strip && y_of(n) > 0.9 {
         // the picture holds the strip and, below it, the keys beside the arm at ten pixels a millimetre
@@ -297,24 +297,35 @@ priv fn colour(p: simd<f32, 4>, n0: simd<f32, 4>, see: simd<f32, 4>, skin: Skin,
     dull + mirror * shine * all(0.45 + 0.55 * light) + extra
 }
 
-/// One pane of the dust cover: a corner, two sides, and which way it faces.
+/// One pane of the dust cover: a corner, two sides, and which way it faces. Its ends draw in by `first` and `last`
+/// for every millimetre along `w`, since the walls lean in towards the top.
 @derive(Copy)
-pub struct Pane { at: simd<f32, 4>, u: simd<f32, 4>, w: simd<f32, 4>, long: f32, wide: f32, n: simd<f32, 4> }
+pub struct Pane { at: simd<f32, 4>, u: simd<f32, 4>, w: simd<f32, 4>, long: f32, wide: f32, n: simd<f32, 4>, first: f32 = 0.0, last: f32 = 0.0 }
+
+/// A wall of the cover that faces `out` and leans the other way by `lean`. Its two ends draw in by `first` and `last`.
+priv fn wall(at: simd<f32, 4>, u: simd<f32, 4>, long: f32, out: simd<f32, 4>, up: simd<f32, 4>, lean: f32, first: f32, last: f32) -> Pane {
+    let wide = std.f32.sqrt(LID * LID + lean * lean)
+    let (c, s) = (LID / wide, lean / wide)
+    Pane { at, u, w: up * all(c) - out * all(s), long, wide, n: out * all(c) + up * all(s), first: first / wide, last: last / wide }
+}
+
+/// The cover's own frame: the lower corner at the hinge, across, up out of its top, and from the hinge to its front edge.
+pub fn lid_at(lid: f32) -> Place {
+    let (s, c) = std.f32.sin_cos(lid * 0.017453293)
+    Place { at: v3(LID_IN, 0.3, 0.6), ex: v3(1.0, 0.0, 0.0), ey: v3(0.0, c, 0.0 - s), ez: v3(0.0, s, c) }
+}
 
 pub fn panes(lid: f32) -> [Pane; 5] {
-    let (s, c) = std.f32.sin_cos(lid * 0.017453293)
-    // the cover's own axes: right, from the hinge to its front edge, and up out of its top
-    let ex = v3(1.0, 0.0, 0.0)
-    let run = v3(0.0, s, c)
-    let up = v3(0.0, c, 0.0 - s)
-    let o = v3(0.6, 0.3, 0.6)
-    let (long, deep) = (WIDE - 1.2, DEEP - STRIP - 1.6)
+    let l = lid_at(lid)
+    let (o, ex, up, run) = (l.at, l.ex, l.ey, l.ez)
+    let (long, deep) = (WIDE - 2.0 * LID_IN, DEEP - STRIP - 1.6)
+    let (right, ahead) = (ex * all(long), run * all(deep))
     [
-        Pane { at: o + up * all(LID), u: ex, w: run, long, wide: deep, n: up },
-        Pane { at: o + run * all(deep), u: ex, w: up, long, wide: LID, n: run },
-        Pane { at: o, u: ex, w: up, long, wide: LID, n: run },
-        Pane { at: o, u: run, w: up, long: deep, wide: LID, n: ex },
-        Pane { at: o + ex * all(long), u: run, w: up, long: deep, wide: LID, n: ex },
+        Pane { at: o + up * all(LID) + (ex + run) * all(LID_LEAN), u: ex, w: run, long: long - 2.0 * LID_LEAN, wide: deep - LID_LEAN - LID_FRONT, n: up },
+        wall(o + ahead, ex, long, run, up, LID_FRONT, LID_LEAN, LID_LEAN),
+        wall(o, ex, long, run * all(-1.0), up, LID_LEAN, LID_LEAN, LID_LEAN),
+        wall(o, run, deep, ex * all(-1.0), up, LID_LEAN, LID_LEAN, LID_FRONT),
+        wall(o + right, run, deep, ex, up, LID_LEAN, LID_LEAN, LID_FRONT),
     ]
 }
 
@@ -343,7 +354,7 @@ priv fn cover(back: simd<f32, 4>, solid: f32, eye: simd<f32, 4>, see: simd<f32, 
         if t <= 0.0 || t >= far { continue }
         let q = eye + see * all(t) - f.at
         let (u, w) = (dot(q, f.u), dot(q, f.w))
-        if u >= 0.0 && u <= f.long && w >= 0.0 && w <= f.wide { hits[i] = t }
+        if u >= w * f.first && u <= f.long - w * f.last && w >= 0.0 && w <= f.wide { hits[i] = t }
     }
     for _ in 0..5u64 { // from the farthest pane to the nearest
         let best: u64 = 9
@@ -361,7 +372,7 @@ priv fn cover(back: simd<f32, 4>, solid: f32, eye: simd<f32, 4>, see: simd<f32, 
         let glare = room(unit(see + n * all(2.0 * face)), 0.015) * all(bounce * 0.8)
         // smoked acrylic: it takes away light, more of it the flatter one looks through it
         let keep = 1.0 - 0.16 / std.num.max(0.35, face) * 0.9
-        let rim = std.num.min(std.num.min(u, f.long - u), std.num.min(w, f.wide - w))
+        let rim = std.num.min(std.num.min(u - w * f.first, f.long - u - w * f.last), std.num.min(w, f.wide - w))
         let edge = std.f32.smoothstep(1.5, 0.3, rim)
         let own = v3(0.020, 0.0185, 0.017) * all(1.0 - keep) * all(2.0) + glare + v3(0.62, 0.65, 0.70) * all(edge * 0.16)
         let block = std.num.clamp(1.0 - keep + edge * 0.25, 0.0, 1.0)

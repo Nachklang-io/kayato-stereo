@@ -14,6 +14,12 @@ pub struct Stage {
     /// There is a graphics card, and it has the model.
     ready: bool = false,
     quit: bool = false,
+    /// On the whole screen: who turns it, and how fast in turns a minute.
+    show: bool = false,
+    way: Who = Who.Right,
+    tempo: f32 = 5.0,
+    /// There is a picture behind it.
+    back: bool = false,
 }
 /// Parts of the model as the graphics card knows them.
 const DECK: u32 = 0
@@ -21,6 +27,8 @@ const KNOBS: u32 = 1
 const YOKE: u32 = 2
 const DISC: u32 = 3
 const WAND: u32 = 4
+/// What is fixed to the cover.
+const HOLD: u32 = 5
 /// Pictures on the model. The labels belong to the sides A and B; which of them faces up is among the numbers of [[look]].
 pub const BADGE: u32 = 0
 pub const LABEL: u32 = 1
@@ -30,6 +38,8 @@ pub const STRIP: u32 = 4
 /// Coloured vinyl, as the sides A and B show it.
 pub const INK: u32 = 5
 pub const INK_UNDER: u32 = 6
+/// What stands behind the turntable on the whole screen, and is mirrored by its cover.
+pub const BACK: u32 = 7
 
 /// Opens the stage in the main window and hands over what never changes. False without a graphics card.
 pub fn open_stage(program: [u8], prints: scene.Prints) -> bool needs { host.Sys } {
@@ -44,6 +54,9 @@ pub fn open_stage(program: [u8], prints: scene.Prints) -> bool needs { host.Sys 
     scene.wand(mut wand, o)
     give(YOKE, yoke)
     give(WAND, wand)
+    let hold = scene.Mesh.new()
+    scene.holders(mut hold, o)
+    give(HOLD, hold)
     show_photo(BADGE, prints.badge)
     show_photo(STICKER, prints.sticker)
     show_photo(STRIP, prints.strip)
@@ -69,22 +82,39 @@ priv fn Beat.next(mut b: Beat, now: f64, long: f64) -> f64 {
 pub fn draw_stage(stage: std.sync.Shared<std.sync.Mutex<Stage>>, high: f32) needs { host.Sys, std.sys.Clock } {
     host.Sys.rank(host.PICTURE)
     let (knobs, size, there): (Option<scene.Knobs>, u64, u64) = (.None, 99, 0)
+    let (spin, showing, last) = (Spin {}, false, 0.0f64)
     let seen: Option<(Motion, u64, u64)> = .None
     let beat = Beat {}
     loop {
         let (m, since, paint, bright, changes, ready, quit) = std.sync.Shared.with_mutex(stage) { mut s => (s.m, s.since, s.paint, s.bright, s.changes, s.ready, s.quit) }
+        let (show, way, tempo, back) = std.sync.Shared.with_mutex(stage) { mut s => (s.show, s.way, s.tempo, s.back) }
         if quit { return }
         let place = host.Sys.stage_changes()
-        if !ready || (m.still() && seen is .Some(x) && x.0 == m && x.1 == changes && x.2 == place) { std.sys.Clock.sleep(std.time.millis(8)); continue }
+        if show != showing {
+            showing = show; knobs = .None; seen = .None // the gap to the ground belongs to the stack only
+            if show { spin = Spin { seed: 1 + (host.Sys.clock() * 1000.0).to_u64() % 2147483000 } }
+        }
+        let hand = Hand {}
+        let (w, h): (f32, f32) = (0.0, 0.0)
+        if show {
+            let did: [f64; 8] = [0.0; 8]
+            host.Sys.show_hand(mut did)
+            hand = Hand { x: did[0].to_f32(), y: did[1].to_f32(), twist: did[2].to_f32(), zoom: did[3].to_f32(), holds: did[4] > 0.0, home: did[5] > 0.0 }
+            w = did[6].to_f32(); h = did[7].to_f32()
+        }
+        let turned = show && (!spin.rests(way) || hand.holds || hand.home || hand.zoom != 1.0 || hand.x != 0.0 || hand.y != 0.0 || hand.twist != 0.0)
+        if !ready || (!turned && m.still() && seen is .Some(x) && x.0 == m && x.1 == changes && x.2 == place) { std.sys.Clock.sleep(std.time.millis(8)); continue }
         // waits for a free picture, which paces the loop by the screen
         if host.Sys.stage_next() == 0 { std.sys.Clock.sleep(std.time.millis(8)); continue }
         let now = m
-        let _ = now.step(std.num.clamp(beat.next(host.Sys.clock(), host.Sys.stage_beat()) - since, 0.0, 1.0).to_f32())
+        let moment = beat.next(host.Sys.clock(), host.Sys.stage_beat())
+        let _ = now.step(std.num.clamp(moment - since, 0.0, 1.0).to_f32())
         if knobs != .Some(now.knobs) {
             knobs = .Some(now.knobs)
             let k = scene.Mesh.new()
             scene.controls(mut k, now.knobs)
             if now.record == 17 { scene.adapter(mut k) } else { scene.puck(mut k) }
+            if !show { scene.gap(mut k) }
             give(KNOBS, k)
         }
         if size != now.record {
@@ -97,22 +127,33 @@ pub fn draw_stage(stage: std.sync.Shared<std.sync.Mutex<Stage>>, high: f32) need
                 give(DISC, d)
             }
         }
-        host.Sys.stage_draw(look(now, paint, bright, high).view_of())
+        if show && w > 0.0 {
+            // after a rest it goes on from there, not from where it would have been
+            let dt = if moment - last > 0.2 || moment < last { 0.008f32 } else { (moment - last).to_f32() }
+            last = moment
+            spin.step(dt, way, tempo, hand, w)
+            let l = spin.lens(dt, way, ease(now.lid), w, h)
+            host.Sys.stage_draw(look_from(now, paint, bright, l, w, h, spin, if back { 1.0 } else { 0.0 }).view_of())
+        } else { host.Sys.stage_draw(look(now, paint, bright, high).view_of()) }
         seen = .Some((m, changes, place))
     }
 }
 
 /// The rows of numbers that the program on the graphics card reads; assets/turntable.metal names them.
 pub fn look(m: Motion, paint: scene.Paint, bright: f32, high: f32) -> Vec<f32> {
-    let rows: Vec<f32> = []
     let f = m.frame_in(high)
-    let l = scene.lens(m.eye(), f)
-    let (_, _, sun) = scene.sun_axes()
+    look_from(m, paint, bright, scene.lens(m.eye(), f), f.w * f.res, f.h * f.res, Spin {}, 0.0)
+}
+/// The same through any lens, in a picture of `wide` by `tall` pixels. The light stays in the room in which the model turns.
+pub fn look_from(m: Motion, paint: scene.Paint, bright: f32, l: scene.Lens, wide: f32, tall: f32, spin: Spin, back: f32) -> Vec<f32> {
+    let rows: Vec<f32> = []
+    let (side, up, sun) = scene.sun_axes()
+    sun = spin.seen(sun)
     row(mut rows, l.eye, scene.FAR)
     row(mut rows, l.right, l.cx)
     row(mut rows, l.up, l.cy)
     row(mut rows, l.ahead, l.k)
-    four(mut rows, f.w * f.res, f.h * f.res, m.spin, 0.0)
+    four(mut rows, wide, tall, m.spin, 0.0)
     row(mut rows, sun, m.ink.to_f32())
     row(mut rows, scene.paint_colour(paint, bright), if paint == .Black { 1.0 } else { 0.0 })
     // the groove under the raised needle
@@ -125,15 +166,17 @@ pub fn look(m: Motion, paint: scene.Paint, bright: f32, high: f32) -> Vec<f32> {
     let shows = if m.record != 0 { all_of_it } else { 0.0 }
     let first = if m.record == 17 { 84.0f32 } else { scene.LP_R - 4.0 }
     four(mut rows, first, if m.titles > 0 { m.radius_at(m.long) - 0.4 } else { inner }, if m.record == 17 { 45.0 } else { 50.0 }, shows)
-    let (side, up, _) = scene.sun_axes()
-    row(mut rows, side, 0.0)
-    row(mut rows, up, 0.0)
+    row(mut rows, spin.seen(side), 0.0)
+    row(mut rows, spin.seen(up), 0.0)
     let o = scene.Place.flat(scene.all(0.0))
     for p in [o, o, scene.yoke_at(m.yaw), at, scene.wand_at(m.yaw, m.lift * TIP)] { place(mut rows, p) }
     // the cover's panes, the farthest first
-    for p in scene.panes(scene.LID_OPEN * ease(m.lid)) { row(mut rows, p.at, p.long); row(mut rows, p.u, p.wide); row(mut rows, p.w, 0.0); row(mut rows, p.n, 0.0) }
+    for p in scene.panes(scene.LID_OPEN * ease(m.lid)) { row(mut rows, p.at, p.long); row(mut rows, p.u, p.wide); row(mut rows, p.w, p.first); row(mut rows, p.n, p.last) }
     for i in 0..CUTS { rows.push(m.radius_at(m.starts[i])) }
     four(mut rows, if m.record != 0 && m.act == .None { 1.0 } else { 0.0 }, if m.record == 17 { 87.2 } else { scene.LP_R }, if m.back { 1.0 } else { 0.0 }, 0.0)
+    for v in [scene.v3(1.0, 0.0, 0.0), scene.v3(0.0, 1.0, 0.0), scene.v3(0.0, 0.0, 1.0)] { row(mut rows, spin.seen(v), 0.0) }
+    place(mut rows, scene.lid_at(scene.LID_OPEN * ease(m.lid)))
+    four(mut rows, back, 0.0, 0.0, 0.0)
     rows
 }
 priv fn four(mut to: Vec<f32>, a: f32, b: f32, c: f32, d: f32) { for x in [a, b, c, d] { to.push(x) } }

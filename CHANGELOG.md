@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.1.0 – unreleased
+
+- **COVERS** opens a window with all sleeves: what was played lately (up to 80), the favorites, and **My records**, the vinyl and CDs of your own Discogs collection. That needs a Discogs key and the switch **Show my collection under COVERS** (⚙ → **Covers**). The list is only read, anew every five hours, and not stored
+- Three views: a crate to flip through, a carousel, and an album flow in which the front sleeve turns over to its titles. Four designs with photorealistic rooms: black and gold, record shop, walnut (a shelf) and light acrylic. View, design, list and order are remembered
+- A record from the collection goes on in exactly its pressing. Its album is found at Spotify by artist and title; when that is not certain, the app asks once and remembers. What Spotify does not have stays there to look at
+- Order by artist, title, year or date added, search, a strip of letters; mouse, keyboard and trackpad
+- The whole screen shows the pictures of the Cover Art Archive as they were scanned, and they can be enlarged with a pinch, the wheel or a double click. For records of the collection it looks for the pictures of exactly this pressing
+- A double click on a sleeve in that window puts it on, a double click beside the sleeves changes the view
+- The picture on the label can be chosen: a click on the platter, **Choose the picture on the label…**, for each side of the record, from the Cover Art Archive and Discogs. It lies in the middle or covers the whole record. The choice is remembered for the album and its pressing
+- Strokes to the side turn the pages on the whole screen
+- An **i** button on the whole screen tells the size of the original in pixels, its source and its version. Strokes up and down change between the versions of the front or the back: other scans in the Cover Art Archive, the picture at Discogs, the cover at Spotify
+- The turntable's case has the shape of the real one, measured from photos: ends that lean out towards the bottom, an edge cut back at 45 degrees, a base that narrows downwards, and a lower cover whose walls lean in
+- **The turntable on the whole screen in 3D** (**3D** in the bar, or a click on the platter): it turns under your hand in every direction, or by itself to the left, to the right or at random about all axes, from 1 to 20 turns a minute. The record plays on, and the cover opens and shuts while it turns. It now has a back and an underside
+- Behind it: plain black, the four rooms of the designs, the cover of the record, or a picture of your own; the last two blurred if you like. The acrylic cover mirrors them
+- The keys on that screen come with a click beside them and leave after five seconds, so that only the turntable is to be seen
+- The sleeves at the wall are switched under ⚙ → **Covers**; COVERS did that before
+
 ## 1.0.0 – 2026-12-29
 
 - The turntable asks less of the graphics card: while a record turns, the shadows and everything that rests are taken from the last picture, and only the record, the arm and the cover are drawn anew. That leaves room for even pictures on fast screens

@@ -1,6 +1,7 @@
 // Linux side of kayato_host.h, for development and tests: no sound card, no video window, WAV files only.
 #define _POSIX_C_SOURCE 200809L
 #include "../kayato_host.h"
+#include "../kayato_scene.h"
 #include <arpa/inet.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -150,6 +151,14 @@ uint64_t kayato_stage_changes(void) { return 0; }
 int32_t kayato_stage_next(void) { return 0; }
 double kayato_stage_beat(void) { return 1.0 / 60; }
 void kayato_stage_draw(const float *look, size_t len) { (void)look; (void)len; }
+int32_t kayato_show_open(void) { return 0; }
+void kayato_show_close(void) {}
+void kayato_show_hand(double *out, size_t len) { for (size_t i = 0; i < len; i++) out[i] = i == 3 ? 1 : 0; }
+void kayato_show_tell(const double *now, size_t len, const uint8_t *words, size_t words_len) { (void)now; (void)len; (void)words; (void)words_len; }
+int32_t kayato_show_back(const uint8_t *path, size_t len, int32_t soft) { (void)path; (void)len; (void)soft; return 0; }
+int32_t kayato_show_cover(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h, int32_t soft) { (void)rgba; (void)len; (void)w; (void)h; (void)soft; return 0; }
+int32_t kayato_show_asked(double *value, size_t len) { (void)value; (void)len; return 0; }
+int64_t kayato_show_file(uint8_t *into, size_t len) { (void)into; (void)len; return 0; }
 double kayato_clock(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec + (double)t.tv_nsec * 1e-9; }
 
 void kayato_rank(uint32_t kind) { (void)kind; }
@@ -165,7 +174,46 @@ void kayato_wall_scale(double point, int32_t shown) { (void)point; (void)shown; 
 int32_t kayato_wall_asked(uint64_t *key, size_t len) { (void)key; (void)len; return 0; }
 void kayato_wall_words(const uint8_t *text, size_t len) { (void)text; (void)len; }
 void kayato_wall_credit(const uint8_t *text, size_t len) { (void)text; (void)len; }
-void kayato_page_show(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h, const uint8_t *words, size_t words_len) { (void)rgba; (void)len; (void)w; (void)h; (void)words; (void)words_len; }
+void kayato_page_show(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h, const uint8_t *words, size_t words_len, uint64_t number) { (void)rgba; (void)len; (void)w; (void)h; (void)words; (void)words_len; (void)number; }
+void kayato_page_tell(uint64_t number, const uint8_t *words, size_t len) { (void)number; (void)words; (void)len; }
+void kayato_page_fine(uint64_t number, const uint8_t *file, size_t len) { (void)number; (void)file; (void)len; }
+double kayato_page_zoom(void) { return 0; }
+
+// The scene of the sleeves runs without a picture. KAYATO_HAND names what a hand does there, once: a digit for each act of kayato_shelf_asked.
+static Shelf g_shelf;
+static double g_shelf_t;
+static bool g_turned;
+int32_t kayato_shelf_lay(const uint8_t *title, size_t title_len, const double *box, size_t box_len, uint32_t view, uint32_t design) {
+    (void)title; (void)title_len;
+    if (box_len < 4 || view > FLOW || design > ACRYLIC) return 0;
+    if (box[2] > 0) { shelf_look(&g_shelf, (ShelfView)view, (ShelfDesign)design); shelf_fit(&g_shelf, box[2], box[3]); }
+    return 1;
+}
+void kayato_shelf_row(const uint64_t *keys, size_t len, const uint8_t *flags, size_t flags_len, const uint8_t *letters, size_t letters_len, uint32_t front, int32_t stay) {
+    if (flags_len < len || letters_len < len) return;
+    shelf_row(&g_shelf, keys, flags, letters, len, front, stay != 0);
+    if (!stay) g_turned = false;
+}
+void kayato_shelf_name(uint64_t key, const uint8_t *text, size_t len) { (void)key; (void)text; (void)len; }
+void kayato_shelf_photo(uint64_t key, const uint8_t *file, size_t len) { (void)key; (void)file; (void)len; }
+void kayato_shelf_page(uint64_t key, const uint8_t *file, size_t len, const uint8_t *titles, size_t titles_len) { (void)key; (void)file; (void)titles; g_turned = len || titles_len; shelf_flip(&g_shelf); }
+void kayato_shelf_go(uint32_t i) { shelf_go(&g_shelf, i); }
+void kayato_shelf_lift(double secs) { shelf_lift(&g_shelf, kayato_clock(), secs); }
+void kayato_shelf_sign(const uint8_t *text, size_t len) { (void)text; (void)len; }
+void kayato_shelf_logo(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h) { (void)rgba; (void)len; (void)w; (void)h; }
+void kayato_shelf_state(double *out, size_t len) {
+    double now = kayato_clock();
+    bool moves = false;
+    for (double dt = shelf_clamp(now - g_shelf_t, 0, 2); dt > 0; dt -= 0.016) moves = shelf_step(&g_shelf, now, fmin(dt, 0.016));
+    g_shelf_t = now;
+    if (len >= 4) { out[0] = g_shelf.at; out[1] = g_shelf.to; out[2] = moves; out[3] = g_turned; }
+}
+int32_t kayato_shelf_asked(void) {
+    static const char *hand;
+    if (!hand) hand = getenv("KAYATO_HAND") ? getenv("KAYATO_HAND") : "";
+    if (*hand && g_shelf.n) return *hand++ - '0';
+    return shelf_asked(&g_shelf);
+}
 
 // No other sound, no keychain and one language here.
 void kayato_window_foot(double *place, size_t len) { if (len >= 2) place[0] = place[1] = 0; }

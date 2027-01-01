@@ -24,6 +24,8 @@ pub struct Versions { key: u64 = 0, list: Vec<archive.Version> = [], page: u64 =
     asked: f32 = 0.0,
     /// The small pictures that have come, and those that cannot be had.
     here: Vec<str> = [], lost: Vec<str> = [],
+    /// The side of the record whose label is chosen: 0 the front, 1 the back.
+    side: u64 = 0,
     /// Small pictures to be made, by the second painter.
     jobs: Vec<wall.Job> = [], priv drop: bool = false }
 
@@ -33,6 +35,8 @@ pub enum Ver { Open { key: u64 }, Take { i: u64 }, Page { on: bool }, Again,
     Tinted,
     /// The panel for the colour of the vinyl, and what is chosen in it. `Told` goes back to what the pressing says.
     Dye, Told, Black, Look { look: vinyl.Look }, First { i: u64 }, Second { i: u64 }, Through,
+    /// The panel for the picture on the label: the side it is for, and the one that is taken.
+    Labels, Side { i: u64 }, Stamp { i: u64 }, Whole { on: bool },
     /// Discogs' own page.
     Source }
 
@@ -72,7 +76,7 @@ pub fn Rack.version(mut s: Rack, v: Ver) {
             let .Some(x) = s.sleeve_of(key) else { return }
             if x.kind != "album" && x.kind != "track" { s.tell(s.words.t("Only albums and songs have versions of their cover")); return }
             if !s.set.archive { s.tell(s.words.t("Real sleeves are switched off in the settings")); return }
-            s.menu = .Versions
+            s.menu = .Versions; s.versions.page = 0
             if s.versions.key == key && !s.versions.all.is_empty() && !s.versions.short && s.clock - s.versions.asked < STALE { s.show_tiles(); return }
             s.versions.asked = s.clock; s.versions.key = key; s.versions.list = []; s.versions.all = []; s.versions.tinted = false; s.versions.page = 0; s.versions.busy = true; s.versions.short = false
             s.show_tiles()
@@ -87,6 +91,16 @@ pub fn Rack.version(mut s: Rack, v: Ver) {
         .First { i } => { s.versions.first = i; s.put_dye() },
         .Second { i } => { s.versions.second = i; if s.versions.look == .Plain { s.versions.look = .Splatter }; s.put_dye() },
         .Through => { s.versions.through = !s.versions.through; s.put_dye() },
+        .Labels => {
+            if s.sleeve_in(.Tt) is .None { return }
+            s.menu = .Labels; s.tt.m.open = true; s.versions.page = 0
+            s.versions.side = if s.tt.m.back && s.tt.can_flip() { 1 } else { 0 }
+            if s.tt.disc is .Some(d) { s.ask_versions(d.key) }
+            s.show_tiles()
+        },
+        .Side { i } => { s.versions.side = i % 2; s.show_tiles() },
+        .Stamp { i } => s.take_label(i),
+        .Whole { on } => s.take_whole(on),
         .Source => { s.link = "https://www.discogs.com" },
         .Page { on } => {
             let n = s.pages_of_versions()
@@ -110,6 +124,8 @@ pub fn Rack.take_dye(mut s: Rack, dye: str) {
     let .Some(d) = s.tt.disc else { return }
     let key = d.key
     if key == 0 { return }
+    // under a picture on all of the record no colour is seen
+    s.keep_stamp(d, d.lp * 2, .None, .Some(""))
     let there = false
     for i in 0..s.set.covers.len() { if s.set.covers[i].key == key { there = true; s.set.covers[i].dye = dye.clone(); if dye.is_empty() && s.set.covers[i].id.is_empty() { let _ = s.set.covers.remove(i) catch { _ => return } }; break } }
     if !there && !dye.is_empty() { s.set.covers.push(setup.Pick { key, dye: dye.clone() }) }
@@ -123,7 +139,7 @@ priv fn Rack.sift(mut s: Rack) {
     for v in s.versions.all { if !v.dye.is_empty() { some.push(v.clone()) } }
     s.versions.list = move some
 }
-priv fn Rack.pages_of_versions(s: Rack) -> u64 { (s.versions.list.len() + 1) / TILES + 1 }
+fn Rack.pages_of_versions(s: Rack) -> u64 { if s.menu == .Labels { return (std.num.max(s.label_list().len(), 1) - 1) / TILES + 1 }; (s.versions.list.len() + 1) / TILES + 1 }
 
 /// Chooses a version for good; empty gives the choice back to the archive's part.
 pub fn Rack.take_version(mut s: Rack, key: u64, id: str) {
@@ -174,6 +190,7 @@ pub fn Rack.told_versions(mut s: Rack, c: archive.Choice) {
     s.wake()
 }
 priv fn Rack.tile_at(s: Rack, i: u64) -> str {
+    if s.menu == .Labels { return s.label_tile(i) }
     if i == 0 { // what is chosen without a hand
         for p in s.set.covers { if p.key == s.versions.key && !p.id.is_empty() { return p.auto.front() } }
         return if s.sleeve_of(s.versions.key) is .Some(x) { x.art.front() } else { "" }
@@ -183,7 +200,7 @@ priv fn Rack.tile_at(s: Rack, i: u64) -> str {
     ""
 }
 /// Has the small pictures of this page made; those of another page are not needed any more.
-priv fn Rack.show_tiles(mut s: Rack) {
+fn Rack.show_tiles(mut s: Rack) {
     let want: Vec<str> = []
     for i in 0..TILES { want.push(s.tile_at(s.versions.page * TILES + i)) }
     if want == s.versions.shown { return }
@@ -198,8 +215,9 @@ priv fn Rack.show_tiles(mut s: Rack) {
 }
 /// Hands the small pictures over to the second painter and takes what is ready.
 pub fn Rack.trade_tiles(mut s: Rack, mut d: wall.Desk) {
-    if s.versions.drop || s.menu != .Versions { d.jobs = []; s.versions.drop = false }
-    if s.menu != .Versions && !s.versions.shown.is_empty() { s.versions.shown = []; s.versions.here = []; s.versions.jobs = [] }
+    let none = s.menu != .Versions && s.menu != .Labels
+    if s.versions.drop || none { d.jobs = []; s.versions.drop = false }
+    if none && !s.versions.shown.is_empty() { s.versions.shown = []; s.versions.here = []; s.versions.jobs = [] }
     for j in s.versions.jobs { d.jobs.push(j.clone()) }
     s.versions.jobs = []
     while !d.done.is_empty() { s.paints.done.push(d.done.remove(0) catch { _ => return }) }

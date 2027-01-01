@@ -1,11 +1,24 @@
-/// The turntable PL-333 as a solid model: 420 x 95 x 340 mm. Shapes and places follow photos of a real unit.
+/// The turntable PL-333 as a solid model: 420 x 92 x 340 mm. Shapes and places follow photos of a real unit.
 namespace scene
 
 /// Outer size of the plinth, the height of its front face, and of the dust cover above it.
 pub const DEEP: f32 = 340.0
 pub const WIDE: f32 = 420.0
-pub const FRONT: f32 = 28.0
-pub const LID: f32 = 52.0
+pub const FRONT: f32 = 27.0
+pub const LID: f32 = 47.2
+/// How much wider the plinth is at the lower edge of its front than at the top, on each side: its ends lean out by 3.3 degrees.
+pub const FLARE: f32 = 1.55
+/// Below the front its edge is cut back at 45 degrees, by this much.
+pub const CUT: f32 = 2.2
+/// The base under it narrows downwards: how far it stands in from the ends of the top and from the front edge, above and
+/// below, and how deep it reaches.
+pub const BASE_TOP: [f32; 2] = [6.5, 12.0]
+pub const BASE_LOW: [f32; 2] = [12.9, 21.0]
+pub const BASE: f32 = 42.0
+/// The cover stands in from the plinth's ends. Its walls lean in towards the top by this much, the front one more.
+pub const LID_IN: f32 = 3.0
+pub const LID_LEAN: f32 = 1.4
+pub const LID_FRONT: f32 = 9.0
 /// How far the cover opens, in degrees.
 pub const LID_OPEN: f32 = 62.0
 /// The control strip lies on top along the front edge, a little lower than the rest.
@@ -26,9 +39,12 @@ pub const LP_R: f32 = 146.0
 /// From the pivot to the end of the neck; the needle sits in the headshell's own frame.
 const ARM_L: f32 = 226.0
 /// Height of the plastic feet.
-pub const FEET: f32 = 4.0
-/// How far the feet stand behind the front edge.
-pub const FOOT_IN: f32 = 10.5
+pub const FEET: f32 = 2.0
+/// How far the feet stand behind the front edge, and their middle from the ends.
+pub const FOOT_IN: f32 = 24.0
+const FOOT_X: f32 = 49.0
+/// The ground the feet stand on.
+pub const GROUND: f32 = 0.0 - BASE - FEET
 /// The arm rest's distance from the pivot, and the sticker's.
 const REST_Z: f32 = 97.0
 /// Radius of the arm's tube.
@@ -46,17 +62,49 @@ priv fn sz(u: f32) -> f32 { DEEP - STRIP + u / PT }
 /// A place on the control strip, in the units of the measured front (0 to 1140 across, 0 to 72 deep).
 pub fn on_strip(x: f32, y: f32) -> simd<f32, 4> { v3(sx(x), STRIP_Y, sz(y)) }
 
+/// The ends of the plinth lean out towards the bottom: moves what was built from triangle `first` on.
+priv fn flare(mut m: Mesh, first: u64) {
+    let k = FLARE / FRONT
+    for i in first..m.tris.len() {
+        let t = m.tris[i]
+        m.tris[i] = Tri { a: flared(t.a, k), b: flared(t.b, k), c: flared(t.c, k), na: leant(t.na, k), nb: leant(t.nb, k), nc: leant(t.nc, k), ..t }
+    }
+}
+priv fn flared(p: simd<f32, 4>, k: f32) -> simd<f32, 4> {
+    if x_of(p) < 2.0 { p + v3(y_of(p) * k, 0.0, 0.0) } else if x_of(p) > WIDE - 2.0 { p - v3(y_of(p) * k, 0.0, 0.0) } else { p }
+}
+priv fn leant(n: simd<f32, 4>, k: f32) -> simd<f32, 4> { unit(n + v3(0.0, std.f32.abs(x_of(n)) * k, 0.0)) }
+
+priv fn corner(r: [f32; 3], i: u64) -> simd<f32, 4> {
+    v3(if i == 0 || i == 3 { r[0] } else { WIDE - r[0] }, r[2], if i < 2 { DEEP - r[1] } else { r[1] })
+}
+/// Four walls round the plinth between two outlines. Each is the distance in from the ends, from front and back, and its height.
+priv fn Mesh.skirt(mut m: Mesh, top: [f32; 3], low: [f32; 3], skin: Skin) {
+    let o = Place.flat(all(0.0))
+    for i in 0..4u64 {
+        let (a, b, c, d) = (corner(top, i), corner(top, (i + 1) % 4), corner(low, (i + 1) % 4), corner(low, i))
+        let n = unit(cross(c - b, b - a))
+        // away from the middle, or down where the wall lies flat
+        let out = (a + b) * all(0.5) - v3(WIDE * 0.5, 0.0, DEEP * 0.5)
+        let way = dot(n, v3(x_of(out), -1000.0, z_of(out)))
+        m.quad(o, a, b, c, d, if way < 0.0 { n * all(-1.0) } else { n }, skin)
+    }
+}
+
 /// The plinth with everything that never moves.
 pub fn body(mut m: Mesh) {
     let o = Place.flat(all(0.0))
     let back = DEEP - STRIP - 0.8
-    m.block(o, 0.0, 0.0 - FRONT * 0.75, 0.0, WIDE, 0.0, back, 0.9, .Plinth)
+    let first = m.tris.len()
+    m.block(o, 0.0, 0.0 - FRONT, 0.0, WIDE, 0.0, back, 0.9, .Plinth)
     // the strip: a groove, then the lower ledge, then the front edge
-    m.block(o, 0.0, 0.0 - FRONT * 0.75, back, WIDE, STRIP_Y - 1.4, DEEP - STRIP, 0.0, .Black)
-    m.block(o, 0.0, 0.0 - FRONT * 0.75, DEEP - STRIP, WIDE, STRIP_Y, DEEP, 0.8, .Strip)
-    // the lower front falls back, as on the real plinth
-    let beam = Place { at: all(0.0), ex: v3(0.0, 0.0, 1.0), ey: v3(1.0, 0.0, 0.0), ez: v3(0.0, 1.0, 0.0) }
-    m.plate(beam, [[0.0, 0.0 - FRONT * 0.75], [DEEP, 0.0 - FRONT * 0.75], [DEEP - 9.0, 0.0 - FRONT], [9.0, 0.0 - FRONT]], 0.0, WIDE, 0.0, .Plinth)
+    m.block(o, 0.0, 0.0 - FRONT, back, WIDE, STRIP_Y - 1.4, DEEP - STRIP, 0.0, .Black)
+    m.block(o, 0.0, 0.0 - FRONT, DEEP - STRIP, WIDE, STRIP_Y, DEEP, 0.8, .Strip)
+    flare(mut m, first)
+    // the edge below, cut back all round, and the base
+    m.skirt([0.0 - FLARE, 0.0, 0.0 - FRONT], [CUT - FLARE, CUT, 0.0 - FRONT - CUT], .Plinth)
+    m.skirt([CUT - FLARE, CUT, 0.0 - FRONT - CUT], [BASE_TOP[0], BASE_TOP[1], 0.0 - FRONT - CUT], .Plinth)
+    m.skirt([BASE_TOP[0], BASE_TOP[1], 0.0 - FRONT - CUT], [BASE_LOW[0], BASE_LOW[1], 0.0 - BASE], .Black)
     // slots of the sliders, the gold line of NOISE, the dip under PLAY/STOP
     slot_at(mut m, 132.0, 14.0, 94.0, 17.0)
     slot_at(mut m, 601.0, 14.0, 126.0, 17.0)
@@ -89,14 +137,13 @@ pub fn body(mut m: Mesh) {
     m.lathe(Place.flat(v3(ARM_X - 6.0, 13.0 - SINK, ARM_Z + 40.0)), [[0.0, 5.0], [1.6, 5.0], [2.0, 4.4], [2.0, 0.0]], true, 28, .Black)
     rest(mut m)
     // four flat feet of black plastic
-    for fx in [34.0f32, WIDE - 34.0] {
-        for fz in [30.0f32, DEEP - FOOT_IN - 13.5] {
-            m.lathe(Place.flat(v3(fx, 0.0 - FRONT - FEET, fz)), [[0.0, 0.0], [0.0, 13.0], [0.5, 13.5], [FEET, 13.5]], true, 36, .Black)
+    for fx in [FOOT_X, WIDE - FOOT_X] {
+        for fz in [FOOT_IN + 13.5, DEEP - FOOT_IN - 13.5] {
+            m.lathe(Place.flat(v3(fx, GROUND, fz)), [[0.0, 0.0], [0.0, 13.0], [0.5, 13.5], [FEET, 13.5]], true, 36, .Black)
         }
     }
-    // the dark of the narrow gap between the plinth and what it stands on
-    m.quad(o, v3(4.0, 0.0 - FRONT - FEET, 4.0), v3(WIDE - 4.0, 0.0 - FRONT - FEET, 4.0), v3(WIDE - 4.0, 0.0 - FRONT - FEET, DEEP - 6.0), v3(4.0, 0.0 - FRONT - FEET, DEEP - 6.0), v3(0.0, 1.0, 0.0), .Gap)
-    m.quad(o, v3(3.0, 0.0 - FRONT - FEET - 0.4, DEEP - 12.0), v3(WIDE - 3.0, 0.0 - FRONT - FEET - 0.4, DEEP - 12.0), v3(WIDE - 3.0, 0.0 - FRONT, DEEP - 12.0), v3(3.0, 0.0 - FRONT, DEEP - 12.0), v3(0.0, 0.0, 1.0), .Gap)
+    back_side(mut m)
+    under_side(mut m)
     // hinges of the cover behind the back edge: two cheeks, a rod with its spring
     for hx in [57.0f32, 357.0f32] {
         let h = Place.flat(v3(hx, 0.0, 0.0))
@@ -106,6 +153,55 @@ pub fn body(mut m: Mesh) {
         for i in 0..11u64 { m.lathe(h.inner(v3(-7.0 + i.to_f32() * 1.25, -0.6, -4.4), 0.0), [[0.0, 2.3], [0.35, 2.9], [0.7, 2.9], [1.0, 2.3]], false, 16, .Bronze) }
     }
 }
+/// The dark of the narrow gap between the plinth and what it stands on. It is left out where the turntable is turned in the hand.
+pub fn gap(mut m: Mesh) {
+    let o = Place.flat(all(0.0))
+    let (left, right, near, far) = (BASE_LOW[0] + 1.0, WIDE - BASE_LOW[0] - 1.0, DEEP - BASE_LOW[1] - 6.0, BASE_LOW[1] + 4.0)
+    m.quad(o, v3(left, GROUND, far), v3(right, GROUND, far), v3(right, GROUND, near), v3(left, GROUND, near), v3(0.0, 1.0, 0.0), .Gap)
+    m.quad(o, v3(left, GROUND - 0.4, near), v3(right, GROUND - 0.4, near), v3(right, 0.0 - BASE, near), v3(left, 0.0 - BASE, near), v3(0.0, 0.0, 1.0), .Gap)
+}
+/// On the back, as a photo of a real unit shows it: the round socket below the hinge and the type plate beside it.
+pub const PLATE_X: f32 = 336.0
+pub const PLATE_Y: f32 = -3.0
+priv fn back_side(mut m: Mesh) {
+    let hole = Place { at: v3(357.0, -14.0, 0.0), ex: v3(-1.0, 0.0, 0.0), ey: v3(0.0, 0.0, -1.0), ez: v3(0.0, -1.0, 0.0) }
+    m.lathe(hole, [[0.0, 5.6], [0.6, 5.3], [0.6, 5.3], [0.6, 4.4], [0.6, 4.4], [0.1, 4.2], [0.1, 4.2], [0.1, 0.0]], true, 36, .Brushed)
+    m.block(Place.flat(v3(357.0, -14.0, 0.0)), -1.7, -1.7, -0.5, 1.7, 1.7, 0.0, 0.0, .Gap)
+    m.block(Place.flat(all(0.0)), PLATE_X - 70.0, PLATE_Y - 21.0, -0.3, PLATE_X, PLATE_Y, 0.0, 0.0, .Sticker)
+}
+/// Below, where no photo shows it: a sunk plate with screws and slots.
+priv fn under_side(mut m: Mesh) {
+    let (a, b, low) = (BASE_LOW[0], BASE_LOW[1], 0.0 - BASE)
+    m.skirt([a, b, low], [a + 3.0, b + 3.0, low], .Black)
+    m.skirt([a + 3.0, b + 3.0, low], [a + 4.5, b + 4.5, low + 1.5], .Black)
+    let (l, r, n, f) = (a + 4.5, WIDE - a - 4.5, DEEP - b - 4.5, b + 4.5)
+    let y = low + 1.5
+    let o = Place.flat(all(0.0))
+    m.quad(o, v3(l, y, n), v3(r, y, n), v3(r, y, f), v3(l, y, f), v3(0.0, -1.0, 0.0), .Satin)
+    for x in [l + 12.0, WIDE * 0.5, r - 12.0] {
+        for z in [f + 8.0, n - 8.0] {
+            let p = Place { at: v3(x, y, z), ex: v3(1.0, 0.0, 0.0), ey: v3(0.0, -1.0, 0.0), ez: v3(0.0, 0.0, -1.0) }
+            m.lathe(p, [[0.0, 3.6], [0.9, 3.0], [1.1, 2.0], [1.1, 0.0]], true, 24, .Chrome)
+            m.block(p, -2.4, 1.1, -0.35, 2.4, 1.16, 0.35, 0.0, .Gap)
+            m.block(p, -0.35, 1.1, -2.4, 0.35, 1.16, 2.4, 0.0, .Gap)
+        }
+    }
+    for left in [96.0f32, 268.0f32] {
+        for i in 0..9u64 {
+            let x = left + i.to_f32() * 7.0
+            m.quad(o, v3(x, y - 0.05, 236.0), v3(x + 2.6, y - 0.05, 236.0), v3(x + 2.6, y - 0.05, 196.0), v3(x, y - 0.05, 196.0), v3(0.0, -1.0, 0.0), .Gap)
+        }
+    }
+}
+/// The smoked blocks with which the hinges hold the cover; `o` is the cover's own frame, see [[lid_at]].
+pub fn holders(mut m: Mesh, o: Place) {
+    for hx in [57.0f32, 357.0f32] {
+        let x = hx - LID_IN
+        m.block(o, x - 12.0, 1.0, -4.2, x + 12.0, 25.0, 0.4, 0.5, .Gun)
+        m.block(o, x - 8.5, -1.5, -5.0, x + 8.5, 20.0, -4.2, 0.2, .Brushed)
+    }
+}
+
 /// LYRICS, YT SEARCH, TITLE and COVERS lie under each other beside the arm, NOISE below them; in millimetres.
 const SIDE_X: f32 = 385.0
 const SIDE_W: f32 = 28.0

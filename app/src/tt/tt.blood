@@ -287,6 +287,8 @@ pub fn Motion.build(t: Motion, mut m: scene.Mesh) {
     scene.wand(mut m, scene.wand_at(t.yaw, t.lift * TIP))
     let (at, shows) = t.disc()
     if t.record == 17 { scene.adapter(mut m) } else { scene.puck(mut m) }
+    scene.gap(mut m)
+    scene.holders(mut m, scene.lid_at(scene.LID_OPEN * ease(t.lid)))
     // on the platter only its print turns, which the colour takes from the pose
     if t.record != 0 && shows > 0.3 { scene.disc(mut m, if t.act == .None { scene.Place.flat(at.at) } else { at }, t.record) }
 }
@@ -366,7 +368,7 @@ pub fn Picture.refresh(mut o: Picture, t: Motion, mut w: ui.Window) -> bool need
     let last = o.seen ?? now
     let turned = o.spin != t.spin
     if !fresh && last == now && !turned && o.sharp { return false }
-    let shape = fresh || last.yaw != now.yaw || last.lift != now.lift || last.record != now.record || last.act != now.act || last.knobs != now.knobs
+    let shape = fresh || last.lid != now.lid || last.yaw != now.yaw || last.lift != now.lift || last.record != now.record || last.act != now.act || last.knobs != now.knobs
     if o.still.tris.is_empty() {
         let m = scene.Mesh.new()
         scene.body(mut m)

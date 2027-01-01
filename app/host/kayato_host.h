@@ -60,13 +60,30 @@ int32_t kayato_video_news(double *out, size_t out_len, uint8_t *name, size_t nam
 
 // ---- the turntable on the graphics card, on a layer under the main window's own
 int32_t kayato_stage_open(const uint8_t *program, size_t program_len); // main thread, after kayato_window_dress; 0 = no graphics card, or the program is refused
-void kayato_stage_mesh(uint32_t part, const float *corners, size_t len); // eight numbers a corner; part 0 to 4
-void kayato_stage_picture(uint32_t slot, const uint8_t *rgba, size_t len, uint32_t w, uint32_t h); // slot 0 to 4
+void kayato_stage_mesh(uint32_t part, const float *corners, size_t len); // eight numbers a corner; part 0 to 5
+void kayato_stage_picture(uint32_t slot, const uint8_t *rgba, size_t len, uint32_t w, uint32_t h); // slot 0 to 7
 void kayato_stage_place(const double *box, size_t box_len, uint32_t rate); // main thread: middle across from the window's middle, bottom, width, height in points; most pictures a second, 0 = as many as the screen shows
 uint64_t kayato_stage_changes(void); // counts changes of place, size and pictures
 int32_t kayato_stage_next(void); // waits for the next free picture; 0 = none now
 double kayato_stage_beat(void); // seconds between two refreshes of the screen
 void kayato_stage_draw(const float *look, size_t len); // draws into it and shows it
+
+// ---- the turntable on the whole screen, where it turns in the hand or by itself (src/tt/spin.blood). Main thread, except where it says otherwise.
+int32_t kayato_show_open(void); // on the screen that the stack is on; the stage draws there from now on. 0 = not possible
+void kayato_show_close(void);
+// Since the last call: the hand's way to the right and down in pixels, two fingers' turn to the left in radians, by how much
+// they enlarged it, 1 while the hand holds it, 1 when the usual view is asked for; then the picture's width and height. Any thread.
+void kayato_show_hand(double *out, size_t len);
+// What the keys show. now: who turns it (0 the hand, 1 left, 2 right, 3 any way), turns a minute, 1 when the cover is open,
+// the background by its number, 1 when it is blurred, 1 when there is a picture of one's own. words, a line each: the four
+// ways, tempo, its unit, open the cover, shut it, background, blur, end, the seven backgrounds, another picture.
+void kayato_show_tell(const double *now, size_t len, const uint8_t *words, size_t words_len);
+int32_t kayato_show_back(const uint8_t *path, size_t len, int32_t soft); // the picture behind it, a file of any kind the system knows; empty: plain black. 0 = it cannot be read
+int32_t kayato_show_cover(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h, int32_t soft); // or this one
+// What a hand asked for since the last call: 0 nothing, 1 the end, 2 another way, 3 another tempo, 4 the cover, 5 a background,
+// 6 a picture of one's own, which kayato_show_file names, 7 blur on or off; the number is in value[0].
+int32_t kayato_show_asked(double *value, size_t len);
+int64_t kayato_show_file(uint8_t *into, size_t len); // the length of its path; 0 when there is none
 double kayato_clock(void); // seconds of a clock that never jumps
 void kayato_rank(uint32_t kind); // what the calling thread does: 0 sound, which must be ready in time, 1 pictures, 2 a helper that shares their locks
 void kayato_awake(int32_t on); // main thread; on: something plays or moves, so the system shall not slow the app down while it is covered
@@ -80,12 +97,40 @@ void kayato_wall_row(const uint64_t *keys, size_t len); // from the front to the
 void kayato_wall_scale(double point, int32_t shown); // points a millimetre, as on the stack
 // What a hand did since the last call, and in key[0] with which sleeve: 0 nothing, 1 one click, 2 two clicks on the sleeve
 // in front, 3 "full screen" in the little menu of the right mouse button; on the full screen 4 next picture, 5 the one
-// before, 6 it was closed. 7 is a click on the line that names the source.
+// before, 6 it was closed, 9 next version of the picture, 10 the one before. 7 is a click on the line that names the source.
 int32_t kayato_wall_asked(uint64_t *key, size_t len);
 void kayato_wall_words(const uint8_t *text, size_t len); // the menu's two lines: full screen, next picture
 void kayato_wall_credit(const uint8_t *text, size_t len); // names the source of the sleeve in front, below it; empty takes the line away
 // Shows a picture alone on the whole screen that the stack is on, or takes the place of the one that is there.
-void kayato_page_show(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h, const uint8_t *words, size_t words_len);
+// `number` tells it from the others. `words` has six lines: what stands below it; then for the small panel of the (i)
+// button who shows it, which version it is, the word for pixels, what stands there while the original is on its way
+// (empty: this is the original), and what when it cannot be had.
+void kayato_page_show(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h, const uint8_t *words, size_t words_len, uint64_t number);
+
+// The same picture as it was scanned, as a file of any kind the system knows: it takes the place of the one with this
+// number as soon as it is decoded, without a change of its size on the screen. Any thread.
+void kayato_page_fine(uint64_t number, const uint8_t *file, size_t len); // an empty file: it cannot be had
+void kayato_page_tell(uint64_t number, const uint8_t *words, size_t len); // other words for the picture with this number
+// How far the picture on the screen is enlarged; 1 = all of it is seen, 0 = there is none.
+double kayato_page_zoom(void);
+
+// ---- the scene in the window of the COVERS key: a stand, a ring or a flow of sleeves. What it knows and how it moves is
+// in kayato_scene.h. Main thread, except where it says otherwise. A sleeve is known by its number.
+// Its place in the window with this title, from the upper left: x, y, width, height; without a size it is hidden. 0 = no such window yet.
+int32_t kayato_shelf_lay(const uint8_t *title, size_t title_len, const double *box, size_t box_len, uint32_t view, uint32_t design);
+// All sleeves in their order, for each its flags (1 = smaller than the others) and the letter that begins before it, or 0;
+// `front` is the place of the one in front, `stay`: it is the same sleeve as before.
+void kayato_shelf_row(const uint64_t *keys, size_t len, const uint8_t *flags, size_t flags_len, const uint8_t *letters, size_t letters_len, uint32_t front, int32_t stay);
+void kayato_shelf_name(uint64_t key, const uint8_t *text, size_t len); // name, line break, artist: stands on a sleeve without a picture
+void kayato_shelf_photo(uint64_t key, const uint8_t *file, size_t len); // its front, as a file of any kind the system knows; empty: it is no longer needed. Any thread.
+// Turns the front sleeve over: to a picture, or to its titles: name, artist, then a line each: place, tab, title, tab, length. Both empty: back to its front.
+void kayato_shelf_page(uint64_t key, const uint8_t *file, size_t len, const uint8_t *titles, size_t titles_len);
+void kayato_shelf_go(uint32_t i); // leafs to this place
+void kayato_shelf_lift(double secs); // draws the front sleeve out for so long: its record is put on
+void kayato_shelf_sign(const uint8_t *text, size_t len); // the word on the front of the crate
+void kayato_shelf_logo(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h); // or the logo
+void kayato_shelf_state(double *out, size_t len); // where the row is, the place it goes to, 1 while something moves, 1 while the front sleeve is turned over
+int32_t kayato_shelf_asked(void); // what a hand did since the last call: 0 nothing, 1 put the front one on, 2 turn it over, 3 the next view, 4 the whole screen, 5 the next design
 
 // ---- settings: language, pictures, devices, other apps' sound, inputs, Home Assistant's token
 int32_t kayato_german(void); // the first language of the Mac is German

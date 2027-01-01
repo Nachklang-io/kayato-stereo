@@ -1,0 +1,62 @@
+/// The turntable on the whole screen, where it can be turned about every axis: what its keys do, and what stands behind it.
+namespace rack
+
+/// The designs of the window with all sleeves whose rooms stand behind it, by the names of their pictures.
+pub const STAGES: [str; 4] = ["gold", "shop", "walnut", "acrylic"]
+
+pub struct Whole {
+    /// Somebody wants to see it.
+    ask: bool = false,
+    open: bool = false,
+    /// What the keys show, and the picture that was laid behind the turntable or is on its way.
+    told: Option<[f64; 7]> = .None,
+    behind: str = "",
+    /// There is a picture behind it, which the cover mirrors.
+    laid: bool = false,
+}
+/// The picture at this address is the one that it waits for.
+pub fn Whole.wants(w: Whole, at: str) -> bool { w.open && !at.is_empty() && w.behind.starts_with("cover|") && w.behind.ends_with("|${at}") }
+
+/// What a hand asked for, by the numbers of kayato_show_asked.
+pub fn Rack.touch_whole(mut s: Rack, kind: i32, value: f64) {
+    let n = std.num.max(0.0, value).to_u64()
+    match kind {
+        1 => { s.whole = Whole {} },
+        2 => { s.set.show.way = std.num.min(n, 3) },
+        3 => { s.set.show.tempo = std.num.clamp(value, tt.TEMPO[0].to_f64(), tt.TEMPO[1].to_f64()) },
+        // as a click on the cover: the record plays on below it
+        4 => { s.tt.m.open = !s.tt.m.open },
+        5 => { if n < 6 || s.set.show.own { s.set.show.back = std.num.min(n, 6) } },
+        7 => { if s.set.show.back == 6 { s.set.show.soft_own = !s.set.show.soft_own } else { s.set.show.soft = !s.set.show.soft } },
+        _ => {},
+    }
+    s.wake()
+}
+/// The cover of the record on the platter; empty when there is none.
+pub fn Rack.whole_cover(s: Rack) -> str {
+    let .Some(d) = s.tt.disc else { return "" }
+    if s.sleeve_of(d.key) is .Some(x) { let p = s.pages_of(x); if !p.is_empty() { return p[0].clone() } }
+    d.cover.clone()
+}
+/// Names the picture behind it; another name asks for another picture.
+pub fn Rack.whole_behind(s: Rack) -> str {
+    let c = s.set.show
+    match c.back {
+        1 | 2 | 3 | 4 => "design|${c.back}",
+        5 => { let at = s.whole_cover(); if at.is_empty() { "plain|" } else { "cover|${c.soft}|${at}" } },
+        6 => if c.own { "own|${c.soft_own}" } else { "plain|" },
+        _ => "plain|",
+    }
+}
+priv fn one(on: bool) -> f64 { if on { 1.0 } else { 0.0 } }
+/// For the keys: see kayato_show_tell. The last number is the language.
+pub fn Rack.whole_now(s: Rack) -> [f64; 7] {
+    let c = s.set.show
+    [c.way.to_f64(), c.tempo, one(s.tt.m.open), c.back.to_f64(), one(if c.back == 6 { c.soft_own } else { c.soft }), one(c.own), one(s.words.german)]
+}
+pub fn Rack.whole_words(s: Rack) -> str {
+    let out: Vec<str> = []
+    for t in ["By hand", "To the left", "To the right", "At random", "Speed", "turns a minute", "Open the cover", "Shut the cover", "Background", "Blur", "End",
+        "Plain black", "Black and gold", "Record shop", "Walnut", "Light acrylic", "Cover of the record", "Own picture…", "Another picture…"] { out.push(s.words.t(t)) }
+    std.text.join(out, "\n")
+}

@@ -47,7 +47,7 @@ int main(int argc, char **argv) {
         NSData *program = [NSData dataWithContentsOfFile:@(argv[2])], *numbers = file(dir, @"look.f32");
         if (!g_card || !program || numbers.length < LOOKS * 16 || !prepare(program.bytes, program.length)) return 1;
         for (uint32_t i = 0; i < PARTS; i++) { NSData *m = file(dir, [NSString stringWithFormat:@"mesh%u.f32", i]); kayato_stage_mesh(i, m.bytes, m.length / 4); }
-        NSArray *names = @[ @"badge", @"label", @"label", @"sticker", @"strip", @"ink", @"ink" ];
+        NSArray *names = @[ @"badge", @"label", @"label", @"sticker", @"strip", @"ink", @"ink", @"back" ];
         for (NSString *f in [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil]) for (uint32_t i = 0; i < SLOTS; i++) {
             unsigned w, h;
             if ([f hasPrefix:[names[i] stringByAppendingString:@"-"]] && sscanf(f.UTF8String + [names[i] length] + 1, "%ux%u", &w, &h) == 2) { NSData *p = file(dir, f); kayato_stage_picture(i, p.bytes, p.length, w, h); }

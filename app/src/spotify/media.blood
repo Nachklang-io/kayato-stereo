@@ -17,7 +17,25 @@ pub enum Kind { Album, Playlist, Track, Artist,
 pub fn Kind.word(k: Kind) -> str { match k { .Album => "album", .Playlist => "playlist", .Track => "track", .Artist => "artist", .Liked => "liked", .Recent => "recent" } }
 pub fn Kind.of(s: str) -> Option<Kind> { match s { "album" => .Some(.Album), "playlist" => .Some(.Playlist), "track" => .Some(.Track), "artist" => .Some(.Artist), "liked" => .Some(.Liked), "recent" => .Some(.Recent), _ => .None } }
 /// A line of a list to choose from. A song brings its media along.
-pub struct Entry { kind: Kind, id: str, name: str, sub: str = "", song: Option<Media> = .None }
+pub struct Entry { kind: Kind, id: str, name: str, sub: str = "", song: Option<Media> = .None,
+    /// Of an album: who made it, when, and its cover.
+    artist: str = "", year: u64 = 0, cover: str = "" }
+/// Which album a record of the collection is. `sure`: this one; else `list` are those that it could be, the likeliest
+/// first. `failed`: Spotify did not answer.
+pub struct Matched { id: str, sure: Option<Entry> = .None, list: Vec<Entry> = [], failed: bool = false, by_hand: bool = false }
+/// The album among several that a record is: of those that fit for sure the one with the same whole name, then the nearest year.
+pub fn match_of(o: archive.Owned, found: Vec<Entry>) -> Matched {
+    let out = Matched { id: o.id.clone() }
+    let best: i64 = 1000000
+    for n in [3u64, 2, 1] { for e in found {
+        if o.rate(e.name, e.artist) != n { continue }
+        if n < 3 { out.list.push(e.clone()); continue }
+        let far = if e.year == 0 || o.year == 0 { 50 } else { (std.num.max(e.year, o.year) - std.num.min(e.year, o.year)).to_i64() }
+        if e.name.lower() != o.name.lower() { far += 10000 }
+        if far < best { best = far; out.sure = .Some(e.clone()) }
+    } }
+    out
+}
 /// What Spotify knows about a song. `liked` is none until it is known.
 pub struct Facts { uri: str, name: str = "", artists: Vec<(str, str)> = [], album: str = "", album_id: str = "", date: str = "", cover: str = "", form: str = "", no: u64 = 0, of: u64 = 0, disc: u64 = 0, explicit: bool = false, liked: Option<bool> = .None }
 pub fn Facts.who(f: Facts) -> str { let out = ""; for a in f.artists { if !out.is_empty() { out.push(", ") }; out.push(a.1) }; out }
@@ -80,11 +98,11 @@ pub fn read_entries(text: [u8], kind: Kind, mut out: Vec<Entry>) -> str fails { 
             .Artist => out.push(Entry { kind, id: x.str_or("id", "")?, name: x.str_or("name", "")? }),
             .Album => {
                 let year = x.str_or("release_date", "")?
-                out.push(Entry { kind, id: x.str_or("id", "")?, name: x.str_or("name", "")?, sub: "${artists(x)?}${if year.len() >= 4 { " · ${year[0..4]}" } else { "" }}" })
+                out.push(Entry { artist: artists(x)?, year: if year.len() >= 4 { std.num.parse_u64("${year[0..4]}") catch { _ => 0 } } else { 0 }, cover: image_of(x)?, kind, id: x.str_or("id", "")?, name: x.str_or("name", "")?, sub: "${artists(x)?}${if year.len() >= 4 { " · ${year[0..4]}" } else { "" }}" })
             },
             .Playlist => {
                 let by = if x.opt_field("owner")? is .Some(o) { o.opt_str("display_name")? ?? "" } else { "" }
-                out.push(Entry { kind, id: x.str_or("id", "")?, name: x.str_or("name", "")?, sub: if by.is_empty() { "" } else { "by ${by}" } })
+                out.push(Entry { kind, id: x.str_or("id", "")?, name: x.str_or("name", "")?, cover: image_of(x)?, sub: if by.is_empty() { "" } else { "by ${by}" } })
             },
         }
     }
@@ -114,6 +132,12 @@ pub fn read_songs(text: [u8], mut out: Media) -> str fails { std.json.Bad } {
         if song_of(x)? is .Some(s) { out.songs.push(s) }
     }
     next_of(page)?
+}
+/// The cover of an album, a playlist or a track that was asked for alone.
+pub fn read_cover(text: [u8]) -> str fails { std.json.Bad } {
+    let x = std.json.Cursor.new(text)
+    if x.opt_field("album")? is .Some(a) { if is_there(a) { return image_of(a)? } }
+    image_of(x)?
 }
 /// Reads a track object, as asked for alone.
 pub fn read_facts(text: [u8], uri: str) -> Facts fails { std.json.Bad } {

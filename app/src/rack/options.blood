@@ -25,6 +25,9 @@ pub enum Opt {
     Discogs
     DiscogsOff
     DiscogsPage
+    /// The user's records at Discogs in the window with all sleeves, and their name there.
+    Records
+    RecordsName
     SlowPictures
     Choose { aim: Aim }
     /// A line of the list that is open for an [[Aim]].
@@ -47,7 +50,8 @@ pub enum Errand { None, Logo, Token, TubeKey, TubeDrop, DiscogsKey, DiscogsDrop,
 
 /// State of the settings' panel.
 pub struct Options {
-    fields: [ui.TextField; 6] = [ui.TextField { value: "" }, ui.TextField { value: "" }, ui.TextField { value: "" }, ui.TextField { value: "" }, ui.TextField { value: "" }, ui.TextField { value: "" }],
+    /// Home Assistant's, and the user's name at Discogs.
+    fields: [ui.TextField; 7] = [ui.TextField { value: "" }, ui.TextField { value: "" }, ui.TextField { value: "" }, ui.TextField { value: "" }, ui.TextField { value: "" }, ui.TextField { value: "" }, ui.TextField { value: "" }],
     /// The devices of the list that is open, and what it is for.
     devices: Vec<setup.Device> = [],
     aim: Aim = Aim.Phones,
@@ -65,7 +69,7 @@ pub fn Rack.option(mut s: Rack, o: Opt) {
         .Open => {
             s.menu = if s.menu == .Settings { .None } else { .Settings }
             let h = s.set.home.clone()
-            for (i, v) in [(0u64, h.url.clone()), (1u64, h.remote.clone()), (2u64, h.power.clone()), (3u64, h.monitor.clone()), (4u64, h.power_name.clone()), (5u64, h.monitor_name.clone())] { s.options.fields[i].set(v) }
+            for (i, v) in [(0u64, h.url.clone()), (1u64, h.remote.clone()), (2u64, h.power.clone()), (3u64, h.monitor.clone()), (4u64, h.power_name.clone()), (5u64, h.monitor_name.clone()), (6u64, s.set.discogs_name.clone())] { s.options.fields[i].set(v) }
             s.options.note = ""
             if s.menu == .Settings && s.music.signed_in { s.music.asks.push(.Speakers) }
         },
@@ -85,6 +89,8 @@ pub fn Rack.option(mut s: Rack, o: Opt) {
         .Discogs => { s.errand = .DiscogsKey },
         .DiscogsOff => { if s.options.discogs_sure > 0.0 { s.options.discogs_sure = 0.0; s.errand = .DiscogsDrop } else { s.options.discogs_sure = 5.0 } },
         .DiscogsPage => { s.link = "https://www.discogs.com/settings/developers" },
+        .Records => { s.set.records = !s.set.records; if s.set.records { s.set.shelf.list = "records" } },
+        .RecordsName => { s.set.discogs_name = cut("${std.text.trim(s.options.fields[6].value)}", 60); s.options.fields[6].set(s.set.discogs_name.clone()); s.options.discogs_note = "Saved." },
         .SlowPictures => { s.set.slow_pictures = !s.set.slow_pictures },
         .Choose { aim } => {
             s.options.aim = aim; s.options.devices = []
@@ -361,6 +367,17 @@ pub fn settings_panel(mut v: ui.View<Msg>, s: Rack) {
                 if o.has_discogs { v.button_box("drop", if o.discogs_sure > 0.0 { w.t("Click again to delete") } else { w.t("Delete the key") }, .Fixed { pt: 150.0 }, .Fixed { pt: 30.0 }, if o.discogs_sure > 0.0 { k.chosen } else { k.key }, .Setup { opt: .DiscogsOff }) } else { v.button_box("page", w.t("Create a key"), .Fixed { pt: 150.0 }, .Fixed { pt: 30.0 }, k.key, .Setup { opt: .DiscogsPage }) }
             }
             if !o.discogs_note.is_empty() { v.text_box("discogsnote", w.t(o.discogs_note), .Fill, .Hug, k.quiet) }
+            if o.has_discogs {
+                choice(mut v, k, "records", mark(c.records, w.t("Show my collection under COVERS")), "Discogs", .Records)
+                if c.records {
+                    v.row("dname", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                        v.text_field("name", w.t("User name at Discogs (empty: the key's owner)"), o.fields[6], ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: k.field }, |move c| .Field { i: 6, change: move c })
+                        v.on_key(.Enter, ui.Mods {}, .Setup { opt: .RecordsName })
+                        v.button_box("save", w.t("Save"), .Fixed { pt: 90.0 }, .Fixed { pt: 32.0 }, k.key, .Setup { opt: .RecordsName })
+                    }
+                    v.text_box("dnote", w.t("The list is only read and never kept for longer than six hours."), .Fill, .Hug, k.quiet)
+                }
+            }
             v.text_box("discogswhy", w.t("With a free key of your own, Discogs fills what is missing."), .Fill, .Hug, k.quiet)
             v.text_box("discogslegal", "This application uses Discogs' API but is not affiliated with, sponsored or endorsed by Discogs. 'Discogs' is a trademark of Zink Media, LLC.", .Fill, .Hug, k.quiet)
         }

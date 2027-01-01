@@ -27,6 +27,8 @@ pub enum Msg {
     Setup { opt: Opt }
     Find { seek: Seek }
     List { act: ListAct }
+    /// The window with all sleeves.
+    Shelf { act: ShelfAct }
     Loop { act: Loop }
     Net { act: NetAct }
     Beam { act: Beam }
@@ -37,6 +39,8 @@ pub enum Msg {
     /// The versions of a cover.
     Version { act: Ver }
     Favor { act: Fav }
+    /// The turntable on the whole screen.
+    Whole
     TrayMenu
     Quit
 }
@@ -47,7 +51,7 @@ pub enum Act { RecordFiles, LabelTape, DiscTitle { n: u64 }, Flip, TakeOff, Disc
 
 /// The menu that is open.
 @derive(Copy, Eq)
-pub enum Menu { None, Units, Platter, Tray, Well, Titles, Music, Name, Settings, Devices, Stations, Places, Videos, Titles737, Queue, Artist, Big, Infrared, Disc, Versions, Dye }
+pub enum Menu { None, Units, Platter, Tray, Well, Titles, Music, Name, Settings, Devices, Stations, Places, Videos, Titles737, Queue, Artist, Big, Infrared, Disc, Versions, Dye, Labels }
 
 /// A knob in the hand: which one, and where it stood when it was taken.
 struct Grab { id: str, from: f32 }
@@ -66,6 +70,8 @@ pub struct Rack {
     tt: tt.Turntable = tt.Turntable.new(),
     /// The turntable's picture, drawn in 3D.
     model: tt.Picture = tt.Picture.new(),
+    /// It fills the screen, where it can be turned.
+    whole: Whole = Whole {},
     /// It is drawn by the graphics card, under everything else in the window.
     staged: bool = false,
     /// Where a hand took the turntable, how far the arm's angle was from it, and whether it has moved.
@@ -115,9 +121,16 @@ pub struct Rack {
     /// Which of its pictures the sleeve in front shows, and which sleeve and picture fill the screen.
     leaf: u64 = 0,
     big: Option<(u64, u64)> = .None,
+    /// Which version of that picture it is, where there are several scans of the same side.
+    face: u64 = 0,
+    /// What was written beside it last.
+    beside: str = "",
+    /// The address of what is on the whole screen as it was scanned; empty when it is on its way or there is none.
+    fine: str = "",
     /// What the Cover Art Archive is to be asked.
     art_asks: Vec<archive.Ask> = [],
     versions: Versions = Versions {},
+    shelf: ShelfWin = ShelfWin {},
     /// Files to be read for a unit, and the unit that closes when its music is in.
     wants: Vec<sound.Want> = [],
     priv shut: Option<front.Unit> = .None,
@@ -236,6 +249,7 @@ pub fn update(mut s: Rack, move m: Msg) {
             s.options.discogs_sure = std.num.max(0.0, s.options.discogs_sure - s.dt)
             s.tube.sure = std.num.max(0.0, s.tube.sure - s.dt)
             s.list_step()
+            s.shelf_step()
             s.awake = std.num.max(0.0, s.awake - s.dt)
         },
         .Touch { unit, part, touch } => {
@@ -304,12 +318,14 @@ pub fn update(mut s: Rack, move m: Msg) {
         .Setup { opt } => s.option(opt),
         .Find { seek } => s.seek(move seek),
         .List { act } => s.list_act(act),
+        .Shelf { act } => s.shelf_act(move act),
         .Loop { act } => s.practice(move act),
         .Net { act } => s.network(move act),
         .Beam { act } => s.infrared(act),
         .Field { i, change } => { let _ = s.options.fields[i].apply_change(change) },
         .Room { which } => { if !s.options.has_token { s.option(.Open) } else if !s.home_busy { s.home_busy = true; s.home_asks.push(.Switch { which, on: s.home_now[which] != "on" }) } },
         .Music { ear } => s.listen(move ear),
+        .Whole => { s.menu = .None; s.whole.ask = true },
         .Version { act } => s.version(act),
         .Favor { act } => s.favor(act),
         .TrayMenu => { if s.cd.open { s.menu = .Tray } },
@@ -467,7 +483,7 @@ priv fn press(mut s: Rack, id: str) {
         "ttCue" => s.tt.cue(),
         "ttSpeed" => { s.tt.m.fast = !s.tt.m.fast },
         "ttSize" => { s.tt.m.big = !s.tt.m.big },
-        "ttCovers" => { s.show_wall = !s.show_wall; s.tell(s.words.t(if s.show_wall { "The covers lean at the wall" } else { "The covers are put away" })) },
+        "ttCovers" => s.shelf_act(.Open),
         "ttPrint" => { s.tt.print = !s.tt.print},
         "cdTray" => { if s.cd.power { if s.cd.open { s.menu = .Tray } else { s.cd.eject() } } },
         "cdList" => { if s.cd.power { if s.cd.toc && !s.cd.open { s.menu = .Disc } } },
@@ -678,6 +694,7 @@ priv fn menu(mut v: ui.View<Msg>, s: Rack) {
         .Disc => { disc_panel(mut v, s); return },
         .Versions => { versions_panel(mut v, s); return },
         .Dye => { dye_panel(mut v, s); return },
+        .Labels => { labels_panel(mut v, s); return },
         .Big => { big_view(mut v, s); return },
         .Settings => { settings_panel(mut v, s); return },
         .Devices => { device_panel(mut v, s); return },
@@ -699,7 +716,9 @@ priv fn menu(mut v: ui.View<Msg>, s: Rack) {
                 if s.tt.m.record != 0 { lines.push(Line { text: w.t("Take off the record"), msg: .Pick { act: .TakeOff } }) }
             }
             if s.sleeve_in(.Tt) is .Some(key) { lines.push(Line { text: w.t("Choose the version of the cover…"), msg: .Version { act: .Open { key } } }) }
+            if s.sleeve_in(.Tt) is .Some(_) { lines.push(Line { text: w.t("Choose the picture on the label…"), msg: .Version { act: .Labels } }) }
             if s.tt.disc is .Some(d) && d.key != 0 { lines.push(Line { text: w.t("Colour of the vinyl…"), msg: .Version { act: .Dye } }) }
+            if s.staged { lines.push(Line { text: w.t("Whole screen in 3D…"), msg: .Whole }) }
             favorite_lines(s, .Tt, mut lines)
             if s.credit_of(.Tt) is .Some(_) { lines.push(Line { text: DISCOGS, msg: .Pick { act: .Source { unit: .Tt } } }) }
         },
@@ -812,6 +831,7 @@ priv fn bar(mut v: ui.View<Msg>, s: Rack) {
             bar_key(mut v, "fit", w.t("Fit"), 78.0, .Fit)
             bar_key(mut v, "more", "+", 28.0, .Zoom { by: 1.1 })
             bar_key(mut v, "ontop", if s.on_top { w.t("On top ✓") } else { w.t("Keep on top") }, 120.0, .OnTop)
+            if s.staged && !s.hidden[front.Unit.Tt.ix()] { bar_key(mut v, "whole", "3D", 34.0, .Whole) }
             bar_key(mut v, "set", "⚙", 28.0, .Setup { opt: .Open })
             bar_key(mut v, "quit", "✕", 28.0, .Quit)
         }

@@ -1,0 +1,44 @@
+/// A collection in the shape that Discogs sends.
+namespace archive
+
+priv fn owned(id: u64, title: str, artists: str, formats: str) -> str { "{\"id\":${id},\"date_added\":\"2024-01-01\",\"basic_information\":{\"id\":${id},\"title\":\"${title}\",\"year\":1977,\"cover_image\":\"https://i.discogs.com/${id}.jpg\",\"thumb\":\"https://i.discogs.com/t${id}.jpg\",\"artists\":[${artists}],\"formats\":[${formats}]}}" }
+const LP: str = "{\"name\":\"Vinyl\",\"qty\":\"1\",\"text\":\"Red Translucent\",\"descriptions\":[\"LP\",\"Album\"]}"
+const SEVEN: str = "{\"name\":\"Vinyl\",\"qty\":\"1\",\"descriptions\":[\"7\\\"\",\"Single\"]}"
+
+test "records and CDs of a collection, each once" {
+    let (all, seen): (Vec<Owned>, Set<str>) = ([], Set.new())
+    let text = "{\"pagination\":{\"pages\":3},\"releases\":[${owned(1, "Low", "{\"name\":\"David Bowie\",\"anv\":\"\",\"join\":\"\"}", LP)},${owned(2, "Tape", "", "{\"name\":\"Cassette\"}")},${owned(3, "Trio", "{\"name\":\"Genesis (2)\",\"join\":\"&\"},{\"name\":\"X\",\"anv\":\"Y\",\"join\":\"\"}", SEVEN)},${owned(1, "Low", "", LP)},${owned(4, "Disc", "{\"name\":\"B\",\"join\":\",\"},{\"name\":\"C\"}", "{\"name\":\"CD\",\"qty\":\"2\"}")}]}"
+    read_owned(bytes(text), mut all, mut seen)?
+    assert read_pages(bytes(text))? == 3
+    assert all.len() == 3
+    assert all[0] == Owned { id: "1", name: "Low", artist: "David Bowie", year: 1977, pic: "https://i.discogs.com/1.jpg", note: "Red Translucent" }
+    assert all[1].artist == "Genesis & Y" && all[1].small && all[1].first() == "Genesis"
+    assert all[2].kind == .Disc && all[2].artist == "B, C" && all[2].first() == "B"
+}
+test "how well an album fits a record" {
+    let o = Owned { id: "1", name: "Animals (2018 Remix)", artist: "Pink Floyd" }
+    assert o.rate("Animals", "Pink Floyd") == 3 && o.rate("Animals [Deluxe]", "Pink Floyd, Guest") == 3
+    assert o.rate("Animals", "Somebody") == 1 && o.rate("Animals Live", "Pink Floyd") == 2 && o.rate("The Wall", "Pink Floyd") == 0
+    assert Owned { id: "1", name: "", artist: "" }.rate("", "") == 0
+    assert bare("A - B (C)") == "A" && bare("(What's the Story)") == "(What's the Story)"
+}
+test "titles with their places, and the pressing at MusicBrainz" {
+    let t = read_titles(bytes("{\"tracklist\":[{\"position\":\"\",\"type_\":\"heading\",\"title\":\"One\"},{\"position\":\"A1\",\"type_\":\"track\",\"title\":\"Song\",\"duration\":\"4:05\"},{\"position\":\"2\",\"title\":\"Two\",\"duration\":\"\"}]}"))?
+    assert t == [Cut { side: "A1", name: "Song", secs: 245.0 }, Cut { side: "2", name: "Two", secs: 0.0 }]
+    let id = "b8ee4313-2915-40f1-913d-ac0315b4ba3d"
+    assert read_links(bytes("{\"relations\":[{\"release\":{\"id\":\"${id}\"}},{\"release\":{\"id\":\"../x\"}}]}"))? == [id]
+    assert read_links(bytes("{\"error\":\"Not Found\"}"))?.is_empty()
+    let (a, b) = ("https://coverartarchive.org/release/x/1-1200.jpg", "https://coverartarchive.org/release/x/2-1200.jpg")
+    assert original(a) == "https://coverartarchive.org/release/x/1.jpg" && original("https://i.discogs.com/1-1200.jpg") == "" && original("https://coverartarchive.org/release/x/1-500.jpg") == "https://coverartarchive.org/release/x/1.jpg"
+    assert source(a) == "Cover Art Archive" && source("https://i.discogs.com/1.jpg") == "Discogs" && source("/music/1.mp3") == ""
+}
+priv fn scan(types: Vec<str>, at: str) -> Pic { Pic { types: types.clone(), comment: "", at: at.clone() } }
+test "scans of the same side are versions of one page, the rough ones last" {
+    let pics: Vec<Pic> = [scan(["Back"], "b1"), scan(["Front", "Watermark"], "f3"), scan(["Front"], "f1"), scan(["Booklet"], "x"), scan(["Front"], "f2"), scan(["Front", "Back"], "both"), scan(["Back", "Raw/Unedited"], "b2"), scan(["Medium", "Raw/Unedited"], "no")]
+    let o = opened_from("7", pics)
+    assert o.pages == ["f1", "b1", "x", "both"] && o.fronts == ["f1", "f2", "f3"] && o.backs == ["b1", "b2"] && o.media == ["no"]
+    assert opened_from("7", [scan(["Back"], "b1")]) == Opened { id: "7" }
+    assert opened_from("7", [scan(["Front", "Back"], "both")]).pages == ["both"]
+    o.join(Opened { id: "7", pages: ["d"], fronts: ["d", "f2"] })
+    assert o.pages.len() == 4 && o.fronts == ["f1", "f2", "f3", "d"]
+}
