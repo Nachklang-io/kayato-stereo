@@ -37,6 +37,8 @@ pub fn Rack.shelf_words(s: Rack) -> (str, str) {
     (x.name.clone(), archive.noted(line))
 }
 
+/// The window's own three buttons lie at the left of the top row.
+const LIGHTS: f32 = 84.0
 pub fn draw_shelf(s: Rack, mut v: ui.View<Msg>) {
     let w = s.words
     let c = s.set.shelf
@@ -56,9 +58,9 @@ pub fn draw_shelf(s: Rack, mut v: ui.View<Msg>) {
     v.stack("shelf", ui.Box { style: v.style(ui.Style { bg: .Some(of(t.floor)) }), w: .Fill, h: .Fill }) { mut v =>
         // the lists
         front.plate(mut v, 1.0, "top", 0, 0.0, 0.0, wide, top, ui.Style { bg: .Some(of(t.top)) })
-        let each = std.num.min(220.0, (wide - 16.0) / s.shelf_lists().to_f32())
+        let each = std.num.min(220.0, (wide - LIGHTS - 8.0) / s.shelf_lists().to_f32())
         for i in 0..s.shelf_lists() {
-            front.at(mut v, 1.0, "list", i, 8.0 + i.to_f32() * each, 6.0, each - 6.0, 34.0) { mut v =>
+            front.at(mut v, 1.0, "list", i, LIGHTS + i.to_f32() * each, 6.0, each - 6.0, 34.0) { mut v =>
                 v.button_box("b", w.t(["Played lately", "Favorites", "My records"][i]), .Fill, .Fill, if i == list { main_ } else { plain_ }, .Shelf { act: .List { i } })
             }
         }
