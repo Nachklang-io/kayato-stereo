@@ -2,11 +2,14 @@
 /// itself is drawn by the system's layers (host/kayato_scene.h); here is what is in it, and everything around it.
 namespace rack
 
-/// Where a sleeve in the window comes from: from the music chosen lately, the favorites, or the records at Discogs.
+/// Where a sleeve in the window comes from: from the music chosen lately, the favorites, the records at Discogs, or the albums that
+/// KAYATO for Home Assistant has.
 @derive(Copy, Eq)
-pub enum From { Played, Favorite, Record }
+pub enum From { Played, Favorite, Record, House }
 pub struct Item { key: u64, from: From, id: str = "", kind: str = "", name: str, artist: str = "", year: u64 = 0, note: str = "", pic: str = "",
     small: bool = false, disc: bool = false,
+    /// All pictures of an album from Home Assistant, and the release at Discogs that they are from.
+    pages: Vec<str> = [], discogs: str = "",
     /// What it is found by, and what it is sorted by.
     priv find: str = "", priv by_name: str = "", priv by_artist: str = "" }
 
@@ -30,9 +33,13 @@ pub struct ShelfWin {
     rev: u64 = 0, priv sent: u64 = 0, priv stay: bool = false,
     front: u64 = 0, moving: bool = false, page: u64 = 0, turned: bool = false,
     words: ui.TextField = ui.TextField { value: "" },
+    /// What was put on last when the list was built.
+    priv newest: u64 = 0,
     priv made_of: str = "", priv sorted_by: str = "",
     /// The collection as it was read last.
     records: Vec<archive.Owned> = [], records_rev: u64 = 0, busy: bool = false, trouble: str = "", came: i64 = 0, priv renew: bool = false,
+    /// The albums from Home Assistant, whether they were ever there since the start, and that somebody asked for them again.
+    albums: Vec<home.Sleeve> = [], priv albums_rev: u64 = 0, has_house: bool = false, priv again: bool = false,
     opens: Vec<str> = [], opened: Vec<archive.Opened> = [], priv asked: Vec<str> = [],
     /// The front sleeve is to be turned over as soon as its titles or pictures are there.
     priv turn: u64 = 0,
@@ -50,7 +57,8 @@ pub struct ShelfWin {
     priv signed: str = "" }
 
 pub const SHELF_TITLE: str = "KAYATO Covers"
-const LISTS: [str; 3] = ["played", "favorites", "records"]
+const LISTS: [str; 4] = ["played", "favorites", "records", "house"]
+const LIST_NAMES: [str; 4] = ["Played lately", "Favorites", "My records", "Home Assistant"]
 const ORDERS: [str; 4] = ["given", "artist", "name", "year"]
 const ABC: str = "#ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 /// From so many sleeves on it is worth while to search and to sort.
@@ -71,9 +79,17 @@ priv fn place_of(list: [str], s: str) -> u64 { for i in 0..list.len { if list[i]
 priv fn Item.dress(mut i: Item) { i.find = sort_name("${i.name} ${i.artist} ${i.year}"); i.by_name = filed(i.name); i.by_artist = filed(i.artist) }
 pub fn record_key(id: str) -> u64 { std.hash.fnv1a("record|${id}") }
 
-/// The lists that there are; the records only when they are switched on.
-pub fn Rack.shelf_lists(s: Rack) -> u64 { if s.set.records { 3 } else { 2 } }
-pub fn Rack.shelf_list(s: Rack) -> u64 { let i = place_of(LISTS, s.set.shelf.list); if i < s.shelf_lists() { i } else { 0 } }
+/// An album from Home Assistant whose number at Spotify is not known is looked for under this name.
+fn house_id(uri: str) -> str { "house|${uri}" }
+
+/// The lists that there are, by their places in [[LISTS]]: the records only when they are switched on, and the albums from
+/// Home Assistant only when it has answered.
+pub fn Rack.shelf_lists(s: Rack) -> Vec<u64> { let out: Vec<u64> = [0, 1]; if s.set.records { out.push(2) }; if s.shelf.has_house { out.push(3) }; out }
+pub fn Rack.shelf_list(s: Rack) -> u64 { let i = place_of(LISTS, s.set.shelf.list); if s.shelf_lists().contains(i) { i } else { 0 } }
+/// The album at Spotify that plays for a record or an album from Home Assistant; as [[Rack.album_of]].
+pub fn Rack.plays(s: Rack, x: Item) -> Option<str> { if x.from == .Record || x.kind == "house" { s.album_of(x.id) } else { .Some(x.id.clone()) } }
+/// Whether its album at Spotify has to be looked for by its name.
+pub fn Item.by_match(x: Item) -> bool { x.from == .Record || x.kind == "house" }
 /// The sleeve in front.
 pub fn Rack.shelf_item(s: Rack) -> Option<Item> { if s.shelf.front < s.shelf.row.len() { .Some(s.shelf.items[s.shelf.row[s.shelf.front]].clone()) } else { .None } }
 pub fn Rack.shelf_with(s: Rack, key: u64) -> Option<Item> { if key != 0 { for x in s.shelf.items { if x.key == key { return .Some(x.clone()) } } }; .None }
@@ -97,17 +113,24 @@ priv fn Rack.shelf_items(s: Rack) -> Vec<Item> {
     let out: Vec<Item> = []
     match s.shelf_list() {
         0 => {
-            for part in 0..2u64 { for x in if part == 0 { s.wall } else { s.set.past } {
+            let row = s.wall.clone()
+            for x in s.set.past { row.push(x.clone()) }
+            for i in s.by_time(row) {
+                let x = row[i]
                 if x.shape() == .Tape && x.name.is_empty() { continue }
                 let pages = s.pages_of(x)
                 let pic = if pages.is_empty() { "" } else { pages[0].clone() }
                 out.push(Item { key: x.key(), from: .Played, id: x.id.clone(), kind: x.kind.clone(), name: x.name.clone(), artist: x.artist.clone(), pic, small: x.seen() != .Album, disc: x.shape() == .Disc })
-            } }
+            }
         },
         1 => { for kind in ["album", "playlist", "track"] { for i in s.favorites_of(kind) {
             let f = s.set.favorites[i]
             out.push(Item { key: std.hash.fnv1a("favorite|${f.kind}|${f.id}"), from: .Favorite, id: f.id.clone(), kind: f.kind.clone(), name: f.name.clone(), artist: f.artist.clone(), pic: f.cover.clone(), small: f.kind == "track" })
         } } },
+        3 => { for a in s.shelf.albums {
+            let known = !a.spotify.is_empty()
+            out.push(Item { key: std.hash.fnv1a("house|${a.uri}"), from: .House, id: if known { a.spotify.clone() } else { house_id(a.uri) }, kind: if known { "album" } else { "house" }, name: a.name.clone(), artist: a.artist.clone(), year: a.year, pic: if a.pages.is_empty() { "" } else { a.pages[0].clone() }, pages: a.pages.clone(), discogs: a.discogs.clone(), small: a.small })
+        } },
         _ => { for o in s.shelf.records { out.push(Item { key: record_key(o.id), from: .Record, id: o.id.clone(), name: o.name.clone(), artist: o.artist.clone(), year: o.year, note: o.note.clone(), pic: o.pic.clone(), small: o.small || o.kind == .Disc, disc: o.kind == .Disc }) } },
     }
     for i in 0..out.len() { out[i].dress() }
@@ -151,13 +174,14 @@ priv fn Rack.shelf_key(s: Rack) -> u64 { if s.shelf.front < s.shelf.row.len() { 
 priv fn Rack.shelf_renew(mut s: Rack) {
     let list = s.shelf_list()
     let mark = "${list}"
-    if list == 0 { for x in s.wall { mark.push("|${x.key()}|"); let p = s.pages_of(x); if !p.is_empty() { mark.push(p[0]) } }; mark.push("|${s.set.past.len()}") } else if list == 1 { mark.push("|${s.set.favorites_by}"); for f in s.set.favorites { mark.push("|${f.id}${if f.cover.is_empty() { "" } else { "+" }}") } } else { mark.push("|${s.shelf.records_rev}") }
+    if list == 0 { for x in s.wall { mark.push("|${x.key()}|"); let p = s.pages_of(x); if !p.is_empty() { mark.push(p[0]) } }; mark.push("|${s.set.past.len()}|${s.sharing.times_rev}") } else if list == 1 { mark.push("|${s.set.favorites_by}"); for f in s.set.favorites { mark.push("|${f.id}${if f.cover.is_empty() { "" } else { "+" }}") } } else if list == 3 { mark.push("|${s.shelf.albums_rev}") } else { mark.push("|${s.shelf.records_rev}") }
     let by = "${s.set.shelf.order}|${s.shelf.words.value}"
     let key = s.shelf_key()
     if mark != s.shelf.made_of {
         // newest music goes to the front; elsewhere the hand stays where it is
         let list_new = !s.shelf.made_of.starts_with("${list}")
-        let newest = list == 0 && s.set.shelf.order == "given" && !s.wall.is_empty() && !s.shelf.items.is_empty() && s.shelf.items[0].key != s.wall[0].key()
+        let newest = list == 0 && s.set.shelf.order == "given" && !s.wall.is_empty() && s.shelf.newest != 0 && s.shelf.newest != s.wall[0].key()
+        s.shelf.newest = if s.wall.is_empty() { 0 } else { s.wall[0].key() }
         s.shelf.made_of = move mark
         s.shelf.items = s.shelf_items()
         s.shelf.sorted_by = by.clone()
@@ -175,7 +199,7 @@ pub fn Rack.album_of(s: Rack, record: str) -> Option<str> {
     } }
     .None
 }
-priv fn Rack.remember(mut s: Rack, record: str, album: str, name: str, hand: bool) {
+fn Rack.remember(mut s: Rack, record: str, album: str, name: str, hand: bool) {
     let i = s.set.matches.find_index() { m => m.record == record }
     let new = setup.Match { record: record.clone(), album: album.clone(), name: name.clone(), hand, at: s.shelf.time }
     if i is .Some(at) { s.set.matches[at] = move new } else { s.set.matches.push(move new) }
@@ -183,7 +207,11 @@ priv fn Rack.remember(mut s: Rack, record: str, album: str, name: str, hand: boo
     for u in s.shelf.unsure { if u.id != record { rest.push(u.clone()) } }
     s.shelf.unsure = move rest
 }
-priv fn Rack.record(s: Rack, id: str) -> Option<archive.Owned> { for o in s.shelf.records { if o.id == id { return .Some(o.clone()) } }; .None }
+pub fn Rack.record(s: Rack, id: str) -> Option<archive.Owned> {
+    for o in s.shelf.records { if o.id == id { return .Some(o.clone()) } }
+    for a in s.shelf.albums { if house_id(a.uri) == id { return .Some(archive.Owned { id: id.clone(), name: a.name.clone(), artist: a.artist.clone(), year: a.year }) } }
+    .None
+}
 priv fn Rack.look_for(mut s: Rack, id: str, words: str) {
     let .Some(o) = s.record(id) else { return }
     if !s.music.signed_in { return }
@@ -210,7 +238,7 @@ priv fn Rack.lay_record(mut s: Rack, record: str, album: str, name: str) {
     if s.music.coming { return }
     let unit: front.Unit = if o.kind == .Disc { .Cd } else { .Tt }
     if unit == .Cd { if !s.cd.power { s.cd.press("cdPower") }; if !s.cd.open { s.cd.eject() }; s.shut = .Some(unit) }
-    s.shelf.laying = .Some(Laying { unit, album: album.clone(), record: record.clone() })
+    s.shelf.laying = if archive.is_number(record) { .Some(Laying { unit, album: album.clone(), record: record.clone() }) } else { .None }
     s.shelf.lift = true
     s.music.coming = true
     s.music.asks.push(.Fetch { entry: spotify.Entry { kind: .Album, id: album.clone(), name: name.clone() }, unit })
@@ -244,8 +272,9 @@ priv fn Rack.shelf_put(mut s: Rack) {
             for q in s.set.favorites { if q.kind == x.kind && q.id == x.id { f = .Some(q.clone()) } }
             if f is .Some(q) { s.shelf.lift = true; s.fetch_favorite(q, .Tt) }
         },
-        .Record => {
+        .Record | .House => {
             if !s.has_spotify() { return }
+            if !x.by_match() { s.shelf.lift = true; s.fetch_favorite(setup.Favorite { kind: "album", id: x.id.clone(), name: x.name.clone(), artist: x.artist.clone() }, .Tt); s.tell("${s.words.t("Goes onto the platter")}: ${x.name}"); return }
             let known = s.album_of(x.id)
             if known is .Some(a) { if a.is_empty() { s.tell(s.words.t("Not at Spotify: there is only something to look at")) } else { s.lay_record(x.id, a, x.name) }; return }
             for u in s.shelf.unsure { if u.id == x.id { s.shelf.panel = x.id.clone(); s.shelf.match_words.set(""); return } }
@@ -263,6 +292,7 @@ priv fn Rack.has_spotify(mut s: Rack) -> bool { if !s.music.signed_in { s.tell(s
 pub fn Rack.shelf_pages(s: Rack, x: Item) -> Vec<str> {
     if x.from == .Record { for o in s.shelf.opened { if o.id == x.id && !o.pages.is_empty() { return o.pages.clone() } } }
     if x.from == .Played { if s.any_sleeve(x.key) is .Some(y) { return s.pages_of(y) } }
+    if !x.pages.is_empty() { return x.pages.clone() }
     if x.pic.is_empty() { [] } else { [x.pic.clone()] }
 }
 priv fn Rack.is_opened(s: Rack, id: str) -> bool { for o in s.shelf.opened { if o.id == id { return true } }; false }
@@ -318,7 +348,9 @@ priv fn Rack.shelf_titles(s: Rack, x: Item) -> Option<str> {
         return .None
     }
     if x.kind == "files" { return .Some(move out) }
-    for (id, m) in s.shelf.titles { if id == x.id { for i in 0..m.songs.len() { out.push("\n${i + 1}\t${name_alone(m.songs[i].title)}\t${loops.time(m.songs[i].secs)}") }; return .Some(move out) } }
+    let number = s.plays(x) ?? return .None
+    if number.is_empty() { return .Some(move out) }
+    for (id, m) in s.shelf.titles { if id == number { for i in 0..m.songs.len() { out.push("\n${i + 1}\t${name_alone(m.songs[i].title)}\t${loops.time(m.songs[i].secs)}") }; return .Some(move out) } }
     .None
 }
 /// Turns the front sleeve over: in the flow to its titles, elsewhere to its next picture.
@@ -328,7 +360,7 @@ priv fn Rack.shelf_turn(mut s: Rack) {
         if s.shelf.turned { s.shelf.turned = false; s.shelf.page = 0; s.shelf.shot = .Some(Shot { key: x.key, at: "", page: true }); return }
         if s.shelf_titles(x) is .Some(_) { s.shelf.turned = true; return }
         s.shelf.turn = x.key
-        if x.from == .Record { s.open_record(x.id) } else if s.music.signed_in && !x.id.is_empty() { s.music.asks.push(.Titles { entry: spotify.Entry { kind: spotify.Kind.of(x.kind) ?? .Album, id: x.id.clone(), name: x.name.clone(), song: s.song_of_item(x) } }) } else { s.shelf.turn = 0 }
+        if x.from == .Record { s.open_record(x.id) } else if s.music.signed_in && s.plays(x) is .Some(number) && !number.is_empty() { s.music.asks.push(.Titles { entry: spotify.Entry { kind: spotify.Kind.of(x.kind) ?? .Album, id: number.clone(), name: x.name.clone(), song: s.song_of_item(x) } }) } else { s.shelf.turn = 0 }
         return
     }
     let n = s.shelf_pages(x).len()
@@ -343,7 +375,7 @@ priv fn Rack.shelf_turn(mut s: Rack) {
 priv fn Rack.song_of_item(s: Rack, x: Item) -> Option<spotify.Media> { if x.kind == "track" { .Some(spotify.Media { name: x.name.clone(), songs: [spotify.Song { title: x.name.clone(), uri: "", secs: 0.0 }] }) } else { .None } }
 /// The heart of what stands in front: none when it cannot be a favorite.
 pub fn Rack.shelf_heart(s: Rack, x: Item) -> Option<bool> {
-    if x.from == .Record { let a = s.album_of(x.id) ?? return .None; return if a.is_empty() { .None } else { .Some(s.is_favorite("album", a)) } }
+    if x.by_match() { let a = s.album_of(x.id) ?? return .None; return if a.is_empty() { .None } else { .Some(s.is_favorite("album", a)) } }
     if x.id.is_empty() || !(x.kind == "album" || x.kind == "playlist" || x.kind == "track") { return .None }
     .Some(s.is_favorite(x.kind, x.id))
 }
@@ -352,7 +384,7 @@ priv fn Rack.shelf_mark(mut s: Rack) {
     if s.shelf_heart(x) is .None { return }
     let f = setup.Favorite { kind: x.kind.clone(), id: x.id.clone(), name: x.name.clone(), artist: x.artist.clone(), cover: x.pic.clone() }
     // pictures from Discogs are not kept
-    if x.from == .Record { f.kind = "album"; f.id = s.album_of(x.id) ?? ""; f.cover = "" }
+    if x.from == .Record || x.from == .House { f.kind = "album"; f.id = s.plays(x) ?? ""; f.cover = "" }
     if x.from == .Played { if s.any_sleeve(x.key) is .Some(y) { f.cover = y.cover.clone(); f.secs = if y.kind == "track" { y.secs } else { 0.0 } } }
     s.mark_favorite(move f)
 }
@@ -362,7 +394,7 @@ pub fn Rack.shelf_act(mut s: Rack, move a: ShelfAct) {
         .Open => { s.shelf.raise = s.shelf.open; s.shelf.open = true; s.shelf.sent = 0 },
         .Close => { s.shelf.open = false; s.shelf.panel = "" },
         .Size { w, h } => { if w > 1.0 && h > 1.0 { s.shelf.wide = w; s.shelf.high = h } },
-        .List { i } => { if i < s.shelf_lists() && LISTS[i] != s.set.shelf.list { s.set.shelf.list = LISTS[i].clone(); s.shelf.words.set(""); s.shelf.panel = "" } },
+        .List { i } => { if s.shelf_lists().contains(i) && LISTS[i] != s.set.shelf.list { s.set.shelf.list = LISTS[i].clone(); s.shelf.words.set(""); s.shelf.panel = "" } },
         .Order { i } => { s.set.shelf.order = ORDERS[i % 4].clone() },
         .View => { s.set.shelf.view = (s.set.shelf.view + 1) % 3; s.shelf_back() },
         .Design => { s.set.shelf.design = (s.set.shelf.design + 1) % 4 },
@@ -380,9 +412,9 @@ pub fn Rack.shelf_act(mut s: Rack, move a: ShelfAct) {
         .Turn => s.shelf_turn(),
         .Full => { if s.shelf_item() is .Some(x) { if x.from == .Record { s.open_record(x.id) }; s.big = .Some((x.key, s.shelf.page)); s.face = 0; s.ask_versions(x.key); s.want_page() } },
         .Heart => s.shelf_mark(),
-        .Renew => { s.shelf.renew = true },
-        .Source => { s.link = if s.shelf_item() is .Some(x) && x.from == .Record { page_at(x.id) } else { "https://www.discogs.com" } },
-        .Match => { if s.shelf_item() is .Some(x) && x.from == .Record { s.shelf.panel = x.id.clone(); s.shelf.match_words.set(""); let there = s.shelf.unsure.find_index() { u => u.id == x.id }; if there is .None && s.has_spotify() { s.look_for(x.id, "${x.artist} ${archive.bare(x.name)}") } } },
+        .Renew => { if s.shelf_list() == 3 { s.shelf.again = true } else { s.shelf.renew = true } },
+        .Source => { s.link = if s.shelf_item() is .Some(x) && x.from == .Record { page_at(x.id) } else if s.shelf_item() is .Some(y) && archive.is_number(y.discogs) { page_at(y.discogs) } else { "https://www.discogs.com" } },
+        .Match => { if s.shelf_item() is .Some(x) && x.by_match() { s.shelf.panel = x.id.clone(); s.shelf.match_words.set(""); let there = s.shelf.unsure.find_index() { u => u.id == x.id }; if there is .None && s.has_spotify() { s.look_for(x.id, "${x.artist} ${archive.bare(x.name)}") } } },
         .MatchWords { change } => { let _ = s.shelf.match_words.apply_change(change) },
         .MatchSearch => { let (id, w) = (s.shelf.panel.clone(), s.shelf.match_words.value.clone()); if !w.is_empty() && s.has_spotify() { s.look_for(id, w) } },
         .Take { i } => {
@@ -419,8 +451,8 @@ pub fn Rack.shelf_step(mut s: Rack) {
     let was = s.shelf.rest
     s.shelf.rest += s.dt
     // whether there is music for it is asked only for what is looked at
-    if was < 1.5 && s.shelf.rest >= 1.5 && s.shelf_item() is .Some(x) && x.from == .Record {
-        s.open_record(x.id)
+    if was < 1.5 && s.shelf.rest >= 1.5 && s.shelf_item() is .Some(x) && x.by_match() {
+        if x.from == .Record { s.open_record(x.id) }
         let there = s.shelf.unsure.find_index() { u => u.id == x.id }
         if there is .None && s.shelf.looking.is_empty() && s.album_of(x.id) is .None { s.look_for(x.id, "") }
     }
@@ -438,6 +470,15 @@ pub fn Rack.shelf_stock(mut s: Rack, mut d: archive.Stock) {
     if d.busy != s.shelf.busy || d.trouble != s.shelf.trouble { s.shelf.busy = d.busy; s.shelf.trouble = d.trouble.clone(); s.wake() }
     s.shelf.came = d.came
 }
+/// Exchanges news with the reader of the albums at Home Assistant. Without its answer the last list stays.
+pub fn Rack.shelf_house(mut s: Rack, mut d: home.Library) {
+    d.on = s.shelf.open && s.set.home.share
+    if d.url != s.set.home.url { d.url = s.set.home.url.clone() }
+    if s.shelf.again { s.shelf.again = false; d.now = true }
+    let has = s.set.home.share && d.came >= 0.0
+    if has != s.shelf.has_house { s.shelf.has_house = has; s.wake() }
+    if d.rev != s.shelf.albums_rev { s.shelf.albums_rev = d.rev; s.shelf.albums = d.list.clone(); s.wake() }
+}
 /// Takes what Spotify found for the window.
 pub fn Rack.shelf_talk(mut s: Rack, mut d: spotify.Desk) {
     while !d.matched.is_empty() { let m = d.matched.remove(0) catch { _ => break }; s.told_match(m) }
@@ -446,7 +487,7 @@ pub fn Rack.shelf_talk(mut s: Rack, mut d: spotify.Desk) {
         let id = t.0.clone()
         s.shelf.titles.push(move t)
         if s.shelf.titles.len() > 40 { let _ = s.shelf.titles.remove(0) catch { _ => break } }
-        if s.shelf.turn != 0 && s.shelf_item() is .Some(x) && x.id == id { s.shelf.turn = 0; s.shelf_turn() }
+        if s.shelf.turn != 0 && s.shelf_item() is .Some(x) && s.plays(x) == .Some(id.clone()) { s.shelf.turn = 0; s.shelf_turn() }
     }
     for (kind, id, cover) in d.covers { for i in 0..s.set.favorites.len() { if s.set.favorites[i].id == id && s.set.favorites[i].kind == kind.word() { s.set.favorites[i].cover = cover.clone() } } }
     d.covers = []
@@ -464,9 +505,9 @@ priv fn Rack.shelf_wants(mut s: Rack) -> Vec<Shot> needs { host.Sys } {
         let x = s.shelf.items[s.shelf.row[i]].clone()
         if !s.shelf.named.contains(x.key) { s.shelf.named.push(x.key); host.Sys.shelf_name(x.key, std.bytes.of_str("${x.name}\n${x.artist}").view_of()) }
         if x.pic.is_empty() && x.from == .Favorite && s.music.signed_in && !s.shelf.lost.contains(x.key) && s.music.asks.is_empty() && !s.music.busy { s.shelf.lost.push(x.key); if spotify.Kind.of(x.kind) is .Some(k) { s.music.asks.push(.Cover { kind: k, id: x.id.clone() }) } }
-        if x.pic.is_empty() || !x.pic.starts_with("https://") { continue }
+        if x.pic.is_empty() || !(x.pic.starts_with("https://") || home.is_picture(x.pic)) { continue }
         let came = s.shelf.have.get(x.key) ?? -1.0
-        if (came >= 0.0 && !(archive.is_discogs(x.pic) && now - came > PICTURE_OLD)) || s.shelf.lost.contains(x.key) { continue }
+        if (came >= 0.0 && !((archive.is_discogs(x.pic) || !x.discogs.is_empty()) && now - came > PICTURE_OLD)) || s.shelf.lost.contains(x.key) { continue }
         out.push(Shot { key: x.key, at: x.pic.clone() })
     }
     out
@@ -492,7 +533,7 @@ pub fn Rack.shelf_show(mut s: Rack, mut d: Shots) needs { host.Sys } {
     let shown = s.shelf.panel.is_empty()
     let box: [f64; 4] = [0.0, top.to_f64(), if shown { s.shelf.wide.to_f64() } else { 0.0 }, if shown { tall.to_f64() } else { 0.0 }]
     if host.Sys.shelf_lay(title.view_of(), box, (c.view % 3).to_u32(), (c.design % 4).to_u32()) == 0 { s.shelf.sent = 0; return }
-    let sign = "${s.words.t(["Played lately", "Favorites", "My records"][s.shelf_list()])}"
+    let sign = "${s.words.t(LIST_NAMES[s.shelf_list()])}"
     if sign != s.shelf.signed { s.shelf.signed = sign.clone(); host.Sys.shelf_sign(std.bytes.of_str(sign).view_of()) }
     if s.shelf.sent != s.shelf.rev {
         let (keys, flags, letters): (Vec<u64>, Vec<u8>, Vec<u8>) = ([], [], [])
@@ -549,7 +590,7 @@ pub fn shoot(table: std.sync.Shared<std.sync.Mutex<Shots>>, who: str) needs { ho
         std.sync.Shared.with_mutex(table) { mut d => quit = d.quit; if !d.wants.is_empty() { let w = d.wants.remove(0) catch { _ => return }; if !w.page { d.doing.push(w.key) }; shot = .Some(move w) } }
         if quit { return }
         let .Some(w) = move shot else { std.sys.Clock.sleep(std.time.millis(40)); continue }
-        let raw = if archive.is_address(w.at) { archive.picture(dir, w.at, who) } else { archive.quick(w.at) }
+        let raw = if archive.is_address(w.at) { archive.picture(dir, w.at, who) } else if home.is_picture(w.at) { home.picture(w.at) } else { archive.quick(w.at) }
         if w.page { std.sync.Shared.with_mutex(table) { mut d => d.pages.push((w.key, raw.clone())) }; continue }
         if !raw.is_empty() { host.Sys.shelf_photo(w.key, raw.view_of()) }
         std.sync.Shared.with_mutex(table) { mut d => d.got.push((w.key, !raw.is_empty())); d.doing = d.doing.filter() { k => k != w.key } }
@@ -564,7 +605,7 @@ pub fn refine(table: std.sync.Shared<std.sync.Mutex<Shots>>) needs { host.Sys, s
         std.sync.Shared.with_mutex(table) { mut d => quit = d.quit; std.mem.swap(mut want, mut d.fine) }
         if quit { return }
         let .Some((number, at)) = move want else { std.sys.Clock.sleep(std.time.millis(80)); continue }
-        let raw = archive.picture(dir, at, "o")
+        let raw = if home.is_picture(at) { home.picture(at) } else { archive.picture(dir, at, "o") }
         // now and then somebody has scanned into a document
         if raw.len() < 64 || (raw[0] == '%' && raw[1] == 'P') { raw = [] }
         host.Sys.page_fine(number, raw.view_of())
@@ -577,15 +618,17 @@ pub fn Rack.shelf_room(s: Rack) -> (f32, f32) {
     (46.0, std.num.max(120.0, s.shelf.high - 46.0 - below))
 }
 
-/// For pictures without a screen: the window with made-up records; `say` is view, design, order, 1 for the panel, and how many.
+/// For pictures without a screen: the window with made-up records; `say` is view, design, order, 1 for the panel, how many, and 1 for
+/// albums from Home Assistant.
 pub fn Rack.show_shelf(mut s: Rack, say: str) {
-    let n: [u64; 5] = [0, 0, 0, 0, 40]
+    let n: [u64; 6] = [0, 0, 0, 0, 40, 0]
     let i: u64 = 0
-    for w in say.split(",") { if i < 5 { n[i] = std.num.parse_u64(w) catch { _ => 0 } }; i += 1 }
+    for w in say.split(",") { if i < 6 { n[i] = std.num.parse_u64(w) catch { _ => 0 } }; i += 1 }
     s.set.records = true; s.options.has_discogs = true; s.music.signed_in = true
-    s.set.shelf = setup.Shelf { list: "records", view: n[0], design: n[1], order: ORDERS[n[2] % 4].clone() }
+    s.set.shelf = setup.Shelf { list: if n[5] == 1 { "house" } else { "records" }, view: n[0], design: n[1], order: ORDERS[n[2] % 4].clone() }
     let who: [str; 4] = ["The Band", "Another Artist", "Zebra", "Mild Winter"]
     for k in 0..n[4] { s.shelf.records.push(archive.Owned { id: "${k + 1}", name: "Record number ${k + 1}", artist: who[k % 4].clone(), year: 1970 + k % 50, note: if k % 3 == 0 { "Red Translucent" } else { "" } }) }
+    if n[5] == 1 { s.shelf.has_house = true; s.shelf.albums_rev = 1; for k in 0..n[4] { s.shelf.albums.push(home.Sleeve { uri: "library://album/${k}", spotify: if k % 2 == 0 { "a${k}" } else { "" }, name: "Album number ${k + 1}", artist: who[k % 4].clone(), year: 1970 + k % 50 }) } }
     s.shelf.came = 1; s.shelf.time = 700; s.shelf.open = true
     s.shelf.wide = 1300.0; s.shelf.high = 900.0
     s.shelf_renew()

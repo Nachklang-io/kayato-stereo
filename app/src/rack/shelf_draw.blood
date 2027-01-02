@@ -25,6 +25,7 @@ pub fn Rack.shelf_words(s: Rack) -> (str, str) {
             if !s.shelf.trouble.is_empty() { return (w.t(s.shelf.trouble), if s.shelf.trouble == "Discogs does not answer" { "" } else { w.t("Key and user name are in the settings under Covers.") }) }
             return (w.t("No records or CDs in the collection yet"), "")
         }
+        if list == 3 { return (w.t("No albums at Home Assistant"), "") }
         return if list == 1 { (w.t("No favorites here yet: the heart beside an entry adds it."), "") } else { (w.t("Nothing played yet"), "") }
     }
     let line: Vec<str> = [x.artist.clone()]
@@ -33,7 +34,7 @@ pub fn Rack.shelf_words(s: Rack) -> (str, str) {
     if !x.note.is_empty() { line.push(x.note.clone()) }
     let n = s.shelf_pages(x).len()
     if s.shelf.page > 0 { line.push("${w.t("Picture")} ${s.shelf.page + 1}/${n}") }
-    if x.from == .Record { if s.album_of(x.id) is .Some(a) && a.is_empty() { line.push(w.t("not at Spotify, only to look at")) } }
+    if x.by_match() { if s.album_of(x.id) is .Some(a) && a.is_empty() { line.push(w.t("not at Spotify, only to look at")) } }
     (x.name.clone(), archive.noted(line))
 }
 
@@ -58,10 +59,12 @@ pub fn draw_shelf(s: Rack, mut v: ui.View<Msg>) {
     v.stack("shelf", ui.Box { style: v.style(ui.Style { bg: .Some(of(t.floor)) }), w: .Fill, h: .Fill }) { mut v =>
         // the lists
         front.plate(mut v, 1.0, "top", 0, 0.0, 0.0, wide, top, ui.Style { bg: .Some(of(t.top)) })
-        let each = std.num.min(220.0, (wide - LIGHTS - 8.0) / s.shelf_lists().to_f32())
-        for i in 0..s.shelf_lists() {
-            front.at(mut v, 1.0, "list", i, LIGHTS + i.to_f32() * each, 6.0, each - 6.0, 34.0) { mut v =>
-                v.button_box("b", w.t(["Played lately", "Favorites", "My records"][i]), .Fill, .Fill, if i == list { main_ } else { plain_ }, .Shelf { act: .List { i } })
+        let lists = s.shelf_lists()
+        let each = std.num.min(220.0, (wide - LIGHTS - 8.0) / lists.len().to_f32())
+        for n in 0..lists.len() {
+            let i = lists[n]
+            front.at(mut v, 1.0, "list", i, LIGHTS + n.to_f32() * each, 6.0, each - 6.0, 34.0) { mut v =>
+                v.button_box("b", w.t(LIST_NAMES[i]), .Fill, .Fill, if i == list { main_ } else { plain_ }, .Shelf { act: .List { i } })
             }
         }
         if !s.shelf.panel.is_empty() { front.at(mut v, 1.0, "panel", 0, 0.0, top, wide, tall) { mut v => match_panel(mut v, s, key, main_, quiet, name, field, tall) } }
@@ -73,12 +76,12 @@ pub fn draw_shelf(s: Rack, mut v: ui.View<Msg>) {
         front.at(mut v, 1.0, "line", 0, 14.0, y + 31.0, wide - 28.0 - buttons, 18.0) { mut v => v.text_box("t", if s.notice.is_empty() { below } else { s.notice.clone() }, .Fill, .Fixed { pt: 18.0 }, quiet) }
         if front_ is .Some(x) {
             front.at(mut v, 1.0, "keys", 0, wide - buttons - 8.0, y + 9.0, buttons, 38.0) { mut v => v.row("r", ui.Box { w: .Fill, h: .Fill, gap: 6.0, justify: .End }) { mut v =>
-                if x.from == .Record { v.button_box("match", w.t("Match"), .Fixed { pt: 96.0 }, .Fill, key, .Shelf { act: .Match }) }
+                if x.by_match() { v.button_box("match", w.t("Match"), .Fixed { pt: 96.0 }, .Fill, key, .Shelf { act: .Match }) }
                 if s.shelf_heart(x) is .Some(on) {
                     v.button_box("heart", if on { "♥" } else { "♡" }, .Fixed { pt: 40.0 }, .Fill, key, .Shelf { act: .Heart })
                     v.describe_click_label(w.t(if on { "remove from the favorites" } else { "add to the favorites" }))
                 }
-                let none = x.from == .Record && (s.album_of(x.id) ?? "x").is_empty()
+                let none = x.by_match() && (s.album_of(x.id) ?? "x").is_empty()
                 v.button_box("put", w.t(if s.music.coming || s.shelf.putting == x.id && !x.id.is_empty() { "Loading…" } else if x.disc { "Insert" } else { "Put on" }), .Fixed { pt: 130.0 }, .Fill, if none { off } else { main_ }, .Shelf { act: .Put })
             } }
         }
@@ -87,7 +90,7 @@ pub fn draw_shelf(s: Rack, mut v: ui.View<Msg>) {
             front.at(mut v, 1.0, "find", 0, 14.0, y, wide - 28.0, 36.0) { mut v => v.row("r", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }) { mut v =>
                 v.text_field("words", w.t("Find in this list"), s.shelf.words, ui.FieldSpec { h: .Fixed { pt: 34.0 }, style: field }, |move c| .Shelf { act: .Words { change: move c } })
                 if !s.shelf.words.value.is_empty() { v.button_box("clear", "×", .Fixed { pt: 36.0 }, .Fixed { pt: 34.0 }, key, .Shelf { act: .Clear }); v.describe_click_label(w.t("Clear the search")) }
-                let names = [w.t(["Newest first", "My order", "Added last"][list]), w.t("Artist"), w.t("Title"), w.t("Year")]
+                let names = [w.t(["Newest first", "My order", "Added last", "Added last"][list]), w.t("Artist"), w.t("Title"), w.t("Year")]
                 for i in 0..4u64 { v.button_box("order${i}", names[i], .Fixed { pt: if i == 0 { 116.0 } else { 74.0 } }, .Fixed { pt: 34.0 }, if ORDERS[i] == c.order { main_ } else { key }, .Shelf { act: .Order { i } }) }
             } }
             y += 42.0
@@ -125,6 +128,11 @@ pub fn draw_shelf(s: Rack, mut v: ui.View<Msg>) {
         front.at(mut v, 1.0, "full", 0, wide - 132.0, y + 3.0, 118.0, 36.0) { mut v => v.button_box("b", w.t("Full screen"), .Fill, .Fill, key, .Shelf { act: .Full }) }
         y += 46.0
         front.at(mut v, 1.0, "count", 0, 14.0, y + 3.0, 150.0, 18.0) { mut v => v.text_box("t", if n == 0 { "" } else { "${s.shelf.front + 1} / ${n}" }, .Fill, .Fixed { pt: 18.0 }, quiet) }
+        if list == 3 {
+            let link = v.style(ui.Style { color: .Some(of(t.dim)), bg: .Some(of(t.floor, 0.0)), radius: 5.0, hover_bg: .Some(of(t.key, 0.5)), font: ui.Font { face: front.NARROW, size_pt: 13.0 } })
+            if front_ is .Some(x) && archive.is_number(x.discogs) { front.at(mut v, 1.0, "source", 0, 170.0, y, 210.0, 24.0) { mut v => v.button_box("b", DISCOGS, .Fill, .Fill, link, .Shelf { act: .Source }) } }
+            front.at(mut v, 1.0, "again", 0, wide - 132.0, y, 118.0, 24.0) { mut v => v.button_box("b", w.t("Read again"), .Fill, .Fill, link, .Shelf { act: .Renew }) }
+        }
         if list == 2 {
             let link = v.style(ui.Style { color: .Some(of(t.dim)), bg: .Some(of(t.floor, 0.0)), radius: 5.0, hover_bg: .Some(of(t.key, 0.5)), font: ui.Font { face: front.NARROW, size_pt: 13.0 } })
             front.at(mut v, 1.0, "source", 0, 170.0, y, 210.0, 24.0) { mut v => v.button_box("b", DISCOGS, .Fill, .Fill, link, .Shelf { act: .Source }) }
@@ -139,7 +147,7 @@ priv fn match_panel(mut v: ui.View<Msg>, s: Rack, key: ui.StyleId, main_: ui.Sty
     let w = s.words
     let id = s.shelf.panel
     v.col("match", ui.Box { style: v.style(ui.Style { pad: ui.Insets { left: 24.0, right: 24.0, top: 16.0, bottom: 10.0, specified: true } }), w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
-        let what = if s.shelf_with(record_key(id)) is .Some(x) { "${x.artist} – ${x.name}" } else { "" }
+        let what = if s.record(id) is .Some(x) { "${x.artist} – ${x.name}" } else { "" }
         v.text_box("what", w.t("Which album at Spotify is it?"), .Fill, .Hug, name)
         v.text_box("record", what, .Fill, .Hug, quiet)
         v.row("find", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>

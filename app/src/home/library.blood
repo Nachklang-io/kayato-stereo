@@ -1,0 +1,108 @@
+/// The albums that KAYATO for Home Assistant has there. Another helper than the one for infrared asks for them, so that a
+/// long list holds up no key. Only the list is fetched; nothing of it is stored.
+namespace home
+
+/// An album there. `uri` is its name at Music Assistant, `spotify` its number at Spotify when that is known, `discogs`
+/// the release whose pictures it shows, if they are from there.
+@derive(Eq)
+pub struct Sleeve { uri: str, spotify: str = "", name: str = "", artist: str = "", year: u64 = 0, pages: Vec<str> = [], small: bool = false, discogs: str = "" }
+
+/// The table between the window and the reader. `came`: when the list came, by the program's clock; below 0 never.
+pub struct Library { on: bool = false, url: str = "", list: Vec<Sleeve> = [], rev: u64 = 0, came: f64 = -1.0, now: bool = false, quit: bool = false }
+pub fn Library.new() -> Library { Library {} }
+
+/// Seconds until the list is asked for anew, and after nobody answered.
+const ANEW: f64 = 300.0
+const AGAIN: f64 = 20.0
+
+priv fn based(url: str) -> str { let end = url.len(); while end > 0 && url.byte(end - 1) == '/' { end -= 1 }; "${url[0..end]}" }
+const COVERS: str = "/api/kayato/cover/"
+/// Whether a picture is to be had from Home Assistant.
+pub fn is_picture(at: str) -> bool {
+    if !at.starts_with("http") { return false }
+    let i = std.text.find(at, COVERS) ?? return false
+    // behind it stands nothing but letters and digits, and perhaps that it can be had larger
+    for k in i + COVERS.len()..at.len() { let b = at.byte(k); if b == '#' || b == '?' { let end = "${at[k + 1..at.len()]}"; return k > i + COVERS.len() && end == "full" }; if !std.text.is_ascii_alnum(b) { return false } }
+    at.len() > i + COVERS.len()
+}
+/// The address of the same picture as large as it is, or "" when this is all there is.
+pub fn larger(at: str) -> str { if is_picture(at) && at.ends_with("#full") { "${at[0..at.len() - 5]}?full" } else { "" } }
+/// Fetches a picture from there.
+pub fn picture(at: str) -> Vec<u8> needs { host.Sys } {
+    if !is_picture(at) { return [] }
+    let end = std.text.find(at, "#") ?? at.len()
+    let r = host.ask_home("GET", "${at[0..end]}", "", 20)
+    if r.status == 200 { r.body.clone() } else { [] }
+}
+
+/// The number in "spotify--x://album/NUMBER" and its like; "" when the address is another one.
+priv fn number_in(uri: str) -> str {
+    if !uri.starts_with("spotify") { return "" }
+    let i = std.text.find(uri, "://album/") ?? return ""
+    let id = "${uri[i + 9..uri.len()]}"
+    for k in 0..id.len() { if !std.text.is_ascii_alnum(id.byte(k)) { return "" } }
+    id
+}
+/// Reads the message with the sleeves; None when it is a refusal.
+pub fn read_sleeves(text: str, url: str) -> Option<Vec<Sleeve>> fails { std.json.Bad } {
+    let base = based(url)
+    let c = std.json.Cursor.new(text)
+    if !(c.opt_bool("success")? ?? false) { return .None }
+    let rows = c.opt_field("result")? ?? return .None
+    if rows.kind()? != .Array { return .None }
+    let out: Vec<Sleeve> = []
+    let seen: Set<str> = Set.new()
+    while rows.next_elem()? is .Some(r) {
+        let uri = r.opt_str("uri")? ?? ""
+        let name = r.opt_str("name")? ?? ""
+        if uri.is_empty() || name.is_empty() || seen.contains(uri) { continue }
+        seen.insert(uri.clone())
+        let pages: Vec<str> = []
+        if r.opt_field("pages")? is .Some(l) { if l.kind()? == .Array { let all = l; while all.next_elem()? is .Some(p) { let at = "${base}${p.as_str()?}"; if is_picture(at) { pages.push(move at) } } } }
+        let id = r.opt_str("spotify")? ?? ""
+        if id.is_empty() { id = number_in(uri) }
+        out.push(Sleeve { uri: uri.clone(), spotify: move id, name: move name, artist: r.opt_str("artist")? ?? "", year: r.opt_u64("year")? ?? 0, pages: move pages, small: (r.opt_u64("size")? ?? 30) == 17, discogs: r.opt_str("discogs")? ?? "" })
+    }
+    .Some(move out)
+}
+
+/// Keeps the list fresh while somebody looks at it. Without an answer the last one stays; without the token it goes.
+pub fn read_library(table: std.sync.Shared<std.sync.Mutex<Library>>) needs { host.Sys, std.sys.Clock } {
+    let (asked, good, of): (f64, bool, str) = (-1000.0, false, "")
+    loop {
+        let (quit, on, now): (bool, bool, bool) = (false, false, false)
+        let url = ""
+        std.sync.Shared.with_mutex(table) { mut d => quit = d.quit; on = d.on; now = d.now; url = d.url.clone() }
+        if quit { return }
+        let t = seconds()
+        if !on || (!now && url == of && t - asked < (if good { ANEW } else { AGAIN })) { std.sys.Clock.sleep(std.time.millis(150)); continue }
+        let other = url != of
+        asked = t; of = url.clone(); good = false
+        if other || host.Sys.token_has(0) == 0 { std.sync.Shared.with_mutex(table) { mut d => if !d.list.is_empty() || d.came >= 0.0 { d.list = []; d.came = -1.0; d.rev += 1 } } }
+        std.sync.Shared.with_mutex(table) { mut d => d.now = false }
+        if url.is_empty() || host.Sys.token_has(0) == 0 { continue }
+        let r = host.tell_home(url, "{\"type\":\"kayato/stand\",\"list\":\"library\"}", 25)
+        if r.status != 200 { continue }
+        let got = read_sleeves(std.text.from_utf8_slice(r.body.view_of()) catch { _ => "" }, url) catch { _ => .None }
+        if move got is .Some(list) {
+            good = true
+            std.sync.Shared.with_mutex(table) { mut d => if d.url == url && (d.list != list || d.came < 0.0) { d.list = move list; d.rev += 1 }; d.came = t }
+        }
+    }
+}
+
+test "the albums are read with their covers and their numbers at Spotify" {
+    let text = "{\"id\":1,\"type\":\"result\",\"success\":true,\"result\":[{\"uri\":\"library://album/12\",\"spotify\":\"abc\",\"name\":\"One\",\"artist\":\"A\",\"year\":1977,\"size\":30,\"pages\":[\"/api/kayato/cover/0af#full\",\"https://else.where/x\"],\"discogs\":\"\"},{\"uri\":\"spotify--q1://album/4xY\",\"name\":\"Two\",\"artist\":\"B\",\"year\":null,\"size\":17,\"pages\":[]},{\"uri\":\"library://album/12\",\"name\":\"One\"},{\"uri\":\"library://album/13\",\"name\":\"Three\"}]}"
+    let all = read_sleeves(text, "http://house:8123/")?
+    let .Some(l) = all else { assert false; return }
+    assert l.len() == 3
+    assert l[0].spotify == "abc" && l[0].pages.len() == 1 && l[0].pages[0] == "http://house:8123/api/kayato/cover/0af#full" && l[0].year == 1977
+    assert l[1].spotify == "4xY" && l[1].small && l[1].year == 0
+    assert l[2].spotify.is_empty()
+    assert read_sleeves("{\"id\":1,\"type\":\"result\",\"success\":false,\"error\":{\"code\":\"unknown_command\"}}", "http://h")? is .None
+}
+test "only covers are fetched from there" {
+    assert is_picture("http://h:8123/api/kayato/cover/0af") && is_picture("http://h/api/kayato/cover/0af#full")
+    assert !is_picture("http://h/api/kayato/cover/../states") && !is_picture("http://h/api/states") && !is_picture("/api/kayato/cover/0af") && !is_picture("http://h/api/kayato/cover/")
+    assert larger("http://h/api/kayato/cover/0af#full") == "http://h/api/kayato/cover/0af?full" && larger("http://h/api/kayato/cover/0af") == ""
+}

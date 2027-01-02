@@ -1,0 +1,74 @@
+/// What comes from the other KAYATO apps, laid over what is here.
+namespace rack
+
+priv fn fav(id: str) -> setup.Favorite { setup.Favorite { kind: "album", id: id.clone(), name: id.clone() } }
+priv fn ids(s: Rack) -> str { let out = ""; for f in s.set.favorites { out.push(f.id) }; out }
+
+test "the window takes the gifts and then shows its settings" {
+    let s = Rack.new()
+    s.options.has_token = true
+    s.set.favorites = [fav("a"), fav("b")]
+    let d = home.Share { gifts: 3, told: 1, hungry: true, places: [("album|c", 1.0), ("album|b", 2.0)], give: [
+        home.Row { t: "favorite", kind: "album", id: "c", name: "C" }, home.Row { t: "favorite", kind: "album", id: "a", gone: true }, home.Row { t: "order", what: "down" }] }
+    s.share(mut d, .None)
+    assert d.on && ids(s) == "cb" && s.set.favorites_by == "down"
+    assert d.want is .Some((k, upto)) && upto == 3 && k.favorites.len() == 2
+    s.set.home.share = false
+    s.share(mut d, .None)
+    assert !d.on
+}
+test "a choice from elsewhere goes to both forms of the record, and to what lies on the platter" {
+    let s = Rack.new()
+    let media = album(10, 200.0)
+    media.kind = "album"; media.id = "x"
+    s.receive(.Tt, media)
+    let key = s.wall[0].key()
+    if s.tt.disc is .None { s.tt.disc = .Some(tt.Record { key, name: "N", sides: [tt.Side {}, tt.Side {}] }) }
+    let was = s.tt.changes
+    let r = home.Row { t: "choice", kind: "album", id: "x", pick: "77", front: true, dye: "Red", prints: [(0, "77#1"), (1, "back")], wholes: [(0, true), (1, false)] }
+    s.take_row(r)
+    assert s.picked(key) == "77" && s.front_only(key) && s.stamp_of(key, 0) == "77#1" && s.stamp_of(key, 1) == "back" && s.tt.changes > was
+    assert s.set.covers.len() == 2 && s.set.stamps.len() == 6
+    // once more changes nothing
+    s.take_row(r)
+    assert s.set.covers.len() == 2 && s.set.stamps.len() == 6
+    s.take_row(home.Row { t: "choice", kind: "album", id: "x" })
+    assert s.picked(key).is_empty() && s.set.covers.is_empty()
+}
+test "what was played elsewhere stands among the records by its time" {
+    let s = Rack.new()
+    let media = album(10, 200.0)
+    media.kind = "album"
+    for id in ["one", "two"] { media.id = id.clone(); media.name = id.clone(); s.receive(.Tt, media) }
+    let d = home.Share { told: 1, gifts: 1, times: [("album|one", 100), ("album|two", 300), ("album|far", 200), ("album|new", 400)], give: [
+        home.Row { t: "played", kind: "album", id: "far", name: "far" }, home.Row { t: "played", kind: "album", id: "new", name: "new" }, home.Row { t: "played", kind: "album", id: "one", name: "one" }, home.Row { t: "played", kind: "track", id: "short", name: "short" }] }
+    s.share(mut d, .None)
+    s.shelf_act(.Open); s.shelf_step()
+    let out = ""
+    for i in s.shelf.row { out.push(s.shelf.items[i].name); out.push(" ") }
+    assert out == "new two far one "
+}
+test "albums from Home Assistant are a list of their own while it answers" {
+    let s = Rack.new()
+    s.music.signed_in = true
+    s.shelf_act(.Open)
+    let d = home.Library { came: 5.0, rev: 1, list: [home.Sleeve { uri: "library://album/1", spotify: "abc", name: "Known", artist: "A" }, home.Sleeve { uri: "library://album/2", name: "Zoo", artist: "The Animals", year: 1965 }] }
+    assert s.shelf_lists() == [0, 1]
+    s.shelf_house(mut d)
+    assert d.on && s.shelf_lists() == [0, 1, 3]
+    s.shelf_act(.List { i: 3 }); s.shelf_step()
+    assert s.shelf.row.len() == 2 && s.shelf_heart(s.shelf.items[0]) == .Some(false) && s.shelf_heart(s.shelf.items[1]) is .None
+    s.shelf_act(.Put)
+    let .Fetch { entry: e, unit } = s.music.asks[0] else { assert false; return }
+    assert e.id == "abc" && unit == .Tt && s.shelf.laying is .None
+    // without a number at Spotify it is looked for by its name, as a record is
+    s.music.asks = []; s.music.coming = false
+    s.shelf_act(.Step { by: 1 }); s.shelf_act(.Put)
+    let .Match { o, .. } = s.music.asks[0] else { assert false; return }
+    s.told_match(spotify.match_of(o, [spotify.Entry { kind: .Album, id: "yes", name: "Zoo", artist: "The Animals", year: 1965 }]))
+    assert s.music.coming && s.shelf.laying is .None && s.shelf_heart(s.shelf.items[1]) == .Some(false)
+    // when it is switched off the list goes
+    s.set.home.share = false
+    s.shelf_house(mut d)
+    assert s.shelf_list() == 0
+}

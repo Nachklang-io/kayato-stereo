@@ -188,7 +188,7 @@ priv fn hang(mut s: rack.Rack, mut r: ui.app.Runner<Win, rack.Msg>) -> bool need
                 if s.whole.wants(at) { s.whole.laid = photo.w > 0 && host.Sys.show_cover(photo.px.view_of(), photo.w.to_u32(), photo.h.to_u32(), if s.set.show.soft { 1 } else { 0 }) != 0 }
                 if s.big_page() is .Some((want, _)) && want == at {
                     let beside = s.page_words()
-                    if photo.w > 0 { host.Sys.page_show(photo.px.view_of(), photo.w.to_u32(), photo.h.to_u32(), std.bytes.of_str(beside).view_of(), std.hash.fnv1a(at)); s.beside = move beside; s.fine = archive.original(at) } else { s.tell(s.words.t("The picture cannot be loaded")) }
+                    if photo.w > 0 { host.Sys.page_show(photo.px.view_of(), photo.w.to_u32(), photo.h.to_u32(), std.bytes.of_str(beside).view_of(), std.hash.fnv1a(at)); s.beside = move beside; s.fine = if home.is_picture(at) { home.larger(at) } else { archive.original(at) } } else { s.tell(s.words.t("The picture cannot be loaded")) }
                 }
             },
             .Label { under, photo, ink, kind } => {
@@ -449,6 +449,10 @@ pub fn main() -> u8 {
         let drawer = std.sys.Thread.spawn(stage.share(), std.sys.Thread.Options { name: .Some("turntable") }, { move g => tt.draw_stage(g, tt.swing_height()); std.sync.Shared.release_mutex(move g) })
         let house = std.sync.Shared.new_mutex(home.Desk.new())
         let keeper = std.sys.Thread.spawn(house.share(), std.sys.Thread.Options { name: .Some("home") }, { move d => home.help(d); std.sync.Shared.release_mutex(move d) })
+        let records = std.sync.Shared.new_mutex(home.Library.new())
+        let lister = std.sys.Thread.spawn(records.share(), std.sys.Thread.Options { name: .Some("albums") }, { move d => home.read_library(d); std.sync.Shared.release_mutex(move d) })
+        let ledger = std.sync.Shared.new_mutex(home.Share { dir: kept_in.clone() })
+        let sharer = std.sys.Thread.spawn(ledger.share(), std.sys.Thread.Options { name: .Some("share") }, { move d => home.share(d); std.sync.Shared.release_mutex(move d) })
         let shelf = std.sync.Shared.new_mutex(tube.Desk {})
         let seeker = std.sys.Thread.spawn(shelf.share(), std.sys.Thread.Options { name: .Some("youtube") }, { move d => tube.help(d); std.sync.Shared.release_mutex(move d) })
         let stock = std.sync.Shared.new_mutex(archive.Stock.new())
@@ -471,6 +475,7 @@ pub fn main() -> u8 {
         s.options.has_discogs = host.Sys.token_has(2) != 0
         // for pictures: the list instead of the stack
         let only_shelf = (std.sys.Env.var("KAYATO_MENU") ?? "") == "shelf"
+        let shown_list = s.set.shelf.list.clone()
         let only_list = (std.sys.Env.var("KAYATO_MENU") ?? "") == "list"
         let size = s.window()
         s.stepped = host.Sys.clock()
@@ -537,9 +542,10 @@ pub fn main() -> u8 {
                 let at: [f64; 4] = [0.0; 4]
                 if put && host.Sys.window_where(title.view_of(), mut at) != 0 { s.set.shelf.window = at.to_vec() }
             } else { put = false }
-            if only_shelf { s.set.shelf.list = "records" } // the click that a run without a screen makes lands on another list
+            if only_shelf { s.set.shelf.list = shown_list.clone() } // the click that a run without a screen makes lands on another list
             s.shelf.time = std.sys.Clock.wall().ns / 1000000000
             std.sync.Shared.with_mutex(stock) { mut d => s.shelf_stock(mut d) }
+            if !only_shelf { std.sync.Shared.with_mutex(records) { mut d => s.shelf_house(mut d) } }
             std.sync.Shared.with_mutex(shots) { mut d =>
                 s.shelf_show(mut d)
                 // no picture on the screen needs no original either
@@ -600,11 +606,13 @@ pub fn main() -> u8 {
             }
             std.sync.Shared.with_mutex(house) { mut d => s.rooms(mut d) }
             std.sync.Shared.with_mutex(shelf) { mut d => s.watch_tube(mut d) }
+            let changed: Option<setup.Settings> = .None
             if !kept_in.is_empty() && s.stepped - save_at > 2.0 {
                 save_at = s.stepped
                 let k = s.keep()
-                if k != saved { std.sync.Shared.with_mutex(drawers) { mut d => d.want = .Some(k.clone()) }; saved = move k }
+                if k != saved { std.sync.Shared.with_mutex(drawers) { mut d => d.want = .Some(k.clone()) }; changed = .Some(k.clone()); saved = move k }
             }
+            if !kept_in.is_empty() { std.sync.Shared.with_mutex(ledger) { mut d => s.share(mut d, changed) } }
             if s.carry is .Some(start) { host.Sys.window_carry(if start { 1 } else { 0 }); s.carry = .None }
             if s.window() != size { size = s.window(); fitted = false; stood = 0 } else { fitted = true; if stood < 4 { stood += 1 } }
             // the open turntable shall be on the screen; and once more a little after a change of size, should the system
@@ -702,6 +710,8 @@ pub fn main() -> u8 {
         std.sync.Shared.with_mutex(easel) { mut d => d.quit = true }
         std.sync.Shared.with_mutex(tiles) { mut d => d.quit = true }
         std.sync.Shared.with_mutex(house) { mut d => d.quit = true }
+        std.sync.Shared.with_mutex(records) { mut d => d.quit = true }
+        std.sync.Shared.with_mutex(ledger) { mut d => d.quit = true }
         std.sync.Shared.with_mutex(gallery) { mut d => d.quit = true }
         std.sync.Shared.with_mutex(shelf) { mut d => d.quit = true }
         std.sync.Shared.with_mutex(stage) { mut g => g.quit = true }
@@ -721,6 +731,10 @@ pub fn main() -> u8 {
         std.sync.Shared.release_mutex(move gallery)
         finish(move seeker)
         std.sync.Shared.release_mutex(move shelf)
+        finish(move sharer)
+        std.sync.Shared.release_mutex(move ledger)
+        finish(move lister)
+        std.sync.Shared.release_mutex(move records)
         finish(move keeper)
         std.sync.Shared.release_mutex(move house)
         finish(move painter)

@@ -95,6 +95,7 @@ pub shareable extern service Sys {
     fn window_where(title: [u8], mut box: [f64]) -> i32 = "kayato_window_where";
     fn window_lay(title: [u8], box: [f64]) -> i32 = "kayato_window_lay";
     fn home_open(method: [u8], url: [u8], body: [u8], seconds: u32) -> u64 = "kayato_home_fetch";
+    fn home_say(url: [u8], what: [u8], seconds: u32) -> u64 = "kayato_home_say";
     fn window_dress(title: [u8]) -> i32 = "kayato_window_dress";
     fn window_stand(need: f64, share: f64) = "kayato_window_stand";
     fn window_solid(wide: f64, high: f64) = "kayato_window_solid";
@@ -131,6 +132,10 @@ pub fn fetch(method: str, url: str, bearer: str, kind: str, body: str) -> Reply 
 /// Asks Home Assistant with the token from the keychain, which never comes into this program's own memory.
 pub fn ask_home(method: str, url: str, body: str, seconds: u32) -> Reply needs { Sys } {
     read_reply(Sys.home_open(std.bytes.of_str(method).view_of(), std.bytes.of_str(url).view_of(), std.bytes.of_str(body).view_of(), seconds))
+}
+/// Says one command of Home Assistant's WebSocket interface, a JSON object, and gives back the whole message with its result.
+pub fn tell_home(url: str, what: str, seconds: u32) -> Reply needs { Sys } {
+    read_reply(Sys.home_say(std.bytes.of_str(url).view_of(), std.bytes.of_str(what).view_of(), seconds))
 }
 /// Asks YouTube for videos with the key from the keychain.
 pub fn ask_tube(query: str) -> Reply needs { Sys } { read_reply(Sys.tube_find(std.bytes.of_str(query).view_of())) }

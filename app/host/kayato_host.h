@@ -161,3 +161,7 @@ uint64_t kayato_tube_find(const uint8_t *query, size_t query_len); // a search f
 uint64_t kayato_discogs_find(const uint8_t *path, size_t path_len);
 // A request to Home Assistant with the stored token; http is allowed here. Answer as in kayato_fetch.
 uint64_t kayato_home_fetch(const uint8_t *method, size_t method_len, const uint8_t *url, size_t url_len, const uint8_t *body, size_t body_len, uint32_t seconds);
+// Says one command of Home Assistant's WebSocket interface (a JSON object without "id") and waits for what comes back:
+// the whole message of type "result". `url` is the same address as above, without a path. Status 200 with the message, 401
+// when the token is refused, no answer (0) otherwise.
+uint64_t kayato_home_say(const uint8_t *url, size_t url_len, const uint8_t *what, size_t what_len, uint32_t seconds);

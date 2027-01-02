@@ -43,6 +43,8 @@ pub fn Sleeve.key(s: Sleeve) -> u64 {
     for f in s.files { what.push("|"); what.push(f) }
     std.hash.fnv1a(what)
 }
+/// The number of music from Spotify in this form.
+pub fn key_of(form: str, kind: str, id: str) -> u64 { std.hash.fnv1a("${form}|${kind}|${id}") }
 /// Puts a sleeve in front; the same one further back moves there, and the oldest leaves.
 pub fn put_in_front(mut row: Vec<Sleeve>, s: Sleeve) {
     let rest: Vec<Sleeve> = []
@@ -161,10 +163,10 @@ priv fn cover_of(mut shelf: Vec<(str, scene.Photo)>, at: str, dir: str) -> scene
     let raw: Vec<u8> = if is_cover_address(at) {
         let r = host.fetch("GET", at, "", "", "")
         if r.status == 200 { r.body.clone() } else { [] }
-    } else if archive.is_address(at) || archive.is_discogs(at) { archive.picture(dir, at, "p") } else if at.starts_with("/") { match try std.sys.Fs.read(at) { .Ok(b) => inner_cover(b), .Err(_) => [] } } else { [] }
+    } else if home.is_picture(at) { home.picture(at) } else if archive.is_address(at) || archive.is_discogs(at) { archive.picture(dir, at, "p") } else if at.starts_with("/") { match try std.sys.Fs.read(at) { .Ok(b) => inner_cover(b), .Err(_) => [] } } else { [] }
     let photo: scene.Photo = match try image.decode(raw, image.Caps.default()) { .Ok(pic) => scene.Photo { w: pic.w.to_u64(), h: pic.h.to_u64(), px: pic.pixels.clone() }, .Err(_) => scene.Photo {} }
     // the archive's large pictures lie in its folder: here they would only take room
-    if photo.w > 0 && !archive.is_address(at) && !archive.is_discogs(at) {
+    if photo.w > 0 && !archive.is_address(at) && !archive.is_discogs(at) && !home.is_picture(at) {
         shelf.push((at.clone(), photo.clone()))
         if shelf.len() > KEPT + 3 { let _ = shelf.remove(0) catch { _ => return photo } }
     }

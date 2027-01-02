@@ -1,7 +1,7 @@
 /// The German texts.
 namespace words
 
-pub const GERMAN: [(str, str); 384] = [
+pub const GERMAN: [(str, str); 390] = [
     (" of {n}", " von {n}"),
     (" · active now", " · jetzt aktiv"),
     (" · not in the programme", " · nicht im Programm"),
@@ -127,6 +127,7 @@ pub const GERMAN: [(str, str); 384] = [
     ("Halves", "Geteilt"),
     ("Headphones", "Kopfhörer"),
     ("Home Assistant not reachable", "Home Assistant nicht erreichbar"),
+    ("in step", "abgeglichen"),
     ("IR control (Home Assistant)", "IR-Steuerung (Home Assistant)"),
     ("IR step", "IR-Schritt"),
     ("IR transmitter must be remote.…", "IR-Sender muss remote.… sein"),
@@ -135,6 +136,7 @@ pub const GERMAN: [(str, str); 384] = [
     ("Insert a saved recording…", "Gespeicherte Aufnahme einlegen…"),
     ("Insert", "Einlegen"),
     ("Jump to a letter", "Zu einem Buchstaben springen"),
+    ("KAYATO 0.16.0 is missing there", "dort fehlt KAYATO 0.16.0"),
     ("Keep on top", "Oben halten"),
     ("Key and user name are in the settings under Covers.", "Schlüssel und Benutzername stehen in den Einstellungen unter Hüllen."),
     ("Key deleted.", "Schlüssel gelöscht."),
@@ -165,6 +167,7 @@ pub const GERMAN: [(str, str); 384] = [
     ("Next up", "Als Nächstes"),
     ("Next", "Weiter"),
     ("No access token stored", "Kein Zugangsschlüssel hinterlegt"),
+    ("No albums at Home Assistant", "Keine Alben in Home Assistant"),
     ("No favorites here yet: the heart beside an entry adds it.", "Hier sind noch keine Favoriten: Das Herz neben einem Eintrag nimmt ihn auf."),
     ("No list yet: choose PLAYLIST, ALBUM, SONG, FILE or YOUTUBE on the PDL-50.", "Noch keine Liste: am PDL-50 PLAYLIST, ALBUM, SONG, FILE oder YOUTUBE wählen."),
     ("No other version was found", "Keine andere Version gefunden"),
@@ -179,6 +182,7 @@ pub const GERMAN: [(str, str); 384] = [
     ("Not at Spotify: there is only something to look at", "Nicht bei Spotify: nur zum Ansehen"),
     ("Not every archive has answered", "Nicht jedes Archiv hat geantwortet"),
     ("Not possible on this Mac", "Auf diesem Mac nicht möglich"),
+    ("not reachable", "nicht erreichbar"),
     ("Not signed in to Spotify", "Nicht bei Spotify angemeldet"),
     ("Nothing found", "Nichts gefunden"),
     ("Nothing played yet", "Noch nichts gespielt"),
@@ -230,6 +234,8 @@ pub const GERMAN: [(str, str); 384] = [
     ("Ring", "Kern"),
     ("Running", "Läuft"),
     ("Running: every app of this Mac plays through the amplifier", "Läuft: alle Apps dieses Macs spielen über den Verstärker"),
+    ("Share with KAYATO there", "Mit KAYATO dort abgleichen"),
+    ("Shows the albums from there under COVERS, and keeps favorites, records played lately and the choices for each album in step with the other KAYATO apps.", "Zeigt die Alben von dort unter COVERS und hält Favoriten, zuletzt gespielte Platten und die Auswahl je Album mit den anderen KAYATO-Apps gleich."),
     ("Shut the cover", "Haube zu"),
     ("Side", "Seite"),
     ("Speed", "Tempo"),

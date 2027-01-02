@@ -22,7 +22,7 @@ test "the collection is read only while somebody sees it, and goes when it is sw
     s.shelf_act(.Close); s.shelf_stock(mut d)
     assert !d.on
     s.shelf_act(.Open); s.option(.Records); s.shelf_step()
-    assert s.shelf_lists() == 2 && s.shelf_list() == 0 && s.shelf.items.is_empty()
+    assert s.shelf_lists().len() == 2 && s.shelf_list() == 0 && s.shelf.items.is_empty()
     s.shelf_stock(mut d)
     assert !d.on
 }

@@ -1,0 +1,129 @@
+/// The ledger of what is shared: what is sent, what is taken over, and what is left alone.
+namespace home
+
+priv fn fav(id: str) -> setup.Favorite { setup.Favorite { kind: "album", id: id.clone(), name: "N${id}", artist: "A" } }
+priv fn lp(id: str) -> wall.Sleeve { wall.Sleeve { name: "N${id}", kind: "album", id: id.clone(), ..wall.Sleeve.new(.Album) } }
+priv fn said(rev: u64, rows: str, store: str = "s") -> str { "{\"id\":1,\"type\":\"result\",\"success\":true,\"result\":{\"v\":1,\"store\":\"${store}\",\"rev\":${rev},\"more\":false,\"refused\":[],\"rows\":[${rows}]}}" }
+priv fn kept(l: Ledger, name: str) -> Kept { for k in l.kept { if k.label() == name { return k.clone() } }; Kept {} }
+/// Both sides know the favorites a, b, c.
+priv fn joined() -> (Ledger, setup.Settings) {
+    let l = Ledger {}
+    let set = setup.Settings { favorites: [fav("a"), fav("b"), fav("c")] }
+    let give: Vec<Row> = []
+    let rows = l.note(set, 1000, mut give)
+    l.joined = true
+    let (_, sent) = l.ask(rows)
+    assert sent.len() == 3
+    assert (l.take(said(3, "{\"t\":\"favorite\",\"kind\":\"album\",\"spotify\":\"a\",\"at\":1,\"gone\":false,\"pos\":1},{\"t\":\"favorite\",\"kind\":\"album\",\"spotify\":\"b\",\"at\":1,\"gone\":false,\"pos\":2},{\"t\":\"favorite\",\"kind\":\"album\",\"spotify\":\"c\",\"at\":1,\"gone\":false,\"pos\":3}"), sent, mut give) catch { _ => .Trouble }) == .Done
+    assert give.is_empty()
+    (move l, move set)
+}
+
+test "what was there before the first time has no time, and the records played only their order" {
+    let l = Ledger {}
+    let set = setup.Settings { favorites: [fav("a")], recent: [lp("new"), lp("mid")], past: [lp("old")] }
+    let give: Vec<Row> = []
+    let rows = l.note(set, 1000, mut give)
+    assert kept(l, "favorite|album|a").at == 1
+    assert kept(l, "played|album|new").at == 3 && kept(l, "played|album|mid").at == 2 && kept(l, "played|album|old").at == 1
+    let (text, _) = l.ask(rows)
+    assert text.starts_with("{\"type\":\"kayato/sync\",\"v\":1,\"store\":\"\",\"since\":0,\"changes\":[{\"t\":\"favorite\",\"at\":1,\"gone\":false,\"kind\":\"album\",\"spotify\":\"a\",\"name\":\"Na\"")
+    // the order is as it always was: nothing to say
+    assert !text.contains("\"order\"")
+}
+test "nothing is sent twice, and only what has changed" {
+    let (l, set) = joined()
+    let give: Vec<Row> = []
+    let rows = l.note(set, 2000, mut give)
+    assert l.ask(rows).1.is_empty()
+    let _ = set.favorites.remove(1)?
+    set.favorites_by = "up"
+    set.recent = [lp("x")]
+    rows = l.note(set, 3000, mut give)
+    let (text, sent) = l.ask(rows)
+    assert sent.len() == 3 && text.contains("\"at\":3000,\"gone\":true,\"kind\":\"album\",\"spotify\":\"b\"}") && text.contains("\"by\":\"up\"") && text.contains("\"t\":\"played\",\"at\":3000,\"gone\":false")
+    // a broken answer leaves it to be sent again
+    assert (l.take("{\"id\":1,\"success\":true,\"result\":{}}", sent, mut give)?) == .Trouble
+    assert l.ask(rows).1.len() == 3
+    assert (l.take("{\"id\":1,\"success\":false,\"error\":{\"code\":\"unknown_command\"}}", sent, mut give)?) == .Unknown
+}
+test "the same record put on again is played anew" {
+    let (l, set) = joined()
+    let give: Vec<Row> = []
+    set.recent = [lp("x"), lp("y")]
+    let _ = l.note(set, 2000, mut give)
+    for i in 0..l.kept.len() { l.kept[i].dirty = false }
+    set.recent = [lp("y"), lp("x")]
+    let rows = l.note(set, 5000, mut give)
+    let (_, sent) = l.ask(rows)
+    assert sent.len() == 1 && kept(l, "played|album|y").at == 5000
+    // one that leaves the wall was not taken away
+    set.recent = [lp("y")]
+    rows = l.note(set, 6000, mut give)
+    assert !l.ask(rows).0.contains("gone\":true")
+    // and what was played elsewhere is not played here
+    for i in 0..l.kept.len() { l.kept[i].dirty = false }
+    let _ = l.take(said(9, "{\"t\":\"played\",\"kind\":\"album\",\"spotify\":\"far\",\"at\":7000,\"gone\":false,\"name\":\"F\"}"), [], mut give)?
+    set.recent = []; set.past = [lp("far"), lp("y"), lp("x")]
+    rows = l.note(set, 8000, mut give)
+    assert l.ask(rows).1.is_empty()
+}
+test "a favorite that is moved gets a place between its neighbours" {
+    let (l, set) = joined()
+    let give: Vec<Row> = []
+    set.favorites = [fav("a"), fav("c"), fav("b")]
+    let rows = l.note(set, 2000, mut give)
+    let (text, sent) = l.ask(rows)
+    assert sent.len() == 1 && text.contains("\"spotify\":\"b\"") && kept(l, "favorite|album|b").pos == 4.0
+    set.favorites = [fav("c"), fav("a"), fav("b")]
+    rows = l.note(set, 3000, mut give)
+    assert kept(l, "favorite|album|a").pos == 3.5
+}
+test "what comes from elsewhere goes to the window once, and is not sent back" {
+    let (l, set) = joined()
+    let give: Vec<Row> = []
+    assert (l.take(said(5, "{\"t\":\"favorite\",\"kind\":\"album\",\"spotify\":\"d\",\"at\":1500,\"gone\":false,\"name\":\"D\",\"artist\":\"A\",\"year\":null,\"cover\":\"http://evil/x\",\"pos\":4},{\"t\":\"favorite\",\"kind\":\"album\",\"spotify\":\"a\",\"at\":1600,\"gone\":true},{\"t\":\"favorite\",\"kind\":\"album\",\"spotify\":\"\",\"uri\":\"library://album/1\",\"at\":1,\"gone\":false},{\"t\":\"news\",\"at\":1}"), [], mut give)?) == .Done
+    assert give.len() == 2 && give[0].id == "d" && give[0].cover.is_empty() && give[1].gone
+    set.favorites = [fav("b"), fav("c"), fav("d")]
+    let more: Vec<Row> = []
+    let rows = l.note(set, 2000, mut more)
+    assert more.is_empty() && l.ask(rows).1.is_empty()
+    // one that the window could not take is not taken away from the others
+    let _ = l.take(said(6, "{\"t\":\"favorite\",\"kind\":\"album\",\"spotify\":\"e\",\"at\":1700,\"gone\":false,\"name\":\"E\",\"artist\":\"\",\"pos\":5}"), [], mut more)?
+    rows = l.note(set, 3000, mut more)
+    assert l.ask(rows).1.is_empty()
+}
+test "the newer change wins" {
+    let (l, set) = joined()
+    let give: Vec<Row> = []
+    let _ = set.favorites.remove(0)?
+    let _ = l.note(set, 5000, mut give)
+    // it comes before this one was sent, and is older
+    let _ = l.take(said(7, "{\"t\":\"favorite\",\"kind\":\"album\",\"spotify\":\"a\",\"at\":4000,\"gone\":false,\"name\":\"A\",\"pos\":1}"), [], mut give)?
+    assert give.is_empty() && kept(l, "favorite|album|a").dirty
+    let _ = l.take(said(8, "{\"t\":\"favorite\",\"kind\":\"album\",\"spotify\":\"a\",\"at\":6000,\"gone\":false,\"name\":\"A\",\"pos\":1}"), [], mut give)?
+    assert give.len() == 1 && !kept(l, "favorite|album|a").dirty
+}
+test "a choice travels with its label pictures in everybody's words" {
+    let (l, set) = joined()
+    let give: Vec<Row> = []
+    let key = wall.key_of("lp", "album", "a")
+    set.covers = [setup.Pick { key, id: "77", dye: "Red" }]
+    set.stamps = [setup.Stamp { key, press: "77", side: 1, pick: "plain" }, setup.Stamp { key, press: "77", side: 0, pick: "77#2", whole: "yes" }, setup.Stamp { key, press: "88", side: 0, pick: "88#1" }]
+    let rows = l.note(set, 2000, mut give)
+    let (text, sent) = l.ask(rows)
+    assert sent.len() == 1 && text.contains("\"pick\":\"77\",\"front\":false,\"dye\":\"Red\",\"prints\":{\"0\":\"77/2\",\"1\":\"printed\"},\"wholes\":{\"0\":true}}")
+    // the other form of the same album is to have it, too
+    assert give.len() == 1 && give[0].prints == [(0, "77#2"), (1, "plain")]
+    let back: Vec<Row> = []
+    let _ = l.take(said(9, "{\"t\":\"choice\",\"kind\":\"album\",\"spotify\":\"a\",\"at\":9000,\"gone\":false,\"pick\":\"own\",\"front\":true,\"dye\":\"\",\"prints\":{\"2\":\"back\",\"0\":\"../x\",\"1\":\"5/3\"},\"wholes\":{\"1\":false}}"), sent, mut back)?
+    assert back.len() == 1 && back[0].pick == archive.SPOTIFY && back[0].front && back[0].prints == [(1, "5#3"), (2, "back")] && back[0].wholes == [(1, false)]
+}
+test "when Home Assistant begins anew everything goes there once more" {
+    let (l, set) = joined()
+    let give: Vec<Row> = []
+    let rows = l.note(set, 2000, mut give)
+    let _ = l.take(said(0, "", "other"), [], mut give)?
+    let (text, sent) = l.ask(rows)
+    assert sent.len() == 3 && text.contains("\"store\":\"other\"") && text.contains("\"at\":1,")
+}

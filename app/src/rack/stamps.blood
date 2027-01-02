@@ -34,12 +34,18 @@ priv fn Rack.auto_label(s: Rack, d: tt.Record, side: u64) -> str {
     if !is_picture(s.look_of(d)) || is_picture(s.dye_of(d)) { return d.art.label(side) }
     if side % 2 == 1 && d.art.back && d.art.pages.len() > 1 { d.art.pages[1].clone() } else { d.art.front() }
 }
+/// The front or the back of the sleeve as a label, which another KAYATO app can choose by these words.
+priv fn sleeve_side(d: tt.Record, pick: str) -> Option<str> {
+    if pick == "cover" { return .Some(if d.art.front().is_empty() { d.cover.clone() } else { d.art.front() }) }
+    if pick == "back" && d.art.back && d.art.pages.len() > 1 { .Some(d.art.pages[1].clone()) } else { .None }
+}
 /// The address of the picture on a side of a record; empty when the app prints the label.
 pub fn Rack.label_at(mut s: Rack, d: tt.Record, side: u64) -> str {
     if !s.set.archive { return "" }
     let pick = s.stamp_of(d.key, side)
     if pick == PLAIN { return "" }
     if pick.is_empty() { return s.auto_label(d, side) }
+    if sleeve_side(d, pick) is .Some(at) { return at }
     if s.find_stamp(pick) is .Some(at) { return at }
     // until Discogs has answered the record wears what was found by itself
     if at_discogs(pick) is .Some(x) { s.open_record(x.0) }
@@ -119,6 +125,7 @@ priv fn labels_panel(mut v: ui.View<Msg>, s: Rack) {
     let .Some(d) = s.tt.disc else { return }
     let all = s.label_list()
     let now = s.stamp_of(d.key, s.label_side())
+    if sleeve_side(d, now) is .Some(at) { now = at }
     let n = s.pages_of_versions()
     let gold = ui.Color.srgb(221, 184, 102, 1.0)
     sheet(mut v, s, "${w.t("Picture on the label")}  ·  ${d.name}", 632.0, 3.0 * 168.0 + 98.0) { mut v, k =>

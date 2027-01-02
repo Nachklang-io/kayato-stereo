@@ -31,6 +31,13 @@ jobs:
           KAYATO_ASSETS="$PWD/app/assets" KAYATO_STAGE="$PWD/stage" build/kayato
           clang -O2 -fobjc-arc -framework AppKit -framework Metal -framework QuartzCore -o build/stage_bench tools/stage_bench.m
           build/stage_bench stage app/assets/turntable.metal | tee shots/bench.txt
+      - name: How it talks to Home Assistant
+        run: |
+          python3 tools/home_check.py 8199 & server=$!
+          clang -O1 -std=c23 -fobjc-arc -Iapp/host $(for f in AVFoundation AppKit AudioToolbox CoreAudio CoreFoundation CoreText Metal QuartzCore Security UniformTypeIdentifiers WebKit; do echo "-framework $f"; done) -o build/home_check tools/home_check.m $(ls app/host/mac/*.m | grep -v kayato_setup.m)
+          build/home_check http://127.0.0.1:8199/under/; result=$?
+          kill $server
+          exit $result
       - name: Look at it
         run: |
           mkdir -p shots
@@ -48,6 +55,7 @@ jobs:
           }
           look stack 15 KAYATO_SHOW=open
           look covers 15 KAYATO_MENU=shelf KAYATO_VIEW=0,0,0
+          look house 12 KAYATO_MENU=shelf KAYATO_VIEW=0,1,0,0,40,1
           look carousel 12 KAYATO_MENU=shelf KAYATO_VIEW=1,2,0
           look flow 12 KAYATO_MENU=shelf KAYATO_VIEW=2,3,0
           look keys 3 KAYATO_SHOW=open KAYATO_MENU=whole KAYATO_VIEW=2,5,2

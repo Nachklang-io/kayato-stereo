@@ -233,7 +233,7 @@ int64_t kayato_feed_read(uint32_t feed, float *pcm, size_t len) { (void)feed; (v
 void kayato_feed_stop(uint32_t feed) { (void)feed; }
 void kayato_privacy_open(void) {}
 int32_t kayato_token_ask(uint32_t which, const uint8_t *title, size_t title_len, const uint8_t *what, size_t what_len, const uint8_t *ok, size_t ok_len, const uint8_t *no, size_t no_len) { (void)which; (void)title; (void)title_len; (void)what; (void)what_len; (void)ok; (void)ok_len; (void)no; (void)no_len; return 0; }
-int32_t kayato_token_has(uint32_t which) { return which == 2 && getenv("KAYATO_DISCOGS") != NULL; }
+int32_t kayato_token_has(uint32_t which) { return (which == 2 && getenv("KAYATO_DISCOGS") != NULL) || (which == 0 && getenv("KAYATO_HOME") != NULL); }
 int32_t kayato_token_drop(uint32_t which) { (void)which; return 0; }
 uint64_t kayato_discogs_find(const uint8_t *path, size_t path_len) {
     char url[1200];
@@ -245,6 +245,12 @@ void kayato_window_raise(const uint8_t *title, size_t len) { (void)title; (void)
 int32_t kayato_window_where(const uint8_t *title, size_t title_len, double *box, size_t len) { (void)title; (void)title_len; (void)box; (void)len; return 0; }
 int32_t kayato_window_lay(const uint8_t *title, size_t title_len, const double *box, size_t len) { (void)title; (void)title_len; (void)box; (void)len; return 1; }
 uint64_t kayato_home_fetch(const uint8_t *method, size_t method_len, const uint8_t *url, size_t url_len, const uint8_t *body, size_t body_len, uint32_t seconds) { (void)method; (void)method_len; (void)url; (void)url_len; (void)body; (void)body_len; (void)seconds; return 0; }
+// A message to Home Assistant goes to the same server as /home/say.
+uint64_t kayato_home_say(const uint8_t *url, size_t url_len, const uint8_t *what, size_t what_len, uint32_t seconds) {
+    (void)url; (void)url_len; (void)seconds;
+    const char *to = "https://home/say";
+    return (uint64_t)(uintptr_t)ask("POST", (const uint8_t *)to, strlen(to), NULL, 0, NULL, 0, what, what_len);
+}
 
 // A stream is asked like a page and then given out in pieces; its titles come every KAYATO_ICY bytes.
 uint64_t kayato_stream_open(const uint8_t *url, size_t url_len) { return (uint64_t)(uintptr_t)ask("GET", url, url_len, NULL, 0, NULL, 0, NULL, 0); }

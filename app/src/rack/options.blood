@@ -37,6 +37,8 @@ pub enum Opt {
     Token
     TokenOff
     ShowKey { i: u64 }
+    /// Albums, favorites and choices are shared with KAYATO for Home Assistant.
+    Share
     Gap { to: f64 }
     BandGap { to: f64 }
     Pod { to: f64 }
@@ -102,6 +104,7 @@ pub fn Rack.option(mut s: Rack, o: Opt) {
         .Check => { if s.save_home() { s.options.note = s.words.t("checking …"); s.home_asks.push(.Check) } },
         .Token => { s.errand = .Token },
         .TokenOff => { if s.options.sure > 0.0 { s.options.sure = 0.0; s.token_off = true } else { s.options.sure = 5.0 } },
+        .Share => { s.set.home.share = !s.set.home.share },
         .ShowKey { i } => { if i == 0 { s.set.home.show_power = !s.set.home.show_power } else { s.set.home.show_monitor = !s.set.home.show_monitor } },
         .Gap { to } => { s.set.home.gap = to },
         .BandGap { to } => { s.set.home.band_gap = to },
@@ -417,6 +420,8 @@ pub fn settings_panel(mut v: ui.View<Msg>, s: Rack) {
         choice(mut v, k, "token", w.t("Access token"), if s.options.has_token { w.t("stored") } else { w.t("none stored yet") }, .Token)
         row_of(mut v, k, "hakeys", [(w.t("Save"), false, .Save), (w.t("Check the connection"), false, .Check), (if s.options.sure > 0.0 { w.t("Click again to delete") } else { w.t("Delete the token") }, s.options.sure > 0.0, .TokenOff)])
         if !s.options.note.is_empty() { v.text_box("hanote", s.options.note, .Fill, .Hug, if s.options.bad { k.bad } else { k.quiet }) }
+        choice(mut v, k, "share", mark(c.home.share, w.t("Share with KAYATO there")), if c.home.share && s.options.has_token { w.t(match s.sharing.said { .Done | .More => "in step", .Unknown => "KAYATO 0.16.0 is missing there", .Trouble => "not reachable", .Waiting => "" }) } else { "" }, .Share)
+        v.text_box("sharenote", w.t("Shows the albums from there under COVERS, and keeps favorites, records played lately and the choices for each album in step with the other KAYATO apps."), .Fill, .Hug, k.quiet)
         for i in 0..2u64 { choice(mut v, k, "show${i}", mark(if i == 0 { c.home.show_power } else { c.home.show_monitor }, w.fill("Switch output {n}", "n", "${i + 1}")), w.t("key in the bar"), .ShowKey { i }) }
         slider(mut v, k, "gap", w.t("IR step"), "${w.number(decimals(c.home.gap, 2))} s", ((c.home.gap - 0.1) / 0.9).to_f32()) { x => .Gap { to: step_of(x, 0.1, 1.0, 0.05) } }
         slider(mut v, k, "bandgap", w.t("Band change"), "${w.number(decimals(c.home.band_gap, 1))} s", ((c.home.band_gap - 0.2) / 1.8).to_f32()) { x => .BandGap { to: step_of(x, 0.2, 2.0, 0.1) } }

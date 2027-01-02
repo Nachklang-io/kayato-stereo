@@ -7,7 +7,7 @@ pub const DISCOGS: str = "Data provided by Discogs."
 priv fn page_at(id: str) -> str { "https://www.discogs.com/release/${id}" }
 /// The page at Discogs of the sleeve in front, or of the one on the screen, when something of it comes from there.
 pub fn Rack.credit(s: Rack) -> Option<str> {
-    if s.big is .Some((k, _)) && s.shelf_with(k) is .Some(x) && x.from == .Record { return .Some(page_at(x.id)) }
+    if s.big is .Some((k, _)) && s.shelf_with(k) is .Some(x) && (x.from == .Record || archive.is_number(x.discogs)) { return .Some(page_at(if x.from == .Record { x.id } else { x.discogs })) }
     if !s.set.archive || s.wall.is_empty() { return .None }
     let key = if s.big is .Some((k, _)) { k } else { s.wall[0].key() }
     for x in s.wall { if x.key() == key && archive.is_number(x.art.discogs) { return .Some(page_at(x.art.discogs)) } }
@@ -194,7 +194,7 @@ pub fn Rack.big_page(s: Rack) -> Option<(str, str)> {
     let f = s.faces()
     let j = std.num.min(s.face, f.len() - 1)
     if f.len() > 1 { what = "${what}   ·   ${s.words.t("Version")} ${j + 1}/${f.len()}" }
-    if archive.is_discogs(f[j]) { what = "${what}   ·   ${DISCOGS}" }
+    if archive.is_discogs(f[j]) || (home.is_picture(f[j]) && s.credit().is_some()) { what = "${what}   ·   ${DISCOGS}" }
     .Some((f[j].clone(), what))
 }
 fn Rack.want_page(mut s: Rack) { let at = if s.big_page() is .Some((x, _)) { x.clone() } else { "" }; if at.is_empty() { s.big = .None; s.tell(s.words.t("There is no picture")) } else { s.paints.jobs.push(.Page { at }) } }

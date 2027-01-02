@@ -12,6 +12,7 @@
 #include "../kayato_host.h"
 
 uint64_t kayato_ask(NSURLRequest *q); // kayato_mac.m
+uint64_t kayato_answer(NSInteger status, NSData *data);
 NSString *kayato_agent(void);
 static NSString *text(const uint8_t *s, size_t n) { return [[NSString alloc] initWithBytes:s length:n encoding:NSUTF8StringEncoding] ?: @""; }
 
@@ -404,6 +405,66 @@ uint64_t kayato_home_fetch(const uint8_t *method, size_t method_len, const uint8
         [q setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
         if (body_len) q.HTTPBody = [NSData dataWithBytes:body length:body_len];
         return kayato_ask(q);
+    }
+}
+// One conversation: Home Assistant asks for the token, takes the command, and gives its result.
+@interface KayatoTalk : NSObject
+@property NSURLSessionWebSocketTask *line;
+@property NSString *key, *what;
+@property NSInteger status;
+@property NSData *said;
+@property dispatch_semaphore_t done;
+@end
+@implementation KayatoTalk
+- (void)say:(NSString *)s {
+    [self.line sendMessage:[[NSURLSessionWebSocketMessage alloc] initWithString:s] completionHandler:^(NSError *e) { if (e) dispatch_semaphore_signal(self.done); }];
+}
+- (void)listen {
+    [self.line receiveMessageWithCompletionHandler:^(NSURLSessionWebSocketMessage *m, NSError *e) {
+        NSData *d = m.type == NSURLSessionWebSocketMessageTypeString ? [m.string dataUsingEncoding:NSUTF8StringEncoding] : m.data;
+        NSDictionary *x = e || !d ? nil : [NSJSONSerialization JSONObjectWithData:d options:0 error:NULL];
+        if (![x isKindOfClass:NSDictionary.class]) { dispatch_semaphore_signal(self.done); return; }
+        NSString *type = x[@"type"];
+        if ([type isEqual:@"auth_required"]) {
+            NSData *auth = [NSJSONSerialization dataWithJSONObject:@{@"type": @"auth", @"access_token": self.key} options:0 error:NULL];
+            [self say:[[NSString alloc] initWithData:auth encoding:NSUTF8StringEncoding]];
+        } else if ([type isEqual:@"auth_invalid"]) { self.status = 401; dispatch_semaphore_signal(self.done); return; }
+        else if ([type isEqual:@"auth_ok"]) [self say:self.what];
+        else if ([type isEqual:@"result"] && [x[@"id"] isEqual:@1]) { self.said = d; self.status = 200; dispatch_semaphore_signal(self.done); return; }
+        [self listen];
+    }];
+}
+@end
+uint64_t kayato_home_say(const uint8_t *url, size_t url_len, const uint8_t *what, size_t what_len, uint32_t seconds) {
+    @autoreleasepool {
+        NSURLComponents *u = [NSURLComponents componentsWithString:text(url, url_len)];
+        NSString *t = token(0);
+        NSMutableDictionary *x = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:what length:what_len] options:NSJSONReadingMutableContainers error:NULL];
+        if (!t || !u.host.length || u.user || u.password || ![x isKindOfClass:NSMutableDictionary.class]) return 0;
+        if ([u.scheme isEqualToString:@"https"]) u.scheme = @"wss"; else if ([u.scheme isEqualToString:@"http"]) u.scheme = @"ws"; else return 0;
+        NSString *under = u.path ?: @"";
+        while ([under hasSuffix:@"/"]) under = [under substringToIndex:under.length - 1];
+        u.path = [under stringByAppendingString:@"/api/websocket"];
+        u.query = nil; u.fragment = nil;
+        x[@"id"] = @1;
+        NSURLSessionConfiguration *c = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+        c.HTTPShouldSetCookies = NO;
+        c.timeoutIntervalForRequest = seconds;
+        NSURLSession *session = [NSURLSession sessionWithConfiguration:c];
+        KayatoTalk *k = [KayatoTalk new];
+        k.key = t;
+        k.what = [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:x options:0 error:NULL] encoding:NSUTF8StringEncoding];
+        k.done = dispatch_semaphore_create(0);
+        k.line = [session webSocketTaskWithURL:u.URL];
+        k.line.maximumMessageSize = 16 << 20; // a library is longer than the usual megabyte
+        [k.line resume];
+        [k listen];
+        bool late = dispatch_semaphore_wait(k.done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)seconds * NSEC_PER_SEC)) != 0;
+        NSInteger status = late ? 0 : k.status;
+        NSData *said = k.said;
+        [k.line cancelWithCloseCode:NSURLSessionWebSocketCloseCodeNormalClosure reason:nil];
+        [session finishTasksAndInvalidate];
+        return status ? kayato_answer(status, said) : 0;
     }
 }
 uint64_t kayato_discogs_find(const uint8_t *path, size_t path_len) {

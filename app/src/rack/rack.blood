@@ -172,7 +172,7 @@ pub struct Rack {
     errand: Errand = .None,
     logo_changed: bool = false,
     token_off: bool = false,
-    home_asks: Vec<home.Ask> = [],
+    home_asks: Vec<home.Ask> = [], sharing: Sharing = Sharing {},
     home_now: [str; 2] = ["", ""],
     home_checks: u64 = 0,
     priv home_trouble: str = "",

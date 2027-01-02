@@ -1,0 +1,128 @@
+/// What the other KAYATO apps have changed, by way of Home Assistant: it is laid over the favorites, the choices for each
+/// album and the records played last. See src/home/share.blood.
+namespace rack
+
+/// How many rows are taken over between two pictures, so that the window never waits for a long list.
+const GIFTS: u64 = 25
+pub struct Sharing {
+    /// How it stands between the two.
+    said: home.Said = home.Said.Waiting,
+    priv taken: u64 = 0, priv told: u64 = 0,
+    /// The list of favorites has new ones, or some in another place; something was played elsewhere.
+    priv sort: bool = false, priv sort_past: bool = false,
+    /// What stood in front at the wall.
+    priv front: u64 = 0,
+    /// When something was put on, by [[played_name]], in milliseconds.
+    times: Map<str, i64> = Map.new(), times_rev: u64 = 0,
+}
+priv fn played_name(kind: str, id: str) -> str { "${kind}|${id}" }
+
+/// Exchanges news with the helper. `now`: the settings as they are, when they have changed since the last time.
+pub fn Rack.share(mut s: Rack, mut d: home.Share, now: Option<setup.Settings>) {
+    d.on = s.set.home.share && s.options.has_token
+    if d.url != s.set.home.url { d.url = s.set.home.url.clone() }
+    if d.said != s.sharing.said { s.sharing.said = d.said; s.wake() }
+    let front: u64 = if s.wall.is_empty() { 0 } else { s.wall[0].key() }
+    if front != s.sharing.front {
+        if s.sharing.front != 0 && !s.wall.is_empty() && !s.wall[0].id.is_empty() { s.sharing.times.insert(played_name(s.wall[0].kind, s.wall[0].id), s.shelf.time * 1000); s.sharing.times_rev += 1 }
+        s.sharing.front = front
+    }
+    let left = GIFTS
+    while left > 0 && !d.give.is_empty() { left -= 1; let r = d.give.remove(0) catch { _ => break }; s.take_row(r) }
+    if !d.give.is_empty() { return }
+    if d.told != s.sharing.told {
+        s.sharing.told = d.told
+        for (name, at) in d.times { s.sharing.times.insert(name.clone(), at) }
+        s.sharing.times_rev += 1
+        if s.sharing.sort { s.sharing.sort = false; s.sort_favorites(d.places) }
+        if s.sharing.sort_past { s.sharing.sort_past = false; s.sort_past() }
+    }
+    s.sharing.taken = d.gifts
+    if d.on && d.want.is_none() { if d.hungry { d.hungry = false; d.want = .Some((s.keep(), s.sharing.taken)) } else if now is .Some(k) { d.want = .Some((k.clone(), s.sharing.taken)) } } else if d.on && now is .Some(k) { d.want = .Some((k.clone(), s.sharing.taken)) }
+}
+/// Lays one row over what is here.
+pub fn Rack.take_row(mut s: Rack, r: home.Row) {
+    match r.t {
+        "order" => s.set.favorites_by = r.what.clone(),
+        "match" => {
+            let i = s.set.matches.find_index() { m => m.record == r.id }
+            if r.gone { if i is .Some(at) { let _ = s.set.matches.remove(at) catch { _ => return } } } else { s.remember(r.id, r.what, if s.record(r.id) is .Some(o) { o.name.clone() } else { "" }, true) }
+        },
+        "favorite" => {
+            let i = s.set.favorites.find_index() { f => f.kind == r.kind && f.id == r.id }
+            if r.gone { if i is .Some(at) { let _ = s.set.favorites.remove(at) catch { _ => return } } } else if i is .Some(at) {
+                if !r.name.is_empty() { s.set.favorites[at].name = r.name.clone(); s.set.favorites[at].artist = r.artist.clone() }
+                if !r.cover.is_empty() { s.set.favorites[at].cover = r.cover.clone() }
+                s.sharing.sort = true
+            } else if s.set.favorites.len() < MOST {
+                s.set.favorites.push(setup.Favorite { kind: r.kind.clone(), id: r.id.clone(), name: r.name.clone(), artist: r.artist.clone(), cover: r.cover.clone(), secs: r.secs })
+                s.sharing.sort = true
+            }
+        },
+        "choice" => for form in home.ROUND { s.take_choice(wall.key_of(form, r.kind, r.id), r) },
+        "played" => {
+            s.sharing.sort_past = true
+            // a song without its length cannot be laid on the platter
+            if r.gone || r.name.is_empty() || (r.kind == "track" && r.secs <= 0.0) { return }
+            for x in s.wall { if x.kind == r.kind && x.id == r.id { return } }
+            for x in s.set.past { if x.kind == r.kind && x.id == r.id { return } }
+            s.set.past.push(wall.Sleeve { name: r.name.clone(), artist: r.artist.clone(), cover: r.cover.clone(), kind: r.kind.clone(), id: r.id.clone(), uri: if r.kind == "track" { "spotify:track:${r.id}" } else { "" }, secs: r.secs, ..wall.Sleeve.new(if r.kind == "track" { .Single } else { .Album }) })
+        },
+        _ => {},
+    }
+    s.wake()
+}
+/// Puts the pressing, the colour and the label pictures of a choice in the place of what was chosen here.
+priv fn Rack.take_choice(mut s: Rack, key: u64, r: home.Row) {
+    if s.picked(key) != r.pick { s.take_version(key, r.pick) }
+    let new = setup.Pick { key }
+    let rest: Vec<setup.Pick> = []
+    for p in s.set.covers { if p.key == key { new = p.clone() } else { rest.push(p.clone()) } }
+    new.id = r.pick.clone(); new.front = r.front && !r.pick.is_empty(); new.dye = r.dye.clone()
+    if !new.id.is_empty() || !new.dye.is_empty() { rest.push(move new) }
+    while rest.len() > PICKS { let _ = rest.remove(0) catch { _ => break } }
+    s.set.covers = move rest
+    let stamps: Vec<setup.Stamp> = []
+    for p in s.set.stamps { if p.key != key || p.press != r.pick { stamps.push(p.clone()) } }
+    let mine: Vec<setup.Stamp> = []
+    for (side, pick) in r.prints { mine.push(setup.Stamp { key, press: r.pick.clone(), side, pick: pick.clone() }) }
+    for (disc, on) in r.wholes {
+        let word = if on { "yes" } else { "no" }
+        let i = mine.find_index() { p => p.side == disc * 2 }
+        if i is .Some(at) { mine[at].whole = word.clone() } else { mine.push(setup.Stamp { key, press: r.pick.clone(), side: disc * 2, whole: word.clone() }) }
+    }
+    for p in mine { stamps.push(p.clone()) }
+    while stamps.len() > STAMPS { let _ = stamps.remove(0) catch { _ => break } }
+    s.set.stamps = move stamps
+    if s.tt.disc is .Some(d) && d.key == key { s.tt.changes += 1 }
+}
+/// Puts the favorites into the order that all apps have; those without a place stay at the end.
+priv fn Rack.sort_favorites(mut s: Rack, places: Vec<(str, f64)>) {
+    let at: Map<str, f64> = Map.new()
+    for (name, p) in places { at.insert(name.clone(), p) }
+    let keyed: Vec<(f64, u64)> = []
+    for i in 0..s.set.favorites.len() { let f = s.set.favorites[i]; keyed.push((at.get(played_name(f.kind, f.id)) ?? 1.0e300, i)) }
+    keyed.sort_by() { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else if a.1 < b.1 { .Less } else if a.1 > b.1 { .Greater } else { .Equal } }
+    let out: Vec<setup.Favorite> = []
+    for (_, i) in keyed { out.push(s.set.favorites[i].clone()) }
+    s.set.favorites = move out
+}
+/// The places of these sleeves, those put on last first. What has no time, as one's own files, stays behind the one before it.
+fn Rack.by_time(s: Rack, row: Vec<wall.Sleeve>) -> Vec<u64> {
+    let keyed: Vec<(i64, u64)> = []
+    let last: i64 = 9000000000000000
+    for i in 0..row.len() {
+        last = s.sharing.times.get(played_name(row[i].kind, row[i].id)) ?? last
+        keyed.push((last, i))
+    }
+    keyed.sort_by() { a, b => if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else if a.1 < b.1 { .Less } else if a.1 > b.1 { .Greater } else { .Equal } }
+    let out: Vec<u64> = []
+    for (_, i) in keyed { out.push(i) }
+    out
+}
+priv fn Rack.sort_past(mut s: Rack) {
+    let was = s.set.past.clone()
+    let out: Vec<wall.Sleeve> = []
+    for i in s.by_time(was) { if out.len() < PAST { out.push(was[i].clone()) } }
+    s.set.past = move out
+}

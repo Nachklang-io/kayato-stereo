@@ -10,6 +10,8 @@ pub struct Device { uid: str = "", name: str = "", channels: u64 = 2, now: bool 
 pub struct Home {
     url: str = "http://homeassistant.local:8123", remote: str = "", power: str = "", monitor: str = "",
     power_name: str = "", monitor_name: str = "", show_power: bool = true, show_monitor: bool = true,
+    /// The albums, the favorites and the choices for each album are shared with KAYATO there.
+    share: bool = true,
     /// Seconds between repeated infrared steps, before another key of the GR-777, and how long the Z-5500 shows a level.
     gap: f64 = 0.3, band_gap: f64 = 1.0, zs_show: f64 = 4.0,
     /// The GR-777 is brought to a known curve with all bands down, not with its memory E.
