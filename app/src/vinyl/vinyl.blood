@@ -171,12 +171,25 @@ pub fn say(look: Look, a: str, b: str, through: bool) -> str {
 
 // ---- the picture
 
-priv fn chance(x: i64, y: i64, seed: u64) -> f32 {
+/// The number for the pattern of record `disc` of an album, by the album's number at Spotify. The other KAYATO apps make it
+/// the same way (CRC-32), and [[chance]] too, so that a record looks the same in all of them.
+pub fn seed_of(album: str, disc: u64) -> u64 {
+    let c: u64 = 0xFFFFFFFF
+    let text = "${album}|${disc}"
+    for i in 0..text.len() {
+        c = c ^ text.byte(i).to_u64()
+        for _ in 0..8u64 { c = if c & 1 == 1 { (c >> 1) ^ 0xEDB88320 } else { c >> 1 } }
+    }
+    (c ^ 0xFFFFFFFF) % 100003
+}
+/// Chance at a place: 0 to 1. In 32 bits, as graphics cards count.
+fn chance(x: i64, y: i64, seed: u64) -> f32 {
+    let low: u64 = 0xFFFFFFFF
     // the places are small, also below 0
-    let h = seed.wrapping_mul(0x9E3779B97F4A7C15) ^ (x + 1000003).to_u64().wrapping_mul(0xD6E8FEB86659FD93) ^ (y + 2000003).to_u64().wrapping_mul(0xC2B2AE3D27D4EB4F)
-    h = (h ^ (h >> 31)).wrapping_mul(0xBF58476D1CE4E5B9)
-    h = (h ^ (h >> 29)).wrapping_mul(0x94D049BB133111EB)
-    ((h ^ (h >> 32)) & 0xFFFFFF).to_f32() / 16777216.0
+    let h = ((seed & low) * 0x9E3779B9 ^ (x + 100003).to_u64() * 0xD6E8FEB9 ^ (y + 200003).to_u64() * 0xC2B2AE35) & low
+    h = ((h ^ (h >> 15)) * 0xBF58476D) & low
+    h = ((h ^ (h >> 13)) * 0x94D049BB) & low
+    ((h ^ (h >> 16)) & 0xFFFFFF).to_f32() / 16777216.0
 }
 /// Smooth chance: 0 to 1, changing over a distance of 1.
 priv fn cloud(x: f32, y: f32, seed: u64) -> f32 {

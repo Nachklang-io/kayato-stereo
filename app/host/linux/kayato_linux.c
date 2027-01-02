@@ -252,6 +252,27 @@ uint64_t kayato_home_say(const uint8_t *url, size_t url_len, const uint8_t *what
     return (uint64_t)(uintptr_t)ask("POST", (const uint8_t *)to, strlen(to), NULL, 0, NULL, 0, what, what_len);
 }
 
+// The line, in pieces over the same server.
+static int line_ask(const char *what, const uint8_t *body, size_t len) {
+    char to[64];
+    snprintf(to, sizeof to, "https://line/%s", what);
+    Reply *r = ask("POST", (const uint8_t *)to, strlen(to), NULL, 0, NULL, 0, body, len);
+    int n = r && r->status == 200 ? atoi(r->data + r->at) : 3;
+    if (r) { free(r->data); free(r); }
+    return n;
+}
+uint64_t kayato_line_open(const uint8_t *url, size_t url_len) { (void)url; (void)url_len; return line_ask("open", (const uint8_t *)"", 0) == 3 ? 0 : 1; }
+int32_t kayato_line_state(uint64_t line) { (void)line; return line_ask("state", (const uint8_t *)"", 0); }
+void kayato_line_say(uint64_t line, const uint8_t *what, size_t what_len) { (void)line; line_ask("say", what, what_len); }
+uint64_t kayato_line_hear(uint64_t line) {
+    (void)line;
+    const char *to = "https://line/hear";
+    Reply *r = ask("POST", (const uint8_t *)to, strlen(to), NULL, 0, NULL, 0, (const uint8_t *)"", 0);
+    if (r && r->status != 200) { free(r->data); free(r); r = NULL; }
+    return (uint64_t)(uintptr_t)r;
+}
+void kayato_line_close(uint64_t line) { (void)line; line_ask("close", (const uint8_t *)"", 0); }
+
 // A stream is asked like a page and then given out in pieces; its titles come every KAYATO_ICY bytes.
 uint64_t kayato_stream_open(const uint8_t *url, size_t url_len) { return (uint64_t)(uintptr_t)ask("GET", url, url_len, NULL, 0, NULL, 0, NULL, 0); }
 int64_t kayato_stream_info(uint64_t s) { Reply *r = (Reply *)(uintptr_t)s; return r && r->status == 200 ? atoi(getenv("KAYATO_ICY") ? getenv("KAYATO_ICY") : "0") : -2; }

@@ -12,6 +12,8 @@ pub struct Home {
     power_name: str = "", monitor_name: str = "", show_power: bool = true, show_monitor: bool = true,
     /// The albums, the favorites and the choices for each album are shared with KAYATO there.
     share: bool = true,
+    /// The turntable shows and steers the one there while it plays.
+    along: bool = false,
     /// Seconds between repeated infrared steps, before another key of the GR-777, and how long the Z-5500 shows a level.
     gap: f64 = 0.3, band_gap: f64 = 1.0, zs_show: f64 = 4.0,
     /// The GR-777 is brought to a known curve with all bands down, not with its memory E.

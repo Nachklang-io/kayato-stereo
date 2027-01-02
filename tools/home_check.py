@@ -38,6 +38,14 @@ class Talk(socketserver.StreamRequestHandler):
             return
         self.say({"type": "auth_ok", "ha_version": "0"})
         asked = self.hear()
+        # the line that stays open: two messages on their own, then an answer to each question, then the end
+        if asked and asked["type"] == "kayato/subscribe":
+            self.say({"id": asked["id"], "type": "result", "success": True, "result": None})
+            for at in (1, 2):
+                self.say({"id": asked["id"], "type": "event", "event": {"phase": "play", "at": at}})
+            while (asked := self.hear()) and asked["type"] == "ping":
+                self.say({"id": asked["id"], "type": "pong"})
+            return
         if asked and asked["type"] != "silence":
             self.say({"id": 99, "type": "event"})
             self.say({"id": asked["id"], "type": "result", "success": True, "result": {"asked": asked, "long": "x" * 3_000_000}})

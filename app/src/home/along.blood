@@ -1,0 +1,144 @@
+/// Playing along: one line to Home Assistant stays open, so that the turntable there and the one here are seen to do the
+/// same. What is done here by hand goes there as a command. See "Playing along" in docs/sync.md of KAYATO for Home Assistant.
+namespace home
+
+/// How the line is doing: switched off, on its way, open, refused, without KAYATO at the other end, lost.
+@derive(Copy, Eq, Show)
+pub enum Wire { Off, Waiting, Open, Refused, Unknown, Lost }
+/// The table between the window and the helper. `ahead`: Home Assistant's clock minus the program's own.
+pub struct Follow { on: bool = false, url: str = "", seen: Option<tt.Seen> = .None, rev: u64 = 0, ahead: f64 = 0.0, wire: Wire = .Off, hands: Vec<str> = [],
+    /// The names of the players there, and how many commands were refused.
+    players: Vec<(str, str)> = [], refused: u64 = 0, quit: bool = false }
+
+/// A command for the turntable there; `value` is JSON, empty for none.
+pub fn hand(what: str, value: str = "") -> str { "\"type\":\"kayato/do\",\"what\":\"${what}\"${if value.is_empty() { "" } else { ",\"value\":${value}" }}" }
+pub fn put_uri(kind: str, id: str) -> str { quoted("spotify://${kind}/${id}") }
+
+priv fn pictures(x: std.json.Cursor, name: str, base: str) -> [str; 2] fails { std.json.Bad } {
+    let out: [str; 2] = ["", ""]
+    let l = x.opt_field(name)? ?? return out
+    if l.kind()? != .Array { return out }
+    let i: u64 = 0
+    while l.next_elem()? is .Some(p) { if i < 2 && p.kind()? == .Str { let at = "${base}${p.as_str()?}"; if is_picture(at) { out[i] = move at } }; i += 1 }
+    out
+}
+priv fn number(c: std.json.Cursor, name: str, other: f64) -> f64 { let x = c.opt_field(name) catch { _ => return other }; if x is .Some(v) { v.as_f64() catch { _ => other } } else { other } }
+/// What lies there on the platter.
+priv fn read_laid(r: std.json.Cursor, base: str) -> tt.Laid fails { std.json.Bad } {
+    let uri = r.opt_str("uri")? ?? ""
+    let kind = if uri.contains("://playlist/") { "playlist" } else if uri.contains("://track/") { "track" } else { "album" }
+    let out = tt.Laid { uri: uri.clone(), kind, name: r.opt_str("name")? ?? "", artist: r.opt_str("artist")? ?? "", size: if number(r, "size", 30.0) < 20.0 { 17 } else { 30 },
+        rpm: if number(r, "rpm", 33.0) > 40.0 { 45.0 } else { 33.333 }, sides: std.num.clamp(number(r, "sides", 2.0), 1.0, 60.0).to_u64(), dye: r.opt_str("dye")? ?? "" }
+    out.spotify = r.opt_str("spotify")? ?? ""
+    if out.spotify.is_empty() { out.spotify = number_in(uri) }
+    let pages = pictures(r, "pages", base)?
+    out.cover = if pages[0].is_empty() { let at = "${base}${r.opt_str("image")? ?? ""}"; if is_picture(at) { at } else { "" } } else { pages[0].clone() }
+    out.labels = pictures(r, "labels", base)?
+    out.seed = vinyl.seed_of(if out.spotify.is_empty() { uri } else { out.spotify }, 0)
+    if r.opt_field("ink")? is .Some(i) { if is_object(i) { out.faces = pictures(i, "faces", base)?; out.seed = std.num.max(0.0, number(i, "seed", out.seed.to_f64())).to_u64() } }
+    out
+}
+/// Reads the state that `kayato/subscribe` sends, and the clock over there.
+pub fn read_seen(s: std.json.Cursor, base: str) -> (tt.Seen, f64) fails { std.json.Bad } {
+    let h = tt.Seen { at: number(s, "at", 0.0), stamp: number(s, "stamp", 0.0), touch: number(s, "touch", 0.0), hold: number(s, "hold", -1.0), act_at: number(s, "act_at", 0.0),
+        runs: s.opt_bool("runs")? ?? false, motor: s.opt_bool("motor")? ?? false, fast: s.opt_bool("fast")? ?? false, open: s.opt_bool("lid")? ?? false, cue_up: s.opt_bool("cue_up")? ?? false, print: s.opt_bool("print")? ?? false,
+        side: std.num.clamp(number(s, "side", 0.0), 0.0, 59.0).to_u64(), player: s.opt_str("player")? ?? "", volume: number(s, "volume", 0.0), limit: number(s, "limit", 1.0) }
+    h.phase = match s.opt_str("phase")? ?? "" { "lead" => .Lead, "play" => .Play, "hand" => .Hand, "home" => .Home, _ => .Rest }
+    h.act = match s.opt_str("act")? ?? "" { "put" => .Put, "turn" => .Turn, "off" => .Off, _ => .None }
+    if s.opt_field("record")? is .Some(r) { if is_object(r) { h.record = .Some(read_laid(r, base)?) } }
+    if s.opt_field("groove")? is .Some(g) { if is_object(g) {
+        h.secs = number(g, "secs", 0.0)
+        if g.opt_field("cuts")? is .Some(l) { let all = l; while all.next_elem()? is .Some(c) { h.cuts.push((number(c, "at", 0.0), sound.Track { title: c.opt_str("title")? ?? "", secs: number(c, "secs", 0.0) })) } }
+    } }
+    (h, number(s, "now", 0.0))
+}
+
+/// Seconds until the line is opened anew, after trouble and where KAYATO is missing; until it is asked whether anybody is
+/// there; and until nobody is.
+const RETRY: f64 = 5.0
+const SELDOM: f64 = 300.0
+const KNOCK: f64 = 15.0
+const DEAF: f64 = 35.0
+/// Keeps the line while it is wanted.
+pub fn follow(table: std.sync.Shared<std.sync.Mutex<Follow>>) needs { host.Sys, std.sys.Clock } {
+    let (line, of): (u64, str) = (0, "")
+    let (next, heard, asked): (f64, f64, f64) = (0.0, 0.0, 0.0)
+    let n: u64 = 0
+    let signed = false
+    // Home Assistant's clock minus this one, as the last messages had it: the largest was the least late
+    let gaps: Vec<f64> = []
+    loop {
+        let (quit, on): (bool, bool) = (false, false)
+        let (url, hands): (str, Vec<str>) = ("", [])
+        std.sync.Shared.with_mutex(table) { mut d => quit = d.quit; on = d.on; url = based(d.url); std.mem.swap(mut hands, mut d.hands) }
+        if line != 0 && (quit || !on || url != of) { host.Sys.line_close(line); line = 0; next = 0.0; std.sync.Shared.with_mutex(table) { mut d => d.seen = .None; d.rev += 1 } }
+        if quit { return }
+        if !on { std.sync.Shared.with_mutex(table) { mut d => d.wire = .Off }; std.sys.Clock.sleep(std.time.millis(200)); continue }
+        let t = seconds()
+        if line == 0 {
+            if t < next || url.is_empty() || host.Sys.token_has(0) == 0 { std.sys.Clock.sleep(std.time.millis(150)); continue }
+            line = host.Sys.line_open(std.bytes.of_str(url).view_of()); of = url.clone(); heard = t; asked = t; signed = false; n = 0; gaps = []; next = t + RETRY
+            std.sync.Shared.with_mutex(table) { mut d => if d.wire != .Lost { d.wire = .Waiting } }
+            continue
+        }
+        let end: Option<Wire> = .None
+        match host.Sys.line_state(line) { 2 => { end = .Some(.Refused) }, 3 => { end = .Some(.Lost) }, 1 => { if !signed { signed = true; heard = t; host.line_say(line, "{\"id\":1,\"type\":\"kayato/subscribe\"}"); host.line_say(line, "{\"id\":2,\"type\":\"kayato/players\"}"); n = 2 } }, _ => {} }
+        if signed { for x in hands { n += 1; host.line_say(line, "{\"id\":${n},${x}}") } }
+        loop {
+            let r = host.line_hear(line)
+            if r.status != 200 { break }
+            heard = seconds()
+            let c = std.json.Cursor.new(std.text.from_utf8_slice(r.body.view_of()) catch { _ => "" })
+            try {
+                let id = number(c, "id", 0.0).to_u64()
+                match c.opt_str("type")? ?? "" {
+                    "event" => {
+                        if id == 1 && c.opt_field("event")? is .Some(s) {
+                            let (h, now) = read_seen(s, url)?
+                            gaps.push(now - heard)
+                            if gaps.len() > 20 { let _ = gaps.remove(0) catch { _ => 0.0 } }
+                            let most = gaps[0]
+                            for g in gaps { most = std.num.max(most, g) }
+                            std.sync.Shared.with_mutex(table) { mut d => d.seen = .Some(move h); d.rev += 1; d.ahead = most; d.wire = .Open }
+                        }
+                    },
+                    "result" => {
+                        let good = c.opt_bool("success")? ?? false
+                        if id == 1 && !good { end = .Some(.Unknown) } else if !good { std.sync.Shared.with_mutex(table) { mut d => d.refused += 1 } } else if id == 2 && c.opt_field("result")? is .Some(l) {
+                            let names: Vec<(str, str)> = []
+                            if l.kind()? == .Array { let all = l; while all.next_elem()? is .Some(p) { names.push((p.opt_str("id")? ?? "", p.opt_str("name")? ?? "")) } }
+                            std.sync.Shared.with_mutex(table) { mut d => d.players = move names }
+                        }
+                    },
+                    _ => {},
+                }
+            } catch { _ => {} }
+        }
+        // a line that has died without a word is noticed by asking
+        if signed && t - heard > KNOCK && t - asked > KNOCK { asked = t; n += 1; host.line_say(line, "{\"id\":${n},\"type\":\"ping\"}") }
+        if t - heard > DEAF { end = .Some(.Lost) }
+        if end is .Some(w) {
+            host.Sys.line_close(line); line = 0
+            next = t + (if w == .Lost { RETRY } else { SELDOM })
+            std.sync.Shared.with_mutex(table) { mut d => d.wire = w; if w != .Lost { d.seen = .None; d.rev += 1 } }
+        }
+        std.sys.Clock.sleep(std.time.millis(30))
+    }
+}
+
+test "the state from there is read, pictures only from there" {
+    let text = "{\"now\":1000.5,\"player\":\"media_player.x\",\"print\":true,\"volume\":0.25,\"limit\":0.6,\"lid\":true,\"fast\":false,\"cue_up\":false,\"motor\":true,\"act\":\"none\",\"act_at\":0.0,\"phase\":\"play\",\"at\":12.5,\"stamp\":1000.0,\"runs\":true,\"touch\":999.0,\"hold\":null,\"side\":3,\"cut\":0,\"record\":{\"uri\":\"library://album/7\",\"spotify\":\"abc\",\"name\":\"N\",\"artist\":\"A\",\"size\":30,\"rpm\":33.333,\"sides\":4,\"image\":\"/api/kayato/cover/1a\",\"pages\":[],\"labels\":[null,\"/api/kayato/cover/2b\"],\"ink\":{\"look\":\"picture\",\"seed\":77,\"faces\":[\"/api/kayato/cover/3c\",\"http://else/x\"]},\"dye\":\"Picture Disc\"},\"groove\":{\"secs\":600,\"cuts\":[{\"uri\":\"u\",\"at\":2,\"title\":\"One\",\"secs\":300}]}}"
+    let (h, now) = read_seen(std.json.Cursor.new(text), "http://h:8123")?
+    assert now == 1000.5 && h.phase == .Play && h.act == .None && h.hold == -1.0 && h.side == 3 && h.open && h.print && h.limit == 0.6
+    assert h.place(1002.0) == 14.5 && h.place(999.0) == 12.5
+    let .Some(r) = h.record else { assert false; return }
+    assert r.spotify == "abc" && r.sides == 4 && r.cover == "http://h:8123/api/kayato/cover/1a" && r.labels[0].is_empty() && r.labels[1] == "http://h:8123/api/kayato/cover/2b"
+    assert r.faces == ["http://h:8123/api/kayato/cover/3c", ""] && r.seed == 77 && r.dye == vinyl.PICTURE
+    assert h.cuts.len() == 1 && h.cuts[0].0 == 2.0 && h.cuts[0].1.title == "One"
+    let (e, _) = read_seen(std.json.Cursor.new("{\"record\":null,\"groove\":null,\"hold\":3.0,\"at\":5.0}"), "")?
+    assert e.record is .None && e.phase == .Rest && e.place(0.0) == 3.0
+}
+test "hands are written as commands" {
+    assert hand("turn") == "\"type\":\"kayato/do\",\"what\":\"turn\""
+    assert hand("put", put_uri("album", "4x")) == "\"type\":\"kayato/do\",\"what\":\"put\",\"value\":\"spotify://album/4x\""
+}

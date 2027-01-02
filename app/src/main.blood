@@ -453,6 +453,8 @@ pub fn main() -> u8 {
         let lister = std.sys.Thread.spawn(records.share(), std.sys.Thread.Options { name: .Some("albums") }, { move d => home.read_library(d); std.sync.Shared.release_mutex(move d) })
         let ledger = std.sync.Shared.new_mutex(home.Share { dir: kept_in.clone() })
         let sharer = std.sys.Thread.spawn(ledger.share(), std.sys.Thread.Options { name: .Some("share") }, { move d => home.share(d); std.sync.Shared.release_mutex(move d) })
+        let wire = std.sync.Shared.new_mutex(home.Follow {})
+        let follower = std.sys.Thread.spawn(wire.share(), std.sys.Thread.Options { name: .Some("along") }, { move d => home.follow(d); std.sync.Shared.release_mutex(move d) })
         let shelf = std.sync.Shared.new_mutex(tube.Desk {})
         let seeker = std.sys.Thread.spawn(shelf.share(), std.sys.Thread.Options { name: .Some("youtube") }, { move d => tube.help(d); std.sync.Shared.release_mutex(move d) })
         let stock = std.sync.Shared.new_mutex(archive.Stock.new())
@@ -613,6 +615,7 @@ pub fn main() -> u8 {
                 if k != saved { std.sync.Shared.with_mutex(drawers) { mut d => d.want = .Some(k.clone()) }; changed = .Some(k.clone()); saved = move k }
             }
             if !kept_in.is_empty() { std.sync.Shared.with_mutex(ledger) { mut d => s.share(mut d, changed) } }
+            if !kept_in.is_empty() { std.sync.Shared.with_mutex(wire) { mut d => s.follow(mut d) } }
             if s.carry is .Some(start) { host.Sys.window_carry(if start { 1 } else { 0 }); s.carry = .None }
             if s.window() != size { size = s.window(); fitted = false; stood = 0 } else { fitted = true; if stood < 4 { stood += 1 } }
             // the open turntable shall be on the screen; and once more a little after a change of size, should the system
@@ -712,6 +715,7 @@ pub fn main() -> u8 {
         std.sync.Shared.with_mutex(house) { mut d => d.quit = true }
         std.sync.Shared.with_mutex(records) { mut d => d.quit = true }
         std.sync.Shared.with_mutex(ledger) { mut d => d.quit = true }
+        std.sync.Shared.with_mutex(wire) { mut d => d.quit = true }
         std.sync.Shared.with_mutex(gallery) { mut d => d.quit = true }
         std.sync.Shared.with_mutex(shelf) { mut d => d.quit = true }
         std.sync.Shared.with_mutex(stage) { mut g => g.quit = true }
@@ -733,6 +737,8 @@ pub fn main() -> u8 {
         std.sync.Shared.release_mutex(move shelf)
         finish(move sharer)
         std.sync.Shared.release_mutex(move ledger)
+        finish(move follower)
+        std.sync.Shared.release_mutex(move wire)
         finish(move lister)
         std.sync.Shared.release_mutex(move records)
         finish(move keeper)

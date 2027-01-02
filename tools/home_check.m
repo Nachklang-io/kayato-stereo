@@ -22,6 +22,22 @@ static NSData *say(const char *url, const char *what, uint32_t secs, int *status
     kayato_fetch_close(r);
     return all;
 }
+static bool until(uint64_t line, int32_t state, double secs) {
+    for (CFAbsoluteTime end = CFAbsoluteTimeGetCurrent() + secs; CFAbsoluteTimeGetCurrent() < end; usleep(20000)) if (kayato_line_state(line) == state) return true;
+    return false;
+}
+static void line_say(uint64_t line, const char *what) { kayato_line_say(line, (const uint8_t *)what, strlen(what)); }
+static NSDictionary *hear(uint64_t line) {
+    for (CFAbsoluteTime end = CFAbsoluteTimeGetCurrent() + 5; CFAbsoluteTimeGetCurrent() < end; usleep(20000)) {
+        uint64_t r = kayato_line_hear(line);
+        if (!r) continue;
+        uint8_t part[8192];
+        int64_t n = kayato_fetch_read(r, part, sizeof part);
+        kayato_fetch_close(r);
+        return n > 0 ? [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:part length:(NSUInteger)n] options:0 error:NULL] : nil;
+    }
+    return nil;
+}
 static int bad;
 static void check(const char *what, bool good) { printf("%s  %s\n", good ? "ok  " : "FAIL", what); if (!good) bad = 1; }
 int main(int argc, char **argv) {
@@ -39,7 +55,23 @@ int main(int argc, char **argv) {
         check("silence ends after its time", status == 0 && CFAbsoluteTimeGetCurrent() - t < 4);
         say("http://127.0.0.1:1", "{\"type\":\"x\"}", 5, &status);
         check("nobody there", status == 0);
+        uint64_t l = kayato_line_open((const uint8_t *)argv[1], strlen(argv[1]));
+        check("the line opens", l && until(l, 1, 5));
+        line_say(l, "{\"id\":1,\"type\":\"kayato/subscribe\"}");
+        check("its messages come in their order", [hear(l)[@"type"] isEqual:@"result"] && [hear(l)[@"event"][@"at"] isEqual:@1] && [hear(l)[@"event"][@"at"] isEqual:@2]);
+        check("then there is none", kayato_line_hear(l) == 0);
+        line_say(l, "{\"id\":2,\"type\":\"ping\"}");
+        check("it stays open and answers", [hear(l)[@"type"] isEqual:@"pong"] && kayato_line_state(l) == 1);
+        line_say(l, "{\"id\":3,\"type\":\"end\"}");
+        check("the end is noticed", until(l, 3, 5));
+        kayato_line_close(l);
+        l = kayato_line_open((const uint8_t *)argv[1], strlen(argv[1]));
+        kayato_line_close(l);
+        check("a line can be closed at once", true);
         store("another-token-that-is-wrong");
+        l = kayato_line_open((const uint8_t *)argv[1], strlen(argv[1]));
+        check("a wrong token is refused on the line", l && until(l, 2, 5));
+        kayato_line_close(l);
         say(argv[1], "{\"type\":\"x\"}", 5, &status);
         check("a wrong token is refused", status == 401);
         kayato_token_drop(0);

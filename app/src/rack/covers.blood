@@ -43,6 +43,12 @@ pub fn Rack.want_fronts(mut s: Rack) {
 }
 /// The logo changed: every front is painted anew.
 pub fn Rack.repaint(mut s: Rack) { s.paints.asked = [0; 10] }
+/// The number that the pattern of coloured vinyl is made from: the same in every KAYATO app.
+fn Rack.pattern_of(s: Rack, d: tt.Record) -> u64 {
+    let name = "${d.key}"
+    if s.sleeve_of(d.key) is .Some(x) && !x.id.is_empty() { name = x.id.clone() }
+    vinyl.seed_of(name, d.lp)
+}
 /// The label shows the cover, and the side that faces up.
 pub fn Rack.want_labels(mut s: Rack) {
     if s.paints.label == s.tt.changes && s.paints.print == s.tt.print { return }
@@ -56,8 +62,9 @@ pub fn Rack.want_labels(mut s: Rack) {
     let dye = s.look_of(d)
     for b in [false, true] {
         if b && !s.tt.can_flip() { continue }
+        if s.along.on { if s.along_job(b) is .Some(j) { s.paints.jobs.push(j.clone()) }; continue }
         let title = if d.name.is_empty() { "KAYATO" } else { d.name.clone() }
-        s.paints.jobs.push(.Label { under: b, sleeve: sleeve.clone(), real: s.label_at(d, d.lp * 2 + (if b { 1 } else { 0 })), title, side: "SIDE ${d.letter(b)}  ·  ${if d.rpm > 40.0 { "45" } else { "33⅓" }} RPM", print: s.tt.print, dye: dye.clone(), seed: std.hash.fnv1a("${d.key}|${d.lp}") % 1000003 })
+        s.paints.jobs.push(.Label { under: b, sleeve: sleeve.clone(), real: s.label_at(d, d.lp * 2 + (if b { 1 } else { 0 })), ready: false, title, side: "SIDE ${d.letter(b)}  ·  ${if d.rpm > 40.0 { "45" } else { "33⅓" }} RPM", print: s.tt.print, dye: dye.clone(), seed: s.pattern_of(d) })
     }
 }
 /// Has all sleeves of the row painted, the front one first.

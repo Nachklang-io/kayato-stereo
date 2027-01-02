@@ -96,6 +96,11 @@ pub shareable extern service Sys {
     fn window_lay(title: [u8], box: [f64]) -> i32 = "kayato_window_lay";
     fn home_open(method: [u8], url: [u8], body: [u8], seconds: u32) -> u64 = "kayato_home_fetch";
     fn home_say(url: [u8], what: [u8], seconds: u32) -> u64 = "kayato_home_say";
+    fn line_open(url: [u8]) -> u64 = "kayato_line_open";
+    fn line_state(line: u64) -> i32 = "kayato_line_state";
+    fn line_say(line: u64, what: [u8]) -> () = "kayato_line_say";
+    fn line_hear(line: u64) -> u64 = "kayato_line_hear";
+    fn line_close(line: u64) -> () = "kayato_line_close";
     fn window_dress(title: [u8]) -> i32 = "kayato_window_dress";
     fn window_stand(need: f64, share: f64) = "kayato_window_stand";
     fn window_solid(wide: f64, high: f64) = "kayato_window_solid";
@@ -137,6 +142,9 @@ pub fn ask_home(method: str, url: str, body: str, seconds: u32) -> Reply needs {
 pub fn tell_home(url: str, what: str, seconds: u32) -> Reply needs { Sys } {
     read_reply(Sys.home_say(std.bytes.of_str(url).view_of(), std.bytes.of_str(what).view_of(), seconds))
 }
+/// Says something on a line to Home Assistant that stays open, and takes the oldest message from it; status 0: none.
+pub fn line_say(line: u64, what: str) needs { Sys } { Sys.line_say(line, std.bytes.of_str(what).view_of()) }
+pub fn line_hear(line: u64) -> Reply needs { Sys } { read_reply(Sys.line_hear(line)) }
 /// Asks YouTube for videos with the key from the keychain.
 pub fn ask_tube(query: str) -> Reply needs { Sys } { read_reply(Sys.tube_find(std.bytes.of_str(query).view_of())) }
 /// Asks Discogs with the key from the keychain.

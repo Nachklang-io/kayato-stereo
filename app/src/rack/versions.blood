@@ -40,7 +40,7 @@ pub enum Ver { Open { key: u64 }, Take { i: u64 }, Page { on: bool }, Again,
     /// Discogs' own page.
     Source }
 
-pub fn Rack.sleeve_of(s: Rack, key: u64) -> Option<wall.Sleeve> { for x in s.wall { if key != 0 && x.key() == key { return .Some(x.clone()) } }; .None }
+pub fn Rack.sleeve_of(s: Rack, key: u64) -> Option<wall.Sleeve> { for x in s.wall { if key != 0 && x.key() == key { return .Some(x.clone()) } }; if s.along.sleeve is .Some(x) && key != 0 && x.key() == key { .Some(x.clone()) } else { .None } }
 /// The sleeve of what lies in a unit, when it can have versions: albums and single songs, no playlists and no files.
 pub fn Rack.sleeve_in(s: Rack, unit: front.Unit) -> Option<u64> {
     if !s.set.archive { return .None }
@@ -64,6 +64,10 @@ pub fn Rack.dress_sleeve(s: Rack, mut x: wall.Sleeve) {
     if x.art.pick != id { x.art = archive.Art { pick: id, sides: x.art.sides.clone() } }
 }
 
+/// The record that plays at Home Assistant has other pictures.
+fn Rack.along_wears(mut s: Rack, key: u64, art: archive.Art) { if s.along.sleeve is .Some(x) && x.key() == key { let y = x.clone(); y.art = art.clone(); s.along.sleeve = .Some(move y) } }
+/// Has the archives asked about this sleeve.
+fn Rack.ask_about(mut s: Rack, x: wall.Sleeve) { if s.set.archive && (x.kind == "album" || x.kind == "track") && (!x.art.settled() || !x.art.discogs.is_empty()) { s.ask_version(x, false) } }
 priv fn Rack.ask_version(mut s: Rack, x: wall.Sleeve, list: bool) {
     let songs: Vec<archive.Song> = []
     if s.tt.disc is .Some(d) && d.key == x.key() { for t in d.stock { songs.push(archive.Song { uri: t.uri.clone(), name: name_alone(t.title), secs: t.secs }) } }
@@ -84,7 +88,7 @@ pub fn Rack.version(mut s: Rack, v: Ver) {
         },
         .Again => { let .Some(x) = s.sleeve_of(s.versions.key) else { return }; if !s.versions.busy { s.versions.busy = true; s.versions.short = false; s.versions.lost = []; s.show_tiles(); s.ask_version(x, true) } },
         .Tinted => { s.versions.tinted = !s.versions.tinted; s.versions.page = 0; s.sift(); s.show_tiles() },
-        .Dye => { s.menu = .Dye; s.tt.m.open = true },
+        .Dye => { s.menu = .Dye; if !s.tt.m.open { s.cover(true) } },
         .Told => s.take_dye(""),
         .Black => s.take_dye(vinyl.BLACK),
         .Look { look } => { s.versions.look = look; s.put_dye() },
@@ -92,8 +96,8 @@ pub fn Rack.version(mut s: Rack, v: Ver) {
         .Second { i } => { s.versions.second = i; if s.versions.look == .Plain { s.versions.look = .Splatter }; s.put_dye() },
         .Through => { s.versions.through = !s.versions.through; s.put_dye() },
         .Labels => {
-            if s.sleeve_in(.Tt) is .None { return }
-            s.menu = .Labels; s.tt.m.open = true; s.versions.page = 0
+            if s.tt.disc is .Some(d) && d.key != 0 {} else { return }
+            s.menu = .Labels; if !s.tt.m.open { s.cover(true) }; s.versions.page = 0
             s.versions.side = if s.tt.m.back && s.tt.can_flip() { 1 } else { 0 }
             if s.tt.disc is .Some(d) { s.ask_versions(d.key) }
             s.show_tiles()
@@ -124,8 +128,8 @@ pub fn Rack.take_dye(mut s: Rack, dye: str) {
     let .Some(d) = s.tt.disc else { return }
     let key = d.key
     if key == 0 { return }
-    // under a picture on all of the record no colour is seen
-    s.keep_stamp(d, d.lp * 2, .None, .Some(""))
+    // under a picture on all of a record no colour is seen
+    if !dye.is_empty() { s.uncover(key) }
     let there = false
     for i in 0..s.set.covers.len() { if s.set.covers[i].key == key { there = true; s.set.covers[i].dye = dye.clone(); if dye.is_empty() && s.set.covers[i].id.is_empty() { let _ = s.set.covers.remove(i) catch { _ => return } }; break } }
     if !there && !dye.is_empty() { s.set.covers.push(setup.Pick { key, dye: dye.clone() }) }
@@ -151,8 +155,10 @@ pub fn Rack.take_version(mut s: Rack, key: u64, id: str) {
     let front = false
     for l in s.versions.all { if l.id == id { front = !l.fits } }
     let rest: Vec<setup.Pick> = []
-    for p in s.set.covers { if p.key == key { if !p.id.is_empty() { auto = p.auto.clone() } } else { rest.push(p.clone()) } }
-    if !id.is_empty() { rest.push(setup.Pick { key, id: id.clone(), front, auto: auto.clone() }) }
+    let dye = ""
+    for p in s.set.covers { if p.key == key { dye = p.dye.clone(); if !p.id.is_empty() { auto = p.auto.clone() } } else { rest.push(p.clone()) } }
+    // a colour that was set by hand stays
+    if !id.is_empty() { rest.push(setup.Pick { key, id: id.clone(), front, auto: auto.clone(), dye: dye.clone() }) } else if !dye.is_empty() { rest.push(setup.Pick { key, dye: dye.clone() }) }
     while rest.len() > PICKS { let _ = rest.remove(0) catch { _ => break } }
     s.set.covers = move rest
     if id.is_empty() || id == archive.SPOTIFY {
@@ -176,6 +182,7 @@ priv fn Rack.wear(mut s: Rack, key: u64, art: archive.Art) {
         if i == 0 { s.leaf = 0 }
         s.want_sleeve(i)
     }
+    s.along_wears(key, art)
     s.tt.learn(key, art)
     if s.cd.disc is .Some(d) && d.key == key { let r = d.clone(); r.print = art.label(0); s.cd.disc = .Some(move r) }
     s.wake()
@@ -305,9 +312,9 @@ priv fn dye_panel(mut v: ui.View<Msg>, s: Rack) {
     let w = s.words
     let q = s.versions
     let .Some(d) = s.tt.disc else { return }
-    let now = s.dye_of(d)
+    let now = s.look_of(d)
     let set = false
-    for p in s.set.covers { if p.key == d.key && !p.dye.is_empty() { set = true } }
+    for p in s.set.covers { if p.key == d.key && !p.dye.is_empty() && !(now == vinyl.PICTURE && p.dye != now) { set = true } }
     sheet(mut v, s, w.t("Colour of the vinyl"), 560.0, 250.0) { mut v, k =>
         v.text_box("now", if now.is_empty() || now == vinyl.BLACK { w.t("Black vinyl") } else { now }, .Fill, .Hug, k.quiet)
         v.row("how", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>

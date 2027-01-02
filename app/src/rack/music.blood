@@ -83,6 +83,11 @@ pub fn Rack.receive(mut s: Rack, unit: front.Unit, m: spotify.Media) {
     let tracks: Vec<sound.Track> = []
     for x in m.songs { tracks.push(sound.Track { title: x.title.clone(), secs: x.secs, uri: x.uri.clone() }) }
     if tracks.is_empty() { return }
+    if unit == .Tt && s.along.on {
+        // the hand lays it on over there
+        if m.id.is_empty() || !(m.kind.is_empty() || m.kind == "album" || m.kind == "playlist" || m.kind == "track") { s.tell(s.words.t("Home Assistant did not do that")) } else { s.there("put", home.put_uri(if m.kind.is_empty() { "album" } else { m.kind }, m.id)) }
+        return
+    }
     if (unit == .Cd && !s.cd.open) || (unit == .Deck && !s.deck.door) { return }
     let sleeve = wall.Sleeve { name: m.name.clone(), artist: m.artist.clone(), cover: m.cover.clone(), kind: if m.kind.is_empty() { "album" } else { m.kind.clone() }, id: m.id.clone(),
         uri: if m.kind == "track" { tracks[0].uri.clone() } else { "" }, secs: tracks[0].secs, ..wall.Sleeve.new(form_of(unit, tracks.len())) }

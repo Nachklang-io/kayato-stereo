@@ -82,6 +82,7 @@ pub fn Rack.told_art(mut s: Rack, key: u64, news: archive.Art) {
         if !art.pages.is_empty() || !art.pick.is_empty() { s.want_sleeve(i) }
     }
     if art.release.is_empty() && art.discogs.is_empty() && art.sides.is_empty() && art.pick.is_empty() { return }
+    s.along_wears(key, art)
     s.tt.learn(key, art)
     if s.cd.disc is .Some(d) && d.key == key { let r = d.clone(); r.print = art.label(0); s.cd.disc = .Some(move r) }
     s.wake()

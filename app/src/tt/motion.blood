@@ -91,7 +91,10 @@ pub fn Motion.target(m: Motion) -> f32 { if !m.motor { 0.0 } else if m.fast { 45
 
 pub fn Motion.go_home(mut m: Motion) {
     m.motor = false
-    if m.yaw > REST + 0.4 { m.way = .Home; m.raise(); m.way_to = REST }
+    if m.yaw > REST + 0.4 { m.way = .Home; m.raise(); m.way_to = REST } else {
+        // it had not left its rest yet
+        m.way = .None; m.lift_to = 0.0; m.caught = -1.0
+    }
 }
 /// The needle leaves the groove at once, before the arm is seen to rise: from here on nothing sounds.
 pub fn Motion.raise(mut m: Motion) { m.lift_to = 1.0; m.down = false }

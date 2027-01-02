@@ -165,3 +165,11 @@ uint64_t kayato_home_fetch(const uint8_t *method, size_t method_len, const uint8
 // the whole message of type "result". `url` is the same address as above, without a path. Status 200 with the message, 401
 // when the token is refused, no answer (0) otherwise.
 uint64_t kayato_home_say(const uint8_t *url, size_t url_len, const uint8_t *what, size_t what_len, uint32_t seconds);
+// A line to Home Assistant that stays open until it is closed; 0 without a token or with a wrong address. Its state is
+// 0 on its way, 1 signed in, 2 token refused, 3 lost. What is heard are whole messages, the oldest first, as replies with
+// the status 200; 0 when there is none.
+uint64_t kayato_line_open(const uint8_t *url, size_t url_len);
+int32_t kayato_line_state(uint64_t line);
+void kayato_line_say(uint64_t line, const uint8_t *what, size_t what_len);
+uint64_t kayato_line_hear(uint64_t line);
+void kayato_line_close(uint64_t line);

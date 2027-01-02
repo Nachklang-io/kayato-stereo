@@ -25,7 +25,7 @@ pub fn Rack.touch_whole(mut s: Rack, kind: i32, value: f64) {
         2 => { s.set.show.way = std.num.min(n, 3) },
         3 => { s.set.show.tempo = std.num.clamp(value, tt.TEMPO[0].to_f64(), tt.TEMPO[1].to_f64()) },
         // as a click on the cover: the record plays on below it
-        4 => { s.tt.m.open = !s.tt.m.open },
+        4 => s.cover(!s.tt.m.open),
         5 => { if n < 6 || s.set.show.own { s.set.show.back = std.num.min(n, 6) } },
         7 => { if s.set.show.back == 6 { s.set.show.soft_own = !s.set.show.soft_own } else { s.set.show.soft = !s.set.show.soft } },
         _ => {},

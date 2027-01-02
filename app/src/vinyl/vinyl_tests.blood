@@ -56,3 +56,13 @@ test "the picture is always the same and has no seam" {
         for r in 60..140u64 { let (p, q) = (e.ink(0.0 - r.to_f32(), 0.0001, 150.0, 7), e.ink(0.0 - r.to_f32(), -0.0001, 150.0, 7)); assert std.f32.abs(p.c[1] - q.c[1]) < 4.0 }
     }
 }
+
+test "the pattern comes from the album's number, as in the other apps" {
+    assert seed_of("4LH4d3cOWNNsVw41Gqt2kv", 1) == 34533
+    // what the shader of KAYATO for Home Assistant counts
+    assert chance(0, 0, 1) == 3119064.0 / 16777216.0
+    assert chance(1, 2, 34533) == 10728236.0 / 16777216.0
+    assert chance(-7, 3, 34573) == 8667417.0 / 16777216.0
+    assert chance(-120, -45, 99999) == 5766922.0 / 16777216.0
+    assert chance(61, 119, 100062) == 13412516.0 / 16777216.0
+}

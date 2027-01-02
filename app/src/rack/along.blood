@@ -1,0 +1,117 @@
+/// Playing along with Home Assistant: while music plays there, the PL-333 shows the turntable of KAYATO for Home Assistant
+/// and steers it. It sounds from the speakers there; nothing of it is heard here. One's own record waits meanwhile.
+namespace rack
+
+/// Seconds without a line, and minutes of rest, after which one's own turntable comes back.
+const LOST: f32 = 30.0
+const IDLE: f32 = 600.0
+pub struct Along {
+    /// The turntable of Home Assistant stands here; `own` is the one that waits.
+    on: bool = false, own: Option<tt.Turntable> = .None,
+    seen: Option<tt.Seen> = .None, rev: u64 = 0, ahead: f64 = 0.0, wire: home.Wire = .Off,
+    /// The sleeve of the record there, when its number at Spotify is known.
+    sleeve: Option<wall.Sleeve> = .None,
+    /// Nobody wants to see it until it has come to rest there.
+    left: bool = false,
+    hands: Vec<str> = [], players: Vec<(str, str)> = [], refused: u64 = 0,
+    priv rests: f32 = 0.0, priv lost: f32 = 0.0,
+}
+/// One's own turntable, also while it waits.
+pub fn Rack.own_tt(s: Rack) -> tt.Turntable { if s.along.own is .Some(t) { t.clone() } else { s.tt.clone() } }
+/// A hand on the turntable there.
+pub fn Rack.there(mut s: Rack, what: str, value: str = "") { s.along.hands.push(home.hand(what, value)) }
+/// Opens or shuts the cover, here or there.
+pub fn Rack.cover(mut s: Rack, open: bool) { if s.along.on { s.there("lid", "${open}") } else { s.tt.m.open = open } }
+/// The speakers there, by their name.
+pub fn Rack.along_player(s: Rack) -> str { let .Some(h) = s.along.seen else { return "" }; for (id, name) in s.along.players { if id == h.player { return name.clone() } }; "" }
+
+/// Exchanges news with the helper and lets the turntable here follow.
+pub fn Rack.follow(mut s: Rack, mut d: home.Follow) {
+    d.on = s.set.home.along && s.options.has_token
+    if d.url != s.set.home.url { d.url = s.set.home.url.clone() }
+    for x in s.along.hands { d.hands.push(x.clone()) }
+    s.along.hands = []
+    if d.wire != s.along.wire { s.along.wire = d.wire; s.wake() }
+    if d.refused != s.along.refused { s.along.refused = d.refused; s.tell(s.words.t("Home Assistant did not do that")) }
+    if d.players != s.along.players { s.along.players = d.players.clone() }
+    s.along.ahead = d.ahead
+    if d.rev != s.along.rev { s.along.rev = d.rev; s.heed(d.seen) }
+    if !d.on && s.along.on { s.leave() }
+    if s.along.on {
+        s.along.lost = if d.wire == .Open { 0.0 } else { s.along.lost + s.dt }
+        let rests = if s.along.seen is .Some(h) { h.phase == .Rest } else { true }
+        s.along.rests = if rests { s.along.rests + s.dt } else { 0.0 }
+        // a record that is being taken off is seen to go first
+        let gone = if s.along.seen is .Some(h) { h.record is .None && s.tt.m.act == .None } else { true }
+        if gone || s.along.lost > LOST || s.along.rests > IDLE { s.leave() }
+    } else if s.along.seen is .Some(h) { let now = h.clone(); s.join(now) }
+}
+/// The state there has changed.
+priv fn Rack.heed(mut s: Rack, seen: Option<tt.Seen>) {
+    let was = s.along.seen.clone()
+    s.along.seen = seen.clone()
+    let .Some(h) = seen else { return }
+    if h.phase == .Rest { s.along.left = false }
+    if !s.along.on { return }
+    s.meet(h)
+    let art = if s.along.sleeve is .Some(x) { x.art.clone() } else { archive.Art {} }
+    s.tt.match_to(h, was, s.stepped + s.along.ahead, if s.along.sleeve is .Some(x) { x.key() } else { 0 }, art)
+    s.wake()
+}
+/// Something plays there: the turntable changes over, unless one's own plays.
+priv fn Rack.join(mut s: Rack, h: tt.Seen) {
+    if s.along.wire != .Open || s.along.left || h.record is .None || h.phase == .Rest || !s.tt.m.at_rest() { return }
+    s.along.own = .Some(s.tt.clone())
+    s.along.on = true; s.along.rests = 0.0; s.along.lost = 0.0
+    let t = tt.Turntable.new()
+    t.m = s.tt.m; t.changes = s.tt.changes + 1
+    s.tt = move t
+    s.along.seen = .Some(h.clone())
+    s.meet(h)
+    let art = if s.along.sleeve is .Some(x) { x.art.clone() } else { archive.Art {} }
+    s.tt.match_to(h, .None, s.stepped + s.along.ahead, if s.along.sleeve is .Some(x) { x.key() } else { 0 }, art)
+    s.close_platter()
+    let who = s.along_player()
+    s.tell(if who.is_empty() { s.words.t("The turntable plays along with Home Assistant") } else { s.words.fill("The turntable plays along with {n}", "n", who) })
+    s.wake()
+}
+/// One's own turntable comes back.
+pub fn Rack.leave(mut s: Rack) {
+    if !s.along.on { return }
+    let g = s.tt.clone()
+    let own = s.along.own.clone()
+    if own is .Some(t) { let mine = t.clone(); mine.come_back(g); s.tt = move mine }
+    s.along.own = .None; s.along.on = false; s.along.sleeve = .None
+    s.close_platter()
+    s.wake()
+}
+/// Menus of the record that was there before.
+priv fn Rack.close_platter(mut s: Rack) { if s.menu == .Platter || s.menu == .Dye || s.menu == .Labels { s.menu = .None } }
+/// Gets to know the record there. Its pressing, colour and labels can be chosen here as long as the choices are shared.
+priv fn Rack.meet(mut s: Rack, h: tt.Seen) {
+    let new: Option<wall.Sleeve> = if h.record is .Some(r) && !r.spotify.is_empty() && s.set.home.share {
+        .Some(wall.Sleeve { name: r.name.clone(), artist: r.artist.clone(), cover: r.cover.clone(), kind: r.kind.clone(), id: r.spotify.clone(), ..wall.Sleeve.new(if r.size == 17 { .Single } else { .Album }) })
+    } else { .None }
+    let (a, b): (u64, u64) = (if new is .Some(x) { x.key() } else { 0 }, if s.along.sleeve is .Some(x) { x.key() } else { 0 })
+    if a == b { return }
+    let known = if a != 0 && s.sleeve_of(a) is .Some(x) { x.art.clone() } else { archive.Art {} }
+    s.along.sleeve = .None
+    if move new is .Some(x) { let y = x.clone(); y.art = known; s.dress_sleeve(mut y); s.along.sleeve = .Some(y.clone()); s.ask_about(y) }
+}
+/// The pictures for the turntable here, as Home Assistant has them: `b` the other side.
+fn Rack.along_job(s: Rack, b: bool) -> Option<wall.Job> {
+    let .Some(h) = s.along.seen else { return .None }
+    let .Some(r) = h.record else { return .None }
+    let .Some(d) = s.tt.disc else { return .None }
+    let i: u64 = if b { 1 } else { 0 }
+    let whole = if vinyl.read(r.dye) is .Some(x) { x.look == .Picture } else { false }
+    let sleeve = wall.Sleeve { name: r.name.clone(), artist: r.artist.clone(), cover: r.cover.clone(), ..wall.Sleeve.new(if r.size == 17 { .Single } else { .Album }) }
+    .Some(.Label { under: b, sleeve: move sleeve, real: if whole { if r.faces[i].is_empty() { r.faces[0].clone() } else { r.faces[i].clone() } } else { r.labels[i].clone() }, ready: true,
+        title: r.name.clone(), side: "SIDE ${d.letter(b)}  ·  ${if r.rpm > 40.0 { "45" } else { "33⅓" }} RPM", print: h.print, dye: r.dye.clone(), seed: r.seed })
+}
+/// The volume there, by steps of five in a hundred.
+pub fn Rack.along_louder(mut s: Rack, up: bool) {
+    let .Some(h) = s.along.seen else { return }
+    let to = std.num.clamp(h.volume + (if up { 0.05 } else { -0.05 }), 0.0, h.limit)
+    s.there("volume", "${std.f64.round(to * 100.0) / 100.0}")
+}

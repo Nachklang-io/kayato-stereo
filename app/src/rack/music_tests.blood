@@ -445,7 +445,7 @@ test "the vinyl takes the colour of the chosen pressing, and a hand may set anot
     s.version(.Black)
     assert s.set.covers.len() == 1 && s.picked(key) == ""
     s.take_version(key, "77")
-    assert s.set.covers.len() == 1 && s.set.covers[0].auto == known(4) && s.set.covers[0].dye == ""
+    assert s.set.covers.len() == 1 && s.set.covers[0].auto == known(4) && s.set.covers[0].dye == "Black"
 }
 priv fn favs(s: Rack, kind: str) -> str { let out = ""; for i in s.favorites_of(kind) { out.push(s.set.favorites[i].name); out.push(" ") }; out }
 test "favorites: albums, songs and playlists apart, by hand and by the alphabet" {
@@ -582,8 +582,8 @@ test "the picture on the label is chosen for each side, and the choice is kept f
     let scan = "https://coverartarchive.org/release/x/other"
     s.told_opened(archive.Opened { id: id.clone(), pages: ["f"], media: [scan.clone()], discogs: "77", own: ["https://i.discogs.com/a", "https://i.discogs.com/b"] })
     let all = s.label_list()
-    assert all.len() == 11 && all[6] == scan && all[10] == "77#1"
-    s.version(.Stamp { i: 6 }); s.version(.Side { i: 1 }); s.version(.Stamp { i: 10 })
+    assert all.len() == 11 && all[2] == "cover" && all[3] == "back" && all[8] == scan && all[10] == "77#1"
+    s.version(.Stamp { i: 8 }); s.version(.Side { i: 1 }); s.version(.Stamp { i: 10 })
     let .Some(d) = s.tt.disc else { assert false; return }
     let rec = d.clone()
     assert s.label_at(rec, 0) == scan && s.label_at(rec, 1) == "https://i.discogs.com/b" && s.label_at(rec, 2) == rec.art.label(2)
@@ -605,7 +605,7 @@ test "the picture on the label is chosen for each side, and the choice is kept f
     // the picture goes over the whole record, and that is kept beside what was chosen for the sides
     assert s.look_of(rec) == ""
     s.told_opened(archive.Opened { id: id.clone(), media: [scan.clone()] })
-    s.version(.Stamp { i: 6 }); s.version(.Whole { on: true })
+    s.version(.Stamp { i: 8 }); s.version(.Whole { on: true })
     assert s.look_of(rec) == vinyl.PICTURE && s.label_at(rec, 0) == scan && s.set.stamps.len() == 2
     s.version(.Stamp { i: 0 })
     assert s.look_of(rec) == vinyl.PICTURE && s.label_at(rec, 0) == rec.art.pages[0] && s.label_at(rec, 3) == rec.art.pages[1]
@@ -618,4 +618,38 @@ test "the picture on the label is chosen for each side, and the choice is kept f
     assert s.look_of(rec) == vinyl.PICTURE
     s.version(.Whole { on: false })
     assert s.look_of(rec) == ""
+}
+test "every record offers its sleeve for the label and for all of the disc, also without the archives" {
+    let (s, st) = new_stack()
+    s.receive(.Tt, lp(4))
+    let _ = run(mut s, mut st, 4.0)
+    let key = s.wall[0].key()
+    s.told_art(key, known(4))
+    s.set.archive = false
+    s.version(.Labels)
+    let .Some(d) = s.tt.disc else { assert false; return }
+    let rec = d.clone()
+    assert !rec.cover.is_empty() && s.menu == .Labels && s.label_list() == ["", "plain", "cover"]
+    s.version(.Stamp { i: 2 })
+    assert s.stamp_of(key, 0) == "cover" && s.label_at(rec, 0) == rec.cover && s.label_at(rec, 1) == ""
+    // nothing can be printed on a picture
+    s.version(.Stamp { i: 1 }); s.version(.Whole { on: true })
+    assert s.label_list() == ["", "cover"] && s.look_of(rec) == vinyl.PICTURE && s.label_at(rec, 0) == rec.cover && s.label_at(rec, 1) == rec.cover
+    // with the archives it is their front and their back
+    s.set.archive = true
+    assert s.label_at(rec, 0) == rec.art.pages[0] && s.label_at(rec, 1) == rec.art.pages[1]
+    s.version(.Side { i: 1 }); s.version(.Stamp { i: 1 })
+    assert s.stamp_of(key, 1) == "cover" && s.label_at(rec, 1) == rec.art.pages[0]
+    // a colour is seen on all records of the album; the colour given back leaves the pictures
+    s.set.stamps.push(setup.Stamp { key, press: "", side: 2, whole: "yes" })
+    s.take_dye("")
+    assert s.set.stamps.len() == 3
+    s.take_dye("Red")
+    assert s.look_of(rec) == "Red"
+    for p in s.set.stamps { assert p.whole != "yes" }
+    // the colour stays when another pressing is chosen
+    s.take_version(key, "78")
+    assert s.dye_of(rec) == "Red" && s.stamp_of(key, 1) == ""
+    s.take_version(key, "")
+    assert s.dye_of(rec) == "Red" && s.stamp_of(key, 1) == "cover"
 }

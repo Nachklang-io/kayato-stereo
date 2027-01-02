@@ -58,7 +58,8 @@ pub enum Job {
     /// `page` of its pictures, 0 is the front.
     Sleeve { sleeve: Sleeve, page: u64, print: bool }
     /// `real`: the address of the record's own label, or empty.
-    Label { under: bool, sleeve: Sleeve, real: str, title: str, side: str, print: bool, dye: str, seed: u64 }
+    /// The label of a side; `ready`: the picture is cut out already.
+    Label { under: bool, sleeve: Sleeve, real: str, ready: bool, title: str, side: str, print: bool, dye: str, seed: u64 }
     /// The disc in the tray, with its own print if there is one, `w` pixels wide. `mark` comes back with it.
     Disc { mark: str, at: str, name: str, artist: str, w: u64 }
     /// A small picture of a version of a cover.
@@ -109,7 +110,7 @@ pub fn paint(desk: std.sync.Shared<std.sync.Mutex<Desk>>) needs { host.Sys, std.
                 if c.w == 0 && page == 0 { c = cover_of(mut covers, sleeve.cover, dir) }
                 Done.Sleeve { key: sleeve.key(), title: if sleeve.artist.is_empty() { sleeve.name.clone() } else { "${sleeve.name} – ${sleeve.artist}" }, form: sleeve.seen(), photo: if page == 0 { sleeve_photo(sleeve, c, print, assets) } else { page_photo(sleeve, c, assets) } }
             },
-            .Label { under, sleeve, real, title, side, print, dye, seed } => {
+            .Label { under, sleeve, real, ready, title, side, print, dye, seed } => {
                 let own = cover_of(mut covers, real, dir)
                 let single = sleeve.seen() == .Single
                 let told = vinyl.read(dye)
@@ -120,13 +121,13 @@ pub fn paint(desk: std.sync.Shared<std.sync.Mutex<Desk>>) needs { host.Sys, std.
                         let face = own.clone()
                         if face.w == 0 { face = cover_of(mut covers, sleeve.page(0), dir) }
                         if face.w == 0 { face = cover_of(mut covers, sleeve.cover, dir) }
-                        if face.w > 0 { ink = if own.w > 0 { disc_print(face, INK_PX) } else { square(face, INK_PX) }; kind = 3 }
+                        if face.w > 0 { ink = if own.w > 0 && !ready { disc_print(face, INK_PX) } else { square(face, INK_PX) }; kind = 3 }
                     } else {
                         kind = if d.see_through() { 2 } else { 1 }
                         if !under { ink = d.paint(INK_PX, if single { 87.2 } else { scene.LP_R }, seed) }
                     }
                 }
-                if own.w > 0 { Done.Label { under, photo: real_label(own, if kind == 1 || kind == 2 { if single { 0.516 } else { 0.342 } } else { 0.0 }), ink: move ink, kind } } else {
+                if own.w > 0 { Done.Label { under, photo: if ready { square(own, LABEL_PX) } else { real_label(own, if kind == 1 || kind == 2 { if single { 0.516 } else { 0.342 } } else { 0.0 }) }, ink: move ink, kind } } else {
                     let c = cover_of(mut covers, sleeve.page(0), dir)
                     if c.w == 0 { c = cover_of(mut covers, sleeve.cover, dir) }
                     Done.Label { under, photo: label_photo(sleeve, c, title, side, print, assets), ink: move ink, kind }
