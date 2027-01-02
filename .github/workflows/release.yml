@@ -1,7 +1,9 @@
-# Builds, tests and starts the app on a Mac at GitHub and puts the disk image into the draft of the release that has this
-# version. Runs by hand only; the draft is made and published by a person.
+# When a person publishes a release, this builds, tests and starts the app on a Mac at GitHub and adds the disk image to it.
+# Run by hand, it only builds and tests.
 name: release
-on: { workflow_dispatch: }
+on:
+  workflow_dispatch:
+  release: { types: [published] }
 permissions: { contents: write }
 env:
   BLOOD: 0.0.25
@@ -28,10 +30,11 @@ jobs:
           KAYATO_KEEP="$RUNNER_TEMP/keep" "$RUNNER_TEMP/image/KAYATO Blood.app/Contents/MacOS/kayato" & pid=$!
           sleep 15; kill -0 $pid; kill $pid; wait $pid || true
           hdiutil detach "$RUNNER_TEMP/image"
-      - name: Into the draft
-        env: { GH_TOKEN: "${{ github.token }}" }
+      - run: shasum -a 256 build/release/*.dmg
+      - name: Into the release
+        if: github.event_name == 'release'
+        env: { GH_TOKEN: "${{ github.token }}", TAG: "${{ github.event.release.tag_name }}" }
         run: |
           version=$(sed -n 's/^ *version: "\(.*\)"$/\1/p' app/package.blood)
-          test "$(gh release view "v$version" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
-          shasum -a 256 build/release/*.dmg
-          gh release upload "v$version" build/release/*.dmg -R "$GITHUB_REPOSITORY" --clobber
+          test "$TAG" = "v$version"
+          gh release upload "$TAG" build/release/*.dmg -R "$GITHUB_REPOSITORY"
