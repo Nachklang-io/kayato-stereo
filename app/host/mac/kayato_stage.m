@@ -9,9 +9,9 @@
 NSWindow *kayato_main_window(void); // kayato_mac.m
 double kayato_clock(void) { return CACurrentMediaTime(); }
 
-#define PARTS 5
-#define SLOTS 7
-#define LOOKS 60 // rows of four numbers
+#define PARTS 6
+#define SLOTS 8
+#define LOOKS 68 // rows of four numbers
 #define MAP 2048
 #define DISC 3
 
@@ -24,7 +24,8 @@ double kayato_clock(void) { return CACurrentMediaTime(); }
 @end
 
 static KayatoStageView *g_view;
-static CAMetalLayer *g_layer;
+static CAMetalLayer *g_layer, *g_other; // the second one while the turntable fills the screen (kayato_show.m)
+static NSWindow *g_other_window;
 static id<MTLDevice> g_card;
 static id<MTLCommandQueue> g_queue;
 static id<MTLRenderPipelineState> g_solid, g_clear, g_shade, g_glass, g_finish, g_again, g_mask;
@@ -122,6 +123,16 @@ static bool prepare(const uint8_t *program, size_t program_len) {
     for (uint32_t i = 0; i < SLOTS; i++) kayato_stage_picture(i, grey, 4, 1, 1);
     return true;
 }
+static void dress(CAMetalLayer *l) {
+    l.device = g_card;
+    l.pixelFormat = MTLPixelFormatBGRA8Unorm;
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    l.colorspace = space;
+    CGColorSpaceRelease(space);
+    l.opaque = NO;
+    l.framebufferOnly = YES;
+    l.maximumDrawableCount = 3;
+}
 int32_t kayato_stage_open(const uint8_t *program, size_t program_len) {
     if (g_view) return 1;
     NSWindow *w = kayato_main_window();
@@ -134,18 +145,24 @@ int32_t kayato_stage_open(const uint8_t *program, size_t program_len) {
         g_view = [[KayatoStageView alloc] initWithFrame:NSZeroRect];
         g_view.wantsLayer = YES;
         g_layer = (CAMetalLayer *)g_view.layer;
-        g_layer.device = g_card;
-        g_layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-        g_layer.colorspace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-        g_layer.opaque = NO;
-        g_layer.framebufferOnly = YES;
-        g_layer.maximumDrawableCount = 3;
+        dress(g_layer);
         g_layer.minificationFilter = kCAFilterTrilinear;
         // stays on its place over the lower edge while the window grows upwards
         g_view.autoresizingMask = NSViewMinXMargin | NSViewMaxXMargin | NSViewMaxYMargin;
         [w.contentView addSubview:g_view positioned:NSWindowBelow relativeTo:nil];
         return 1;
     }
+}
+// Where the next pictures go: the layer of the whole screen, or with nil the one in the stack again. Main thread.
+void kayato_stage_into(CAMetalLayer *l, NSWindow *w) {
+    if (!g_card) return;
+    if (l) dress(l);
+    [g_lock lock];
+    g_other = l;
+    [g_lock unlock];
+    g_other_window = w;
+    atomic_store(&g_covered, false);
+    atomic_fetch_add(&g_changes, 1);
 }
 void kayato_stage_mesh(uint32_t part, const float *corners, size_t len) {
     if (part >= PARTS || !g_card) return;
@@ -178,7 +195,7 @@ void kayato_stage_place(const double *box, size_t box_len, uint32_t rate) {
     atomic_store(&g_rate, rate);
     double beat = g_view.window.screen.minimumRefreshInterval;
     if (beat > 0.002 && beat < 0.1) atomic_store(&g_beat, beat);
-    atomic_store(&g_covered, !(g_view.window.occlusionState & NSWindowOcclusionStateVisible));
+    atomic_store(&g_covered, !((g_other_window ?: g_view.window).occlusionState & NSWindowOcclusionStateVisible));
     NSRect all = g_view.superview.bounds, r = NSMakeRect(NSMidX(all) + box[0] - box[2] / 2, box[1], box[2], box[3]);
     CGFloat dots = MAX(1, g_view.window.backingScaleFactor);
     atomic_store(&g_coarse, dots < 2);
@@ -203,7 +220,10 @@ double kayato_stage_beat(void) { return atomic_load(&g_beat); }
 int32_t kayato_stage_next(void) {
     if (atomic_load(&g_covered)) return 0;
     @autoreleasepool {
-        g_next = g_layer.drawableSize.width > 8 ? [g_layer nextDrawable] : nil;
+        [g_lock lock];
+        CAMetalLayer *to = g_other ?: g_layer;
+        [g_lock unlock];
+        g_next = to.drawableSize.width > 8 ? [to nextDrawable] : nil;
         return g_next != nil;
     }
 }
@@ -310,7 +330,7 @@ static void paint(id<MTLCommandBuffer> c, id<MTLTexture> to, const float *look, 
         for (uint32_t i = 0; i < 2; i++) if (g_mesh[i]) part_of(r, i, false);
     }
     // the record comes last: it may be half clear
-    const uint32_t order[PARTS] = { 0, 1, 2, 4, DISC };
+    const uint32_t order[PARTS] = { 0, 1, 2, 4, 5, DISC };
     for (int n = kept ? 2 : 0; n < PARTS; n++) {
         uint32_t i = order[n];
         if (!g_mesh[i] || (i == DISC && rows[35] <= 0)) continue;
@@ -323,6 +343,7 @@ static void paint(id<MTLCommandBuffer> c, id<MTLTexture> to, const float *look, 
     [r setFragmentTexture:art[0] atIndex:0];
     [r setFragmentTexture:art[1] atIndex:1];
     [r setFragmentTexture:art[5] atIndex:2];
+    [r setFragmentTexture:art[7] atIndex:3];
     uint32_t pane[5] = { 0, 1, 2, 3, 4 };
     float far[5];
     for (int i = 0; i < 5; i++) {

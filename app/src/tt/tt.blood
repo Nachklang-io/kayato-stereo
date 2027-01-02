@@ -26,7 +26,7 @@ pub fn Record.share_out(mut r: Record, sides: Vec<Vec<str>>) -> bool {
     let out: Vec<Side> = []
     for row in sides {
         let tracks: Vec<sound.Track> = []
-        for uri in row { for s in r.stock { if s.uri == uri { tracks.push(s.clone()); break } } }
+        for uri in row { for s in r.stock { if s.uri == uri || (!s.file.is_empty() && s.file == uri) { tracks.push(s.clone()); break } } }
         if tracks.is_empty() { return false }
         out.push(cut_side(tracks))
     }
@@ -43,6 +43,8 @@ pub fn Record.fit(mut r: Record) {
     r.size = size; r.rpm = rpm
 }
 
+/// A title up to here fits on a side of a single, in seconds.
+const LONG: f64 = 450.0
 /// Longest side of an album, in seconds.
 const FULL: f64 = 1680.0
 
@@ -92,6 +94,43 @@ pub struct Turntable {
 
 pub fn Turntable.new() -> Turntable { Turntable {} }
 
+/// A record of somebody's own files. `from`: the side that each one is from on the real record, when their tags tell it.
+/// One or two short files make a single, one or two long ones a side each. Everything else goes on as many records
+/// as it takes: nothing is left off.
+pub fn Record.own(name: str, tracks: Vec<sound.Track>, from: Vec<u64> = []) -> Record {
+    let r = Record { stock: tracks.clone(), name: name.clone() }
+    if tracks.len() <= 2 {
+        let short = true
+        for t in tracks { if t.secs > LONG { short = false } }
+        for t in tracks { r.sides.push(if short { cut_side([t.clone()]) } else { Side { cuts: [(0.0, t.clone())], secs: t.secs } }) }
+        if short { r.size = 17; r.rpm = 45.0 } else { r.size = 30; r.rpm = 33.333 }
+        return r
+    }
+    r.size = 30; r.rpm = 33.333
+    let rows: Vec<Vec<sound.Track>> = []
+    if from.len() == tracks.len() {
+        for i in 0..tracks.len() { if i == 0 || from[i] != from[i - 1] { rows.push([]) }; let last = rows.len() - 1; rows[last].push(tracks[i].clone()) }
+    } else {
+        let total = 0.0f64
+        for t in tracks { total += t.secs + 3.0 }
+        for records in 1..14u64 {
+            let sides = std.num.min(records * 2, tracks.len())
+            let (each, done, longest): (f64, f64, f64) = (total / sides.to_f64(), 0.0, 0.0)
+            rows = [[]]
+            let on = 0.0f64
+            for t in tracks {
+                // the next side begins where its share begins, about the middle of a title deciding
+                if !rows[rows.len() - 1].is_empty() && rows.len() < sides && done + (t.secs + 3.0) / 2.0 > each * rows.len().to_f64() { rows.push([]); on = 0.0 }
+                let last = rows.len() - 1
+                rows[last].push(t.clone()); done += t.secs + 3.0; on += t.secs + 3.0
+                if rows[last].len() > 1 { longest = std.num.max(longest, on) }
+            }
+            if longest <= FULL { break }
+        }
+    }
+    for x in rows { r.sides.push(cut_side(x)) }
+    r
+}
 /// Lays a record of own files on the platter: one file per side.
 pub fn Turntable.put(mut t: Turntable, move tracks: Vec<sound.Track>) {
     if tracks.is_empty() { return }
@@ -287,6 +326,8 @@ pub fn Motion.build(t: Motion, mut m: scene.Mesh) {
     scene.wand(mut m, scene.wand_at(t.yaw, t.lift * TIP))
     let (at, shows) = t.disc()
     if t.record == 17 { scene.adapter(mut m) } else { scene.puck(mut m) }
+    scene.gap(mut m)
+    scene.holders(mut m, scene.lid_at(scene.LID_OPEN * ease(t.lid)))
     // on the platter only its print turns, which the colour takes from the pose
     if t.record != 0 && shows > 0.3 { scene.disc(mut m, if t.act == .None { scene.Place.flat(at.at) } else { at }, t.record) }
 }
@@ -366,7 +407,7 @@ pub fn Picture.refresh(mut o: Picture, t: Motion, mut w: ui.Window) -> bool need
     let last = o.seen ?? now
     let turned = o.spin != t.spin
     if !fresh && last == now && !turned && o.sharp { return false }
-    let shape = fresh || last.yaw != now.yaw || last.lift != now.lift || last.record != now.record || last.act != now.act || last.knobs != now.knobs
+    let shape = fresh || last.lid != now.lid || last.yaw != now.yaw || last.lift != now.lift || last.record != now.record || last.act != now.act || last.knobs != now.knobs
     if o.still.tris.is_empty() {
         let m = scene.Mesh.new()
         scene.body(mut m)

@@ -7,6 +7,7 @@ pub const DISCOGS: str = "Data provided by Discogs."
 priv fn page_at(id: str) -> str { "https://www.discogs.com/release/${id}" }
 /// The page at Discogs of the sleeve in front, or of the one on the screen, when something of it comes from there.
 pub fn Rack.credit(s: Rack) -> Option<str> {
+    if s.big is .Some((k, _)) && s.shelf_with(k) is .Some(x) && (x.from == .Record || archive.is_number(x.discogs)) { return .Some(page_at(if x.from == .Record { x.id } else { x.discogs })) }
     if !s.set.archive || s.wall.is_empty() { return .None }
     let key = if s.big is .Some((k, _)) { k } else { s.wall[0].key() }
     for x in s.wall { if x.key() == key && archive.is_number(x.art.discogs) { return .Some(page_at(x.art.discogs)) } }
@@ -34,8 +35,8 @@ pub fn Rack.seek_art(mut s: Rack, m: spotify.Media, unit: front.Unit) {
     if unit == .Tt { for t in m.songs { songs.push(archive.Song { uri: t.uri.clone(), name: name_alone(t.title), secs: t.secs }) } }
     s.ask_art(x, m.code, move songs, if x.art.settled() && !x.art.pages.is_empty() { x.art.lasting() } else { archive.Art {} })
 }
-priv fn Rack.ask_art(mut s: Rack, x: wall.Sleeve, code: str, move songs: Vec<archive.Song>, had: archive.Art) {
-    if !s.set.archive || (x.kind != "album" && x.kind != "track") { return }
+fn Rack.ask_art(mut s: Rack, x: wall.Sleeve, code: str, move songs: Vec<archive.Song>, had: archive.Art) {
+    if !s.set.archive || !x.has_versions() || x.content() { return }
     // what waits already is not asked twice, but the newer question knows more
     let rest: Vec<archive.Ask> = []
     for a in s.art_asks { if a.list || a.key != x.key() { rest.push(a.clone()) } }
@@ -50,7 +51,7 @@ pub fn Rack.seek_all_art(mut s: Rack, gaps: bool = false) {
         let x = s.wall[s.wall.len() - 1 - i].clone()
         if x.art.settled() && x.art.discogs.is_empty() && !(gaps && x.art.gaps(kind_of(x.shape()), 1)) { continue }
         let songs: Vec<archive.Song> = []
-        if s.tt.disc is .Some(d) && d.key == x.key() { for t in d.stock { songs.push(archive.Song { uri: t.uri.clone(), name: name_alone(t.title), secs: t.secs }) } }
+        if s.tt.disc is .Some(d) && d.key == x.key() { for t in d.stock { songs.push(archive.Song { uri: if t.uri.is_empty() { t.file.clone() } else { t.uri.clone() }, name: name_alone(t.title), secs: t.secs }) } }
         s.ask_art(x, "", move songs, if x.art.settled() { x.art.lasting() } else { archive.Art {} })
     }
 }
@@ -81,6 +82,7 @@ pub fn Rack.told_art(mut s: Rack, key: u64, news: archive.Art) {
         if !art.pages.is_empty() || !art.pick.is_empty() { s.want_sleeve(i) }
     }
     if art.release.is_empty() && art.discogs.is_empty() && art.sides.is_empty() && art.pick.is_empty() { return }
+    s.along_wears(key, art)
     s.tt.learn(key, art)
     if s.cd.disc is .Some(d) && d.key == key { let r = d.clone(); r.print = art.label(0); s.cd.disc = .Some(move r) }
     s.wake()
@@ -112,40 +114,98 @@ pub fn Rack.touch_wall(mut s: Rack, kind: i32, key: u64) {
             s.leaf = (s.leaf + 1) % n
             s.want_sleeve(0)
         },
-        3 => { s.big = .Some((key, if !s.wall.is_empty() && s.wall[0].key() == key { s.leaf } else { 0 })); s.want_page() },
+        3 => { s.big = .Some((key, if !s.wall.is_empty() && s.wall[0].key() == key { s.leaf } else { 0 })); s.face = 0; s.ask_versions(key); s.want_page() },
         4 | 5 => {
             let .Some((k, at)) = s.big else { return }
-            for x in s.wall { if x.key() == k { let n = s.pages_of(x).len(); if n > 1 { s.big = .Some((k, (at + (if kind == 4 { 1 } else { n - 1 })) % n)); s.want_page(); return } } }
+            let n = s.pages_with(k).len()
+            if n > 1 { s.big = .Some((k, (at + (if kind == 4 { 1 } else { n - 1 })) % n)); s.face = 0; s.want_page() }
         },
         6 => { s.big = .None },
+        // the other versions of the same picture; behind the last one there is nothing
+        9 | 10 => {
+            let n = s.faces().len()
+            let at = std.num.min(s.face, std.num.max(n, 1) - 1)
+            if kind == 9 && at + 1 < n { s.face = at + 1; s.want_page() } else if kind == 10 && at > 0 { s.face = at - 1; s.want_page() }
+        },
         8 => s.version(.Open { key }),
         7 => { if s.credit() is .Some(link) { s.link = link.clone() } },
         _ => {},
     }
     s.wake()
 }
-priv fn Rack.pages_of(s: Rack, x: wall.Sleeve) -> Vec<str> { if s.set.archive { x.pages() } else { x.bare().pages() } }
+fn Rack.pages_of(s: Rack, x: wall.Sleeve) -> Vec<str> { if s.set.archive { x.pages() } else { x.bare().pages() } }
+/// The pictures of the sleeve with this number, at the wall or in the window of all sleeves.
+priv fn Rack.pages_with(s: Rack, key: u64) -> Vec<str> {
+    for x in s.wall { if x.key() == key { return s.pages_of(x) } }
+    if s.shelf_with(key) is .Some(x) { return s.shelf_pages(x) }
+    []
+}
+/// Where the scans of this sleeve come from: a release at MusicBrainz, and a number at Discogs.
+fn Rack.origins(s: Rack, key: u64) -> Vec<str> {
+    if s.any_sleeve(key) is .Some(x) {
+        let out: Vec<str> = []
+        if s.set.archive { for id in [x.art.release.clone(), x.art.discogs.clone()] { if archive.is_id(id) || archive.is_number(id) { out.push(id.clone()) } } }
+        return out
+    }
+    if s.shelf_with(key) is .Some(x) && x.from == .Record { [x.id.clone()] } else { [] }
+}
+/// The other versions are looked for when a sleeve fills the screen.
+fn Rack.ask_versions(mut s: Rack, key: u64) { for id in s.origins(key) { s.open_record(id) } }
+/// All versions of the picture on the screen, the page itself first: other scans of this side of the sleeve, and what
+/// the other sources show of it. Empty when no picture is on the screen.
+pub fn Rack.faces(s: Rack) -> Vec<str> {
+    let .Some((key, at)) = s.big else { return [] }
+    let p = s.pages_with(key)
+    if p.is_empty() { return [] }
+    let i = at % p.len()
+    let out: Vec<str> = [p[i].clone()]
+    let sleeve = s.any_sleeve(key)
+    let back = if sleeve is .Some(x) { s.set.archive && i == 1 && x.art.back } else { false }
+    let more: Vec<str> = []
+    for id in s.origins(key) { for o in s.shelf.opened { if o.id == id {
+        if i == 0 || o.fronts.contains(p[i]) { for f in o.fronts { more.push(f.clone()) } }
+        if back || o.backs.contains(p[i]) { for b in o.backs { more.push(b.clone()) } }
+    } } }
+    if i == 0 && s.set.archive { if sleeve is .Some(x) { more.push(x.cover.clone()) } }
+    // what the archives have first, then Discogs, then the service that plays
+    for turn in 0..3u64 { for m in more {
+        let kind: u64 = if archive.is_address(m) { 0 } else if archive.is_discogs(m) { 1 } else { 2 }
+        if kind == turn && !m.is_empty() && !out.contains(m) { out.push(m.clone()) }
+    } }
+    out
+}
+/// Everything that is written beside the picture, one thing a line: the line below it, who shows it, which version it is,
+/// the word for its dots, and what stands there while its original is on the way or when it does not come.
+pub fn Rack.page_words(s: Rack) -> str {
+    let .Some((at, below)) = s.big_page() else { return "" }
+    let n = s.faces().len()
+    let which = if n > 1 { std.text.replace(s.words.fill("Version {n} of {all}", "n", "${std.num.min(s.face, n - 1) + 1}"), "{all}", "${n}") } else { "" }
+    let (wait, lost) = if archive.original(at).is_empty() { ("", "") } else { (s.words.t("The original is being loaded …"), s.words.t("The original cannot be reached")) }
+    "${below}\n${archive.source(at)}\n${which}\n${s.words.t("pixels")}\n${wait}\n${lost}"
+}
 /// The address of the picture that fills the screen, and what is written below it.
 pub fn Rack.big_page(s: Rack) -> Option<(str, str)> {
     let .Some((key, at)) = s.big else { return .None }
-    for x in s.wall {
-        if x.key() != key { continue }
-        let p = s.pages_of(x)
-        let i = at % p.len()
-        let what = if x.artist.is_empty() { x.name.clone() } else { "${x.artist} – ${x.name}" }
-        if p.len() > 1 { what = "${what}   ·   ${i + 1}/${p.len()}" }
-        if archive.is_discogs(p[i]) { what = "${what}   ·   ${DISCOGS}" }
-        return .Some((p[i].clone(), what))
-    }
-    .None
+    let p = s.pages_with(key)
+    if p.is_empty() { return .None }
+    let (name, artist) = if s.sleeve_of(key) is .Some(x) { (x.name.clone(), x.artist.clone()) } else if s.shelf_with(key) is .Some(x) { (x.name.clone(), x.artist.clone()) } else { return .None }
+    let i = at % p.len()
+    let what = if artist.is_empty() { move name } else { "${artist} – ${name}" }
+    if p.len() > 1 { what = "${what}   ·   ${i + 1}/${p.len()}" }
+    let f = s.faces()
+    let j = std.num.min(s.face, f.len() - 1)
+    if f.len() > 1 { what = "${what}   ·   ${s.words.t("Version")} ${j + 1}/${f.len()}" }
+    if archive.is_discogs(f[j]) || (home.is_picture(f[j]) && s.credit().is_some()) { what = "${what}   ·   ${DISCOGS}" }
+    .Some((f[j].clone(), what))
 }
-priv fn Rack.want_page(mut s: Rack) { if s.big_page() is .Some((at, _)) { if at.is_empty() { s.big = .None; s.tell(s.words.t("There is no picture")) } else { s.paints.jobs.push(.Page { at }) } } }
+fn Rack.want_page(mut s: Rack) { let at = if s.big_page() is .Some((x, _)) { x.clone() } else { "" }; if at.is_empty() { s.big = .None; s.tell(s.words.t("There is no picture")) } else { s.paints.jobs.push(.Page { at }) } }
 
 /// Every picture that the row, the record and the disc still need.
 pub fn Rack.pictures_kept(s: Rack) -> Vec<str> {
     let out: Vec<str> = []
     for x in s.wall { for p in x.art.pages { out.push(p.clone()) }; for p in x.art.labels { out.push(p.clone()) } }
     for c in s.set.covers { if s.sleeve_of(c.key) is .Some(_) { for p in c.auto.pages { out.push(p.clone()) }; for p in c.auto.labels { out.push(p.clone()) } } }
+    for p in s.set.stamps { if archive.is_address(p.pick) && s.sleeve_of(p.key) is .Some(_) { out.push(p.pick.clone()) } }
     if s.tt.disc is .Some(d) { for p in d.art.pages { out.push(p.clone()) }; for p in d.art.labels { out.push(p.clone()) } }
     if s.cd.disc is .Some(d) { out.push(d.print.clone()) }
     out

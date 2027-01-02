@@ -296,7 +296,7 @@ test "two clicks turn the pages of the sleeve in front, the right button fills t
     s.touch_wall(2, key + 1); assert s.leaf == 0
     s.touch_wall(3, key)
     let .Some((at, words)) = s.big_page() else { assert false; return }
-    assert at.ends_with("/1") && words.ends_with("1/3")
+    assert at.ends_with("/1") && words.contains("   ·   1/3") && words.ends_with("Version 1/2")
     s.touch_wall(5, 0)
     let .Some((last, _)) = s.big_page() else { assert false; return }
     assert last.ends_with("/3")
@@ -445,7 +445,7 @@ test "the vinyl takes the colour of the chosen pressing, and a hand may set anot
     s.version(.Black)
     assert s.set.covers.len() == 1 && s.picked(key) == ""
     s.take_version(key, "77")
-    assert s.set.covers.len() == 1 && s.set.covers[0].auto == known(4) && s.set.covers[0].dye == ""
+    assert s.set.covers.len() == 1 && s.set.covers[0].auto == known(4) && s.set.covers[0].dye == "Black"
 }
 priv fn favs(s: Rack, kind: str) -> str { let out = ""; for i in s.favorites_of(kind) { out.push(s.set.favorites[i].name); out.push(" ") }; out }
 test "favorites: albums, songs and playlists apart, by hand and by the alphabet" {
@@ -519,7 +519,7 @@ test "no panel has two parts with one name" {
     let _ = run(mut s, mut st, 4.0)
     for kind in ["album", "track"] { for n in 0..3u64 { s.set.favorites.push(setup.Favorite { kind: kind.clone(), id: "${n}", name: "N ${n}" }) } }
     s.music.signed_in = true; s.music.kind = .Album
-    let menus: Vec<Menu> = [.None, .Units, .Platter, .Tray, .Well, .Titles, .Music, .Name, .Settings, .Devices, .Stations, .Places, .Videos, .Titles737, .Queue, .Artist, .Infrared, .Disc, .Versions, .Dye]
+    let menus: Vec<Menu> = [.None, .Units, .Platter, .Tray, .Well, .Titles, .Music, .Name, .Settings, .Devices, .Stations, .Places, .Videos, .Titles737, .Queue, .Artist, .Infrared, .Disc, .Versions, .Dye, .Labels]
     let found = ""
     for favs in [false, true] { for at in 0..menus.len() { let m = menus[at]
         s.music.favs = favs; s.menu = m
@@ -546,4 +546,110 @@ test "a single whose sleeve is a maxi single's comes as a large record at 45" {
     let _ = run(mut s, mut st, 12.0)
     let .Some(d) = s.tt.disc else { assert false; return }
     assert d.size == 30 && d.rpm == 45.0
+}
+test "a sleeve at the wall has versions too: other scans and the cover of the service" {
+    let (s, _) = new_stack()
+    s.receive(.Tt, lp(4))
+    let key = s.wall[0].key()
+    let id = "b8ee4313-2915-40f1-913d-ac0315b4ba3d"
+    let a = known(4)
+    a.release = id.clone()
+    let (front, back) = (a.pages[0].clone(), a.pages[1].clone())
+    s.told_art(key, a)
+    s.touch_wall(3, key)
+    assert s.shelf.opens == [id.clone()] && s.faces() == [front.clone(), "https://i.scdn.co/image/1"]
+    s.touch_wall(9, 0)
+    assert s.page_words().contains("\nSpotify\nVersion 2 of 2\n")
+    // more is found while he looks at Spotify's: he stays there
+    let (f2, b2) = ("https://coverartarchive.org/release/x/f2", "https://coverartarchive.org/release/x/b2")
+    s.told_opened(archive.Opened { id, pages: [front.clone(), back.clone()], fronts: [front.clone(), f2.clone()], backs: [back.clone(), b2.clone()] })
+    assert s.face == 2 && s.big_page() is .Some((at, _)) && at == "https://i.scdn.co/image/1"
+    s.touch_wall(4, 0)
+    assert s.faces() == [back, b2]
+}
+test "the picture on the label is chosen for each side, and the choice is kept for the pressing" {
+    let (s, st) = new_stack()
+    s.receive(.Tt, lp(4))
+    let _ = run(mut s, mut st, 4.0)
+    let key = s.wall[0].key()
+    let id = "b8ee4313-2915-40f1-913d-ac0315b4ba3d"
+    let a = known(4)
+    a.release = id.clone()
+    let auto = a.labels[0].clone()
+    s.told_art(key, a)
+    s.version(.Labels)
+    assert s.menu == .Labels && s.shelf.opens == [id.clone()] && s.label_list().len() == 8
+    let scan = "https://coverartarchive.org/release/x/other"
+    s.told_opened(archive.Opened { id: id.clone(), pages: ["f"], media: [scan.clone()], discogs: "77", own: ["https://i.discogs.com/a", "https://i.discogs.com/b"] })
+    let all = s.label_list()
+    assert all.len() == 11 && all[2] == "cover" && all[3] == "back" && all[8] == scan && all[10] == "77#1"
+    s.version(.Stamp { i: 8 }); s.version(.Side { i: 1 }); s.version(.Stamp { i: 10 })
+    let .Some(d) = s.tt.disc else { assert false; return }
+    let rec = d.clone()
+    assert s.label_at(rec, 0) == scan && s.label_at(rec, 1) == "https://i.discogs.com/b" && s.label_at(rec, 2) == rec.art.label(2)
+    // after a start: nothing of Discogs was written but the number, and its picture is asked for again
+    let text = std.json.encode(s.keep())
+    let k = std.json.decode<setup.Settings>(text) catch { _ => setup.Settings {} }
+    assert k.stamps.len() == 2 && k.stamps[1].pick == "77#1"
+    s.shelf.opened = []; s.shelf.opens = []
+    assert s.label_at(rec, 1) == rec.art.label(1) && s.shelf.opens == ["77"]
+    // another pressing begins anew, and the way back finds the choice again
+    s.take_version(key, "78")
+    assert s.label_at(rec, 0) == auto
+    s.take_version(key, "")
+    assert s.label_at(rec, 0) == scan
+    s.version(.Side { i: 0 }); s.version(.Stamp { i: 1 })
+    assert s.label_at(rec, 0) == ""
+    s.version(.Stamp { i: 0 })
+    assert s.label_at(rec, 0) == auto && s.set.stamps.len() == 1
+    // the picture goes over the whole record, and that is kept beside what was chosen for the sides
+    assert s.look_of(rec) == ""
+    s.told_opened(archive.Opened { id: id.clone(), media: [scan.clone()] })
+    s.version(.Stamp { i: 8 }); s.version(.Whole { on: true })
+    assert s.look_of(rec) == vinyl.PICTURE && s.label_at(rec, 0) == scan && s.set.stamps.len() == 2
+    s.version(.Stamp { i: 0 })
+    assert s.look_of(rec) == vinyl.PICTURE && s.label_at(rec, 0) == rec.art.pages[0] && s.label_at(rec, 3) == rec.art.pages[1]
+    let k2 = std.json.decode<setup.Settings>(std.json.encode(s.keep())) catch { _ => setup.Settings {} }
+    assert k2.stamps == s.set.stamps
+    // a colour is chosen to be seen
+    s.version(.First { i: 10 })
+    assert s.look_of(rec) == s.dye_of(rec) && s.look_of(rec) != vinyl.PICTURE
+    s.take_dye(vinyl.PICTURE)
+    assert s.look_of(rec) == vinyl.PICTURE
+    s.version(.Whole { on: false })
+    assert s.look_of(rec) == ""
+}
+test "every record offers its sleeve for the label and for all of the disc, also without the archives" {
+    let (s, st) = new_stack()
+    s.receive(.Tt, lp(4))
+    let _ = run(mut s, mut st, 4.0)
+    let key = s.wall[0].key()
+    s.told_art(key, known(4))
+    s.set.archive = false
+    s.version(.Labels)
+    let .Some(d) = s.tt.disc else { assert false; return }
+    let rec = d.clone()
+    assert !rec.cover.is_empty() && s.menu == .Labels && s.label_list() == ["", "plain", "cover"]
+    s.version(.Stamp { i: 2 })
+    assert s.stamp_of(key, 0) == "cover" && s.label_at(rec, 0) == rec.cover && s.label_at(rec, 1) == ""
+    // nothing can be printed on a picture
+    s.version(.Stamp { i: 1 }); s.version(.Whole { on: true })
+    assert s.label_list() == ["", "cover"] && s.look_of(rec) == vinyl.PICTURE && s.label_at(rec, 0) == rec.cover && s.label_at(rec, 1) == rec.cover
+    // with the archives it is their front and their back
+    s.set.archive = true
+    assert s.label_at(rec, 0) == rec.art.pages[0] && s.label_at(rec, 1) == rec.art.pages[1]
+    s.version(.Side { i: 1 }); s.version(.Stamp { i: 1 })
+    assert s.stamp_of(key, 1) == "cover" && s.label_at(rec, 1) == rec.art.pages[0]
+    // a colour is seen on all records of the album; the colour given back leaves the pictures
+    s.set.stamps.push(setup.Stamp { key, press: "", side: 2, whole: "yes" })
+    s.take_dye("")
+    assert s.set.stamps.len() == 3
+    s.take_dye("Red")
+    assert s.look_of(rec) == "Red"
+    for p in s.set.stamps { assert p.whole != "yes" }
+    // the colour stays when another pressing is chosen
+    s.take_version(key, "78")
+    assert s.dye_of(rec) == "Red" && s.stamp_of(key, 1) == ""
+    s.take_version(key, "")
+    assert s.dye_of(rec) == "Red" && s.stamp_of(key, 1) == "cover"
 }

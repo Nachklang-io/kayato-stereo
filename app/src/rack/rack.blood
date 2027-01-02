@@ -27,6 +27,8 @@ pub enum Msg {
     Setup { opt: Opt }
     Find { seek: Seek }
     List { act: ListAct }
+    /// The window with all sleeves.
+    Shelf { act: ShelfAct }
     Loop { act: Loop }
     Net { act: NetAct }
     Beam { act: Beam }
@@ -37,17 +39,21 @@ pub enum Msg {
     /// The versions of a cover.
     Version { act: Ver }
     Favor { act: Fav }
+    /// The turntable on the whole screen.
+    Whole
     TrayMenu
     Quit
 }
 
 /// What a line of a menu does.
 @derive(Copy, Eq)
-pub enum Act { RecordFiles, LabelTape, DiscTitle { n: u64 }, Flip, TakeOff, DiscFiles, DiscOut, TrayShut, BlankMetal, BlankChrome, BlankNormal, TurnTape, TapeFile, TapeOut, DoorShut, TapeTo { ms: u64 }, OtherRecord, Source { unit: front.Unit } }
+pub enum Act { RecordFiles, LabelTape, DiscTitle { n: u64 }, Flip, TakeOff, DiscFiles, DiscOut, TrayShut, BlankMetal, BlankChrome, BlankNormal, TurnTape, TapeFile, TapeOut, DoorShut, TapeTo { ms: u64 }, OtherRecord, Source { unit: front.Unit },
+    /// While playing along: the volume there, and back to one's own turntable.
+    Louder { up: bool }, Leave }
 
 /// The menu that is open.
 @derive(Copy, Eq)
-pub enum Menu { None, Units, Platter, Tray, Well, Titles, Music, Name, Settings, Devices, Stations, Places, Videos, Titles737, Queue, Artist, Big, Infrared, Disc, Versions, Dye }
+pub enum Menu { None, Units, Platter, Tray, Well, Titles, Music, Name, Settings, Devices, Stations, Places, Videos, Titles737, Queue, Artist, Big, Infrared, Disc, Versions, Dye, Labels }
 
 /// A knob in the hand: which one, and where it stood when it was taken.
 struct Grab { id: str, from: f32 }
@@ -66,6 +72,8 @@ pub struct Rack {
     tt: tt.Turntable = tt.Turntable.new(),
     /// The turntable's picture, drawn in 3D.
     model: tt.Picture = tt.Picture.new(),
+    /// It fills the screen, where it can be turned.
+    whole: Whole = Whole {},
     /// It is drawn by the graphics card, under everything else in the window.
     staged: bool = false,
     /// Where a hand took the turntable, how far the arm's angle was from it, and whether it has moved.
@@ -115,9 +123,16 @@ pub struct Rack {
     /// Which of its pictures the sleeve in front shows, and which sleeve and picture fill the screen.
     leaf: u64 = 0,
     big: Option<(u64, u64)> = .None,
+    /// Which version of that picture it is, where there are several scans of the same side.
+    face: u64 = 0,
+    /// What was written beside it last.
+    beside: str = "",
+    /// The address of what is on the whole screen as it was scanned; empty when it is on its way or there is none.
+    fine: str = "",
     /// What the Cover Art Archive is to be asked.
     art_asks: Vec<archive.Ask> = [],
     versions: Versions = Versions {},
+    shelf: ShelfWin = ShelfWin {},
     /// Files to be read for a unit, and the unit that closes when its music is in.
     wants: Vec<sound.Want> = [],
     priv shut: Option<front.Unit> = .None,
@@ -159,7 +174,7 @@ pub struct Rack {
     errand: Errand = .None,
     logo_changed: bool = false,
     token_off: bool = false,
-    home_asks: Vec<home.Ask> = [],
+    home_asks: Vec<home.Ask> = [], sharing: Sharing = Sharing {}, along: Along = Along {},
     home_now: [str; 2] = ["", ""],
     home_checks: u64 = 0,
     priv home_trouble: str = "",
@@ -218,7 +233,7 @@ pub fn update(mut s: Rack, move m: Msg) {
         .Tick => {
             s.deck.step(s.dt)
             s.cd.step(s.dt)
-            s.tt.step(s.dt)
+            if s.along.on && s.along.seen is .Some(h) { s.tt.step_along(h.place(s.stepped + s.along.ahead), s.dt) } else { s.tt.step(s.dt) }
             s.amp.step(s.dt)
             s.eq.step(s.dt)
             s.tuner.step(s.dt)
@@ -236,6 +251,7 @@ pub fn update(mut s: Rack, move m: Msg) {
             s.options.discogs_sure = std.num.max(0.0, s.options.discogs_sure - s.dt)
             s.tube.sure = std.num.max(0.0, s.tube.sure - s.dt)
             s.list_step()
+            s.shelf_step()
             s.awake = std.num.max(0.0, s.awake - s.dt)
         },
         .Touch { unit, part, touch } => {
@@ -285,7 +301,7 @@ pub fn update(mut s: Rack, move m: Msg) {
         },
         .Zoom { by } => s.zoom_to(s.zoom * by),
         .Reach { kind, x, y } => s.hand(kind, x, y),
-        .Title { i } => { s.menu = .None; s.tt.play_title(i) },
+        .Title { i } => { s.menu = .None; if s.along.on { if i < s.tt.m.titles { s.there("title", "${if i == 0 { 0.0 } else { s.tt.m.starts[i].to_f64() }}") } } else { s.tt.play_title(i) } },
         .Fit => s.fit(),
         .Carry { start } => s.carry_on(start),
         .Lift { kind, x, y, cover } => match kind {
@@ -294,7 +310,7 @@ pub fn update(mut s: Rack, move m: Msg) {
                 if std.f32.abs(x - s.reach_x) + std.f32.abs(y - s.reach_y) > 5.0 { s.strayed = true }
                 if s.strayed { s.carry_on(false) }
             },
-            .End => { if cover && !s.strayed { s.tt.m.open = !s.tt.m.open } },
+            .End => { if cover && !s.strayed { s.cover(!s.tt.m.open) } },
             .Cancel => {},
         },
         .OnTop => { s.on_top = !s.on_top },
@@ -304,12 +320,14 @@ pub fn update(mut s: Rack, move m: Msg) {
         .Setup { opt } => s.option(opt),
         .Find { seek } => s.seek(move seek),
         .List { act } => s.list_act(act),
+        .Shelf { act } => s.shelf_act(move act),
         .Loop { act } => s.practice(move act),
         .Net { act } => s.network(move act),
         .Beam { act } => s.infrared(act),
         .Field { i, change } => { let _ = s.options.fields[i].apply_change(change) },
         .Room { which } => { if !s.options.has_token { s.option(.Open) } else if !s.home_busy { s.home_busy = true; s.home_asks.push(.Switch { which, on: s.home_now[which] != "on" }) } },
         .Music { ear } => s.listen(move ear),
+        .Whole => { s.menu = .None; s.whole.ask = true },
         .Version { act } => s.version(act),
         .Favor { act } => s.favor(act),
         .TrayMenu => { if s.cd.open { s.menu = .Tray } },
@@ -325,10 +343,12 @@ pub fn update(mut s: Rack, move m: Msg) {
                 .LabelTape => { if s.deck.cass is .Some(c) { s.name.set(c.title); s.for_tape = true; s.for_station = false; s.menu = .Name } },
                 .DiscTitle { n } => s.cd.choose(n),
                 .RecordFiles => { s.ask = .Some(.Tt) },
-                .Flip => s.tt.flip(),
-                .OtherRecord => s.tt.other_record(),
+                .Flip => { if s.along.on { s.there("turn") } else { s.tt.flip() } },
+                .OtherRecord => { if !s.along.on { s.tt.other_record() } else if s.tt.disc is .Some(d) { let to = (d.lp + 1) % d.count() * 2; s.there("side", "${to}") } },
                 .Source { unit } => { if s.credit_of(unit) is .Some(link) { s.link = link.clone() } },
-                .TakeOff => s.tt.take_off(),
+                .TakeOff => { if s.along.on { s.there("off") } else { s.tt.take_off() } },
+                .Louder { up } => { s.along_louder(up); s.menu = .Platter },
+                .Leave => { s.along.left = true; s.leave() },
                 .DiscFiles => { s.ask = .Some(.Cd) },
                 .DiscOut => s.cd.take_out(),
                 .TrayShut => s.cd.close(),
@@ -429,18 +449,18 @@ priv fn Rack.hand(mut s: Rack, kind: ui.DragKind, x: f32, y: f32) {
             let t = std.num.clamp(((x - px) * dx + (y - py) * dy) / std.num.max(1.0, dx * dx + dy * dy), 0.3, 1.12)
             let (ox, oy) = (x - px - dx * t, y - py - dy * t)
             let near: f32 = if t > 0.85 { 34.0 } else { 20.0 }
-            if ox * ox + oy * oy < near * near { s.tt.m.take(); s.lean = angle - s.tt.m.yaw }
+            if ox * ox + oy * oy < near * near { s.tt.m.take(); s.lean = angle - s.tt.m.yaw; if s.along.on && s.tt.m.hand { s.there("take") } }
         },
         .Move => {
             if std.f32.abs(x - s.reach_x) + std.f32.abs(y - s.reach_y) > 5.0 { s.strayed = true }
             if s.tt.m.hand { s.tt.m.pull(angle - s.lean) }
         },
         .End | .Cancel => {
-            if s.tt.m.hand { s.tt.m.let_go(); return }
+            if s.tt.m.hand { if s.along.on { let to = s.tt.m.drop(); s.there("drop", if to is .Some(sec) { "${sec}" } else { "null" }) } else { s.tt.m.let_go() }; return }
             let p = scene.ground(e, f, x, y, scene.REC_Y)
             let (dx, dz) = (scene.x_of(p) - scene.HUB_X, scene.z_of(p) - scene.HUB_Z)
             if kind == .Cancel || s.strayed { return }
-            if dx * dx + dz * dz < scene.LP_R * scene.LP_R { s.menu = .Platter } else { s.tt.m.open = false }
+            if dx * dx + dz * dz < scene.LP_R * scene.LP_R { s.menu = .Platter } else { s.cover(false) }
         },
     }
 }
@@ -462,13 +482,13 @@ priv fn press(mut s: Rack, id: str) {
     match id {
         "dkWell" | "dkDoor" => { if s.deck.power { if s.deck.door { s.menu = .Well } else { s.deck.eject() } } },
         "dkList" => { if s.deck.power && s.deck.cass.is_some() { s.menu = .Titles } },
-        "ttPlate" => { s.tt.m.open = !s.tt.m.open },
-        "ttStart" => s.tt.start(),
-        "ttCue" => s.tt.cue(),
-        "ttSpeed" => { s.tt.m.fast = !s.tt.m.fast },
-        "ttSize" => { s.tt.m.big = !s.tt.m.big },
-        "ttCovers" => { s.show_wall = !s.show_wall; s.tell(s.words.t(if s.show_wall { "The covers lean at the wall" } else { "The covers are put away" })) },
-        "ttPrint" => { s.tt.print = !s.tt.print},
+        "ttPlate" => s.cover(!s.tt.m.open),
+        "ttStart" => { if s.along.on { s.tt.m.start_down = 1.0; s.there("start") } else { s.tt.start() } },
+        "ttCue" => { if s.along.on { s.there("cue", "${!s.tt.m.cue_up}") } else { s.tt.cue() } },
+        "ttSpeed" => { if s.along.on { s.there("fast", "${!s.tt.m.fast}") } else { s.tt.m.fast = !s.tt.m.fast } },
+        "ttSize" => { if !s.along.on { s.tt.m.big = !s.tt.m.big } },
+        "ttCovers" => s.shelf_act(.Open),
+        "ttPrint" => { if s.along.on { s.there("print", "${!s.tt.print}") } else { s.tt.print = !s.tt.print } },
         "cdTray" => { if s.cd.power { if s.cd.open { s.menu = .Tray } else { s.cd.eject() } } },
         "cdList" => { if s.cd.power { if s.cd.toc && !s.cd.open { s.menu = .Disc } } },
         "tuSearch" | "tuDisplay" => { if s.tuner.power { s.seek(.Open) } },
@@ -506,22 +526,17 @@ priv fn Rack.coming(s: Rack) -> str {
 pub fn Rack.sync(mut s: Rack, mut st: sound.Studio) {
     while !st.got.is_empty() {
         let g = st.got.remove(0) catch { _ => break }
-        let sound.Got { unit, tracks, files, back } = move g
-        if back { s.refill(tracks) }
-        if !back && !tracks.is_empty() && !files.is_empty() && unit != .Lt {
-            s.chose(wall.Sleeve { name: tracks[0].title.clone(), cover: files[0].clone(), kind: "files", files: files.clone(), ..wall.Sleeve.new(if unit == .Tt { .Album } else { form_of(unit, 9) }) })
-        }
-        if back {} else if unit == .Lt { s.loops.loaded(tracks) } else { match unit { .Tt => s.tt.put(move tracks), .Cd => s.cd.put(move tracks), .Deck => { if !tracks.is_empty() { s.deck.put_file(tracks[0]) } }, _ => {} } }
-        if !back { s.shut_after(unit) }
+        if g.back { s.refill(g.tracks) } else { s.take_files(g) }
         // drop what no unit holds any more
         let used: Set<u64> = Set.new()
         s.tt.holds(mut used)
+        if s.along.own is .Some(t) { t.holds(mut used) }
         if s.cd.disc is .Some(d) { for t in d.tracks { used.insert(t.clip) } }
         s.deck.holds(mut used)
         s.loops.holds(mut used)
         if st.want.is_empty() && !st.busy && st.taken.is_empty() { st.engine.keep_only(used) }
     }
-    s.tt.apply(mut st.engine)
+    if s.along.on { tt.hush(mut st.engine) } else { s.tt.apply(mut st.engine) }
     s.cd.apply(mut st.engine)
     s.tuner.apply(mut st.radio, mut st.engine.tuner)
     s.news(mut st.radio)
@@ -678,6 +693,7 @@ priv fn menu(mut v: ui.View<Msg>, s: Rack) {
         .Disc => { disc_panel(mut v, s); return },
         .Versions => { versions_panel(mut v, s); return },
         .Dye => { dye_panel(mut v, s); return },
+        .Labels => { labels_panel(mut v, s); return },
         .Big => { big_view(mut v, s); return },
         .Settings => { settings_panel(mut v, s); return },
         .Devices => { device_panel(mut v, s); return },
@@ -691,15 +707,25 @@ priv fn menu(mut v: ui.View<Msg>, s: Rack) {
                     lines.push(Line { text: "${if s.tt.m.down && s.tt.title_ix() == i { "▶  " } else { "" }}${i + 1}. ${c.1.title}  ·  ${deck.clock(c.0.to_f32())}", msg: .Title { i } })
                 }
             }
-            if s.tt.m.at_rest() {
+            if s.along.on && s.along.seen is .Some(h) {
+                let who = s.along_player()
+                lines.push(Line { text: "${if who.is_empty() { w.t("Volume") } else { who }}  ·  ${std.f64.round(h.volume * 100.0).to_u64()} %", msg: .Stay, more: [("−", .Pick { act: .Louder { up: false } }), ("+", .Pick { act: .Louder { up: true } })] })
                 if s.tt.can_flip() { lines.push(Line { text: w.t("Turn the record over"), msg: .Pick { act: .Flip } }) }
                 if s.tt.disc is .Some(d) && d.count() > 1 { lines.push(Line { text: "${w.t("Next record of the album")}  ·  ${(d.lp + 1) % d.count() + 1}/${d.count()}", msg: .Pick { act: .OtherRecord } }) }
                 lines.push(Line { text: w.t("Record from Spotify…"), msg: .Music { ear: .Open { unit: .Tt } } })
-                lines.push(Line { text: w.t("Own audio file as an LP… (one file per side)"), msg: .Pick { act: .RecordFiles } })
+                if s.tt.m.record != 0 { lines.push(Line { text: w.t("Take off the record"), msg: .Pick { act: .TakeOff } }) }
+                lines.push(Line { text: w.t("Back to my own turntable"), msg: .Pick { act: .Leave } })
+            } else if s.tt.m.at_rest() {
+                if s.tt.can_flip() { lines.push(Line { text: w.t("Turn the record over"), msg: .Pick { act: .Flip } }) }
+                if s.tt.disc is .Some(d) && d.count() > 1 { lines.push(Line { text: "${w.t("Next record of the album")}  ·  ${(d.lp + 1) % d.count() + 1}/${d.count()}", msg: .Pick { act: .OtherRecord } }) }
+                lines.push(Line { text: w.t("Record from Spotify…"), msg: .Music { ear: .Open { unit: .Tt } } })
+                lines.push(Line { text: w.t("Own audio files as a record…"), msg: .Pick { act: .RecordFiles } })
                 if s.tt.m.record != 0 { lines.push(Line { text: w.t("Take off the record"), msg: .Pick { act: .TakeOff } }) }
             }
             if s.sleeve_in(.Tt) is .Some(key) { lines.push(Line { text: w.t("Choose the version of the cover…"), msg: .Version { act: .Open { key } } }) }
+            if s.tt.disc is .Some(d) && d.key != 0 { lines.push(Line { text: w.t("Choose the picture on the label…"), msg: .Version { act: .Labels } }) }
             if s.tt.disc is .Some(d) && d.key != 0 { lines.push(Line { text: w.t("Colour of the vinyl…"), msg: .Version { act: .Dye } }) }
+            if s.staged { lines.push(Line { text: w.t("Whole screen in 3D…"), msg: .Whole }) }
             favorite_lines(s, .Tt, mut lines)
             if s.credit_of(.Tt) is .Some(_) { lines.push(Line { text: DISCOGS, msg: .Pick { act: .Source { unit: .Tt } } }) }
         },
@@ -724,7 +750,7 @@ priv fn menu(mut v: ui.View<Msg>, s: Rack) {
             lines.push(Line { text: w.t("Blank cassette Metal C60"), msg: .Pick { act: .BlankMetal } })
             lines.push(Line { text: w.t("Blank cassette Chrome C60"), msg: .Pick { act: .BlankChrome } })
             lines.push(Line { text: w.t("Blank cassette Normal C60"), msg: .Pick { act: .BlankNormal } })
-            lines.push(Line { text: w.t("Insert a saved recording…"), msg: .Pick { act: .TapeFile } })
+            lines.push(Line { text: w.t("Own audio files or a saved recording…"), msg: .Pick { act: .TapeFile } })
             if s.deck.cass.is_some() { lines.push(Line { text: w.t("Take out the cassette"), msg: .Pick { act: .TapeOut } }) }
             lines.push(Line { text: w.t("Close the door"), msg: .Pick { act: .DoorShut } })
         },
@@ -812,6 +838,7 @@ priv fn bar(mut v: ui.View<Msg>, s: Rack) {
             bar_key(mut v, "fit", w.t("Fit"), 78.0, .Fit)
             bar_key(mut v, "more", "+", 28.0, .Zoom { by: 1.1 })
             bar_key(mut v, "ontop", if s.on_top { w.t("On top ✓") } else { w.t("Keep on top") }, 120.0, .OnTop)
+            if s.staged && !s.hidden[front.Unit.Tt.ix()] { bar_key(mut v, "whole", "3D", 34.0, .Whole) }
             bar_key(mut v, "set", "⚙", 28.0, .Setup { opt: .Open })
             bar_key(mut v, "quit", "✕", 28.0, .Quit)
         }

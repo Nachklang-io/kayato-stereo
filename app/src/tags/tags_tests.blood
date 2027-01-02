@@ -1,0 +1,56 @@
+namespace tags
+
+priv fn frame(id: str, n: u8, code: u8, s: str) -> Vec<u8> { let b: Vec<u8> = std.slice.to_vec(std.bytes.of_str(id).view_of()); for x in [0u8, 0, 0, n, 0, 0, code] { b.push(x) }; for x in std.bytes.of_str(s) { b.push(x) }; b }
+priv fn tagged(version: u8, flags: u8, parts: Vec<Vec<u8>>) -> Vec<u8> {
+    let body: Vec<u8> = []
+    for p in parts { for x in p { body.push(x) } }
+    for _ in 0..20u64 { body.push(0) }
+    let b: Vec<u8> = ['I', 'D', '3', version, 0, flags, 0, 0, (body.len() / 128).to_u8(), (body.len() % 128).to_u8()]
+    for x in body { b.push(x) }
+    b
+}
+const PNG: [u8; 9] = [0x89, 'P', 'N', 'G', 1, 2, 3, 4, 5]
+
+test "an MP3 file tells title, artist, album and its place, and the front cover comes before other pictures" {
+    let back: Vec<u8> = frame("APIC", 23, 0, "image/png")
+    for x in [0u8, 4, 0] { back.push(x) }
+    for x in PNG { back.push(x) }
+    back.push(77)
+    let face = back.clone(); face[21] = 3; face[32] = 88
+    let wide: Vec<u8> = [0xFF, 0xFE, 0xE4, 0, 'x', 0, 0x3D, 0xD8, 0x00, 0xDE]
+    let title: Vec<u8> = ['T', 'I', 'T', '2', 0, 0, 0, 11, 0, 0, 1]
+    for x in wide { title.push(x) }
+    let t = id3(tagged(3, 0, [move title, frame("TPE1", 4, 0, "ABC"), frame("TALB", 3, 0, "LP"), frame("TRCK", 5, 0, "7/12"), frame("TPOS", 2, 0, "2"), frame("TYER", 5, 0, "1984"), move back, move face]).view_of())
+    assert t.title == "äx😀" && t.artist == "ABC" && t.album == "LP" && t.track == 7 && t.disc == 2 && t.year == 1984
+    assert t.face.len() == 10 && t.face[9] == 88
+    // several artists, and a side as on a record
+    let u = id3(tagged(4, 0, [frame("TPE1", 4, 3, "A\0B"), frame("TRCK", 3, 3, "B4")]).view_of())
+    assert u.artist == "A, B" && u.side == 2 && u.track == 4
+}
+test "broken and foreign files give no tags" {
+    let b = tagged(3, 0, [frame("TIT2", 200, 0, "Too long")])
+    assert id3(b.view_of()).is_empty() && id3(b.view_of()[0..15]).is_empty() && flac(b.view_of()).is_empty() && m4a(b.view_of()).is_empty()
+    assert flac(['f', 'L', 'a', 'C', 0x84, 0, 0, 8, 1, 0, 0, 0, 255, 255, 255, 255]).is_empty()
+}
+test "the old tag at the end of an MP3 file" {
+    let b: Vec<u8> = Vec.filled(128, 0u8)
+    for (at, s) in [(0u64, "TAG"), (3, "Song  "), (33, "Band"), (63, "Album"), (93, "1979")] { let w = std.bytes.of_str(s); for i in 0..w.len() { b[at + i] = w[i] } }
+    b[126] = 5
+    let t = id3_old(b.view_of())
+    assert t.title == "Song" && t.artist == "Band" && t.album == "Album" && t.year == 1979 && t.track == 5
+}
+test "files of an album go by their numbers, others stay as they were given" {
+    let a = Tags { title: "Two", artist: "X", album: "LP", track: 2 }
+    let b = Tags { title: "One", artist: "Y", album: "lp", band: "", track: 1, face: [1u8] }
+    let g = bunch(["/a/2.mp3", "/a/1.mp3"], [a.clone(), b.clone()])
+    assert g.files == ["/a/1.mp3", "/a/2.mp3"] && g.name == "LP" && g.artist.is_empty() && g.cover == "/a/1.mp3"
+    let m = bunch(["/a/2.mp3", "/a/1.mp3"], [Tags { album: "Other", ..a.clone() }, b.clone()])
+    assert m.files[0] == "/a/2.mp3" && m.name.is_empty()
+    let s = bunch(["/a/2.mp3"], [a.clone()])
+    assert s.name == "Two" && s.artist == "X"
+    assert folder_of("/music/The album/1.mp3") == "The album" && order("Track 2", "track 10") is .Less
+}
+test "names are made bare as in the other apps" {
+    assert own("The Testers", "Don’t Stop! (Mix)") == "thetesters|dontstopmix" && bare("Björk") == "björk" && bare("GRÖSSE") == "grösse" && bare("Größe") == "größe"
+    assert bare("Bjo\u{308}rk") == "björk" && own("A", "!!").is_empty()
+}

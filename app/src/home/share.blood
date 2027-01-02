@@ -1,0 +1,415 @@
+/// Keeps the favorites, the records played last and the choices for each album in step with KAYATO for Home Assistant, which
+/// passes them on to the other KAYATO apps. What lies on the platter is not shared.
+///
+/// The settings stay the truth in this app. The helper compares them with what it saw last, sends what has changed with its
+/// time, and hands the window what is newer there. How the two talk is written down in docs/sync.md of KAYATO for Home
+/// Assistant.
+namespace home
+
+/// One thing that is shared. `t` says what it is: favorite, choice, played, match or order; `id` is its number at Spotify,
+/// for a match that of the record at Discogs, for the order nothing.
+@derive(Eq)
+pub struct Row { t: str, kind: str = "", id: str = "", at: i64 = 0, gone: bool = false,
+    name: str = "", artist: str = "", year: u64 = 0, cover: str = "", secs: f64 = 0.0, pos: f64 = -1.0,
+    /// Of a choice, in the words of this app's settings: see [[setup.Pick]] and [[setup.Stamp]].
+    pick: str = "", front: bool = false, dye: str = "", prints: Vec<(u64, str)> = [], wholes: Vec<(u64, bool)> = [],
+    /// Of a match the album at Spotify, of the order its word.
+    what: str = "" }
+
+/// What is known of a row: when it was changed, its place among the favorites (below 0: none yet), and how it looked in the
+/// settings. `here`: it was in them; `settle`: the window has been given another one and its look is to be taken as it
+/// comes; `dirty`: it has not been sent yet.
+@derive(std.Json, Eq)
+struct Kept { t: str = "", kind: str = "", id: str = "", at: i64 = 0, pos: f64 = -1.0, look: str = "", here: bool = false, settle: bool = false, dirty: bool = false }
+@derive(std.Json, Eq)
+pub struct Ledger { url: str = "", store: str = "", rev: u64 = 0,
+    /// The first exchange is over: what is new from then on was changed now.
+    joined: bool = false,
+    /// What was put on last.
+    front: str = "", kept: Vec<Kept> = [] }
+
+/// The table between the window and the helper.
+pub struct Share { dir: str = "", on: bool = false, url: str = "",
+    /// The settings as they are, and up to which gift the window had taken everything then.
+    want: Option<(setup.Settings, u64)> = .None,
+    give: Vec<Row> = [], gifts: u64 = 0,
+    /// The places of the favorites, and when something was put on; `told` counts them.
+    places: Vec<(str, f64)> = [], times: Vec<(str, i64)> = [], told: u64 = 0,
+    /// The helper has not seen the settings since it began or gave something.
+    hungry: bool = false,
+    said: Said = Said.Waiting,
+    quit: bool = false }
+
+const MOST_ROWS: u64 = 500
+const MOST_PLAYED: u64 = 300
+priv fn name_of(t: str, kind: str, id: str) -> str { "${t}|${kind}|${id}" }
+fn Kept.label(k: Kept) -> str { name_of(k.t, k.kind, k.id) }
+priv fn Row.name_(r: Row) -> str { name_of(r.t, r.kind, r.id) }
+priv fn find(m: Map<str, u64>, name: str) -> Option<u64> { let i = m.get(name) catch { _ => return .None }; .Some(i) }
+priv fn is_kind(k: str) -> bool { k == "album" || k == "playlist" || k == "track" }
+
+/// What tells whether a row has changed. A favorite is there or not, whatever it is called.
+priv fn Row.look(r: Row) -> str {
+    match r.t {
+        "choice" => {
+            if r.pick.is_empty() && r.dye.is_empty() && r.prints.is_empty() && r.wholes.is_empty() { return "" }
+            let out = "${r.pick}|${r.front && !r.pick.is_empty()}|${r.dye}"
+            for (side, at) in r.prints { out.push("|${side}=${at}") }
+            for (disc, on) in r.wholes { out.push("|${disc}:${on}") }
+            out
+        },
+        "match" | "order" => r.what.clone(),
+        _ => "",
+    }
+}
+
+// ---- what is in the settings
+
+/// What was chosen for a sleeve with this number.
+priv fn choice_in(set: setup.Settings, covers: Map<u64, u64>, stamps: Map<u64, Vec<u64>>, key: u64) -> Row {
+    let out = Row { t: "choice" }
+    let c = covers.get(key) ?? set.covers.len()
+    if c < set.covers.len() { let p = set.covers[c]; out.pick = p.id.clone(); out.front = p.front && !p.id.is_empty(); out.dye = p.dye.clone() }
+    { for i in stamps.get(key) ?? [] {
+        let p = set.stamps[i]
+        if p.press != out.pick { continue }
+        if !p.pick.is_empty() { let at: u64 = 0; while at < out.prints.len() && out.prints[at].0 < p.side { at += 1 }; out.prints.insert(at, (p.side, p.pick.clone())) catch { _ => {} } }
+        if !p.whole.is_empty() && p.side % 2 == 0 { let at: u64 = 0; while at < out.wholes.len() && out.wholes[at].0 < p.side / 2 { at += 1 }; out.wholes.insert(at, (p.side / 2, p.whole == "yes")) catch { _ => {} } }
+    } }
+    out
+}
+/// The forms of a record; what is chosen for the disc in the CD player is this app's own.
+pub const ROUND: [str; 2] = ["lp", "single"]
+
+/// Everything to share that the settings hold: the favorites in their order, then what was played, the newest first. Where
+/// the two forms of a record have something different the one that has changed counts, and it is given back for both.
+priv fn rows_in(set: setup.Settings, l: Ledger, mut both: Vec<Row>) -> Vec<Row> {
+    let out: Vec<Row> = []
+    let seen: Set<str> = Set.new()
+    let albums: Vec<(str, str)> = []
+    for f in set.favorites {
+        if !is_kind(f.kind) || f.id.is_empty() || seen.contains(name_of("favorite", f.kind, f.id)) { continue }
+        seen.insert(name_of("favorite", f.kind, f.id))
+        albums.push((f.kind.clone(), f.id.clone()))
+        out.push(Row { t: "favorite", kind: f.kind.clone(), id: f.id.clone(), name: f.name.clone(), artist: f.artist.clone(), cover: f.cover.clone(), secs: f.secs })
+    }
+    for part in 0..2u64 { for x in if part == 0 { set.recent } else { set.past } {
+        if !is_kind(x.kind) || x.id.is_empty() || seen.contains(name_of("played", x.kind, x.id)) { continue }
+        seen.insert(name_of("played", x.kind, x.id))
+        albums.push((x.kind.clone(), x.id.clone()))
+        out.push(Row { t: "played", kind: x.kind.clone(), id: x.id.clone(), name: x.name.clone(), artist: x.artist.clone(), cover: x.cover.clone(), secs: if x.kind == "track" { x.secs } else { 0.0 } })
+    } }
+    for m in set.matches { if m.hand && !m.album.is_empty() && archive.is_number(m.record) {
+        albums.push(("album", m.album.clone()))
+        if !seen.contains(name_of("match", "", m.record)) { seen.insert(name_of("match", "", m.record)); out.push(Row { t: "match", id: m.record.clone(), what: m.album.clone() }) }
+    } }
+    out.push(Row { t: "order", what: set.favorites_by.clone() })
+    let looks: Map<str, str> = Map.new()
+    for k in l.kept { if k.t == "choice" { albums.push((k.kind.clone(), k.id.clone())); looks.insert(k.label(), if k.settle { "?" } else { k.look.clone() }) } }
+    let covers: Map<u64, u64> = Map.new()
+    for i in 0..set.covers.len() { covers.insert(set.covers[i].key, i) }
+    let stamps: Map<u64, Vec<u64>> = Map.new()
+    for i in 0..set.stamps.len() { let row = stamps.get(set.stamps[i].key) ?? []; row.push(i); stamps.insert(set.stamps[i].key, move row) }
+    for (kind, id) in albums {
+        let name = name_of("choice", kind, id)
+        if kind == "playlist" || seen.contains(name) { continue }
+        seen.insert(name.clone())
+        let a = choice_in(set, covers, stamps, wall.key_of(ROUND[0], kind, id))
+        let b = choice_in(set, covers, stamps, wall.key_of(ROUND[1], kind, id))
+        let was: Option<str> = match try looks.get(name) { .Ok(x) => .Some(x.clone()), .Err(_) => .None }
+        if was is .None && a.look().is_empty() && b.look().is_empty() { continue }
+        let one = a.look() == b.look()
+        let r = if a.look() != (was ?? "") || one { move a } else { move b }
+        r.kind = kind.clone(); r.id = id.clone()
+        if !one && was != .Some("?") { both.push(r.clone()) }
+        out.push(move r)
+    }
+    out
+}
+
+// ---- what has changed here
+
+/// Compares the settings with what was seen last. Returns the rows as they are, and adds to `give` what the window is to
+/// take over.
+fn Ledger.note(mut l: Ledger, set: setup.Settings, now: i64, mut give: Vec<Row>) -> Vec<Row> {
+    let first = !l.joined
+    let rows = rows_in(set, l, mut give)
+    let at: Map<str, u64> = Map.new()
+    for i in 0..l.kept.len() { at.insert(l.kept[i].label(), i) }
+    let seen: Set<str> = Set.new()
+    let played: i64 = 0
+    for r in rows { if r.t == "played" { played += 1 } }
+    // only the wall says what was put on here; the list behind it also has what was played elsewhere
+    let front = ""
+    if !set.recent.is_empty() { let x = set.recent[0]; if is_kind(x.kind) && !x.id.is_empty() { front = name_of("played", x.kind, x.id) } }
+    for r in rows {
+        let (name, look) = (r.name_(), r.look())
+        seen.insert(name.clone())
+        // for records from before there is only their order
+        let old: i64 = if r.t == "played" { played } else { 1 }
+        if r.t == "played" { played -= 1 }
+        if find(at, name) is .None {
+            if r.t == "order" && look == "hand" { continue }
+            at.insert(name.clone(), l.kept.len())
+            l.kept.push(Kept { t: r.t.clone(), kind: r.kind.clone(), id: r.id.clone(), at: if first { old } else { now }, look, here: true, dirty: true })
+            continue
+        }
+        let i = at.get(name) ?? 0
+        if l.kept[i].settle { l.kept[i].settle = false; l.kept[i].look = look; l.kept[i].here = true; continue }
+        if !l.kept[i].here && r.t == "played" { l.kept[i].here = true; continue }
+        if !l.kept[i].here || l.kept[i].look != look { l.kept[i].here = true; l.kept[i].look = look; l.kept[i].at = now; l.kept[i].dirty = true }
+    }
+    // the same record put on once more
+    if front != l.front {
+        if !first && !front.is_empty() { if find(at, front) is .Some(i) { l.kept[i].at = now; l.kept[i].dirty = true } }
+        l.front = move front
+    }
+    for i in 0..l.kept.len() {
+        if seen.contains(l.kept[i].label()) { continue }
+        // what was given to the window and is not in the settings has no place here; nobody has taken it away
+        if l.kept[i].settle { l.kept[i].settle = false; l.kept[i].here = false; continue }
+        if !l.kept[i].here { continue }
+        l.kept[i].here = false
+        if l.kept[i].t != "played" { l.kept[i].at = now; l.kept[i].dirty = true; l.kept[i].look = "" }
+    }
+    l.line_up(rows, at, now)
+    rows
+}
+/// Gives those favorites another place that have left the order.
+fn Ledger.line_up(mut l: Ledger, rows: Vec<Row>, at: Map<str, u64>, now: i64) {
+    let row: Vec<u64> = []
+    for r in rows { if r.t == "favorite" { if find(at, r.name_()) is .Some(i) && l.kept[i].pos >= 0.0 { row.push(i) } } }
+    let last = -1.0f64
+    for n in 0..row.len() {
+        let p = l.kept[row[n]].pos
+        if p < last {
+            p = last + 1.0
+            for m in n + 1..row.len() { if l.kept[row[m]].pos > last { p = (last + l.kept[row[m]].pos) / 2.0; break } }
+            l.kept[row[n]].pos = p; l.kept[row[n]].at = now; l.kept[row[n]].dirty = true
+        }
+        last = p
+    }
+}
+
+// ---- the talk
+
+priv fn quoted(s: str) -> str { std.json.encode(s) }
+/// A label picture in the words that all apps use, and back; empty when it means nothing here.
+priv fn print_out(at: str) -> str { if at == "plain" { "printed" } else if archive.is_address(at) { at.clone() } else { at.replace("#", "/") } }
+priv fn print_in(at: str) -> str {
+    if at == "printed" { return "plain" }
+    if at == "cover" || at == "back" || archive.is_address(at) { return at.clone() }
+    let cut = std.text.find(at, "/") ?? return ""
+    let _ = std.num.parse_u64("${at[cut + 1..at.len()]}") catch { _ => return "" }
+    if archive.is_number("${at[0..cut]}") { at.replace("/", "#") } else { "" }
+}
+/// Only what may be kept: an address at Spotify or in the Cover Art Archive.
+priv fn may_keep(at: str) -> bool { archive.is_address(at) || wall.is_cover_address(at) }
+priv fn write_row(r: Row, k: Kept) -> str {
+    let out = "{\"t\":${quoted(k.t)},\"at\":${k.at},\"gone\":${!k.here && k.t != "played"}"
+    if k.t == "match" { out.push(",\"release\":${quoted(k.id)},\"kind\":\"album\",\"spotify\":${quoted(r.what)}") } else if k.t != "order" { out.push(",\"kind\":${quoted(k.kind)},\"spotify\":${quoted(k.id)}") }
+    if !k.here { return "${out}}" }
+    match k.t {
+        "favorite" | "played" => {
+            out.push(",\"name\":${quoted(r.name)},\"artist\":${quoted(r.artist)}")
+            if may_keep(r.cover) { out.push(",\"cover\":${quoted(r.cover)}") }
+            if r.secs > 0.0 { out.push(",\"secs\":${r.secs}") }
+            if k.t == "favorite" && k.pos >= 0.0 { out.push(",\"pos\":${k.pos}") }
+        },
+        "choice" => {
+            out.push(",\"pick\":${quoted(if r.pick == archive.SPOTIFY { "own" } else { r.pick.clone() })},\"front\":${r.front},\"dye\":${quoted(r.dye)},\"prints\":{")
+            for i in 0..r.prints.len() { out.push("${if i > 0 { "," } else { "" }}\"${r.prints[i].0}\":${quoted(print_out(r.prints[i].1))}") }
+            out.push("},\"wholes\":{")
+            for i in 0..r.wholes.len() { out.push("${if i > 0 { "," } else { "" }}\"${r.wholes[i].0}\":${r.wholes[i].1}") }
+            out.push("}")
+        },
+        "order" => out.push(",\"by\":${quoted(r.what)}"),
+        _ => {},
+    }
+    "${out}}"
+}
+/// The question with the changes that were not sent yet, and the places of these in the ledger.
+fn Ledger.ask(l: Ledger, rows: Vec<Row>) -> (str, Vec<u64>) {
+    let by: Map<str, u64> = Map.new()
+    for i in 0..rows.len() { by.insert(rows[i].name_(), i) }
+    let sent: Vec<u64> = []
+    let text = "{\"type\":\"kayato/sync\",\"v\":1,\"store\":${quoted(l.store)},\"since\":${l.rev},\"changes\":["
+    for i in 0..l.kept.len() {
+        let k = l.kept[i]
+        if !k.dirty || sent.len() >= MOST_ROWS { continue }
+        let r = if find(by, k.label()) is .Some(n) { rows[n].clone() } else if k.here { continue } else { Row { t: k.t.clone() } }
+        if !sent.is_empty() { text.push(",") }
+        text.push(write_row(r, k))
+        sent.push(i)
+    }
+    text.push("]}")
+    (move text, move sent)
+}
+priv fn is_object(c: std.json.Cursor) -> bool { match try c.kind() { .Ok(k) => k == .Object, .Err(_) => false } }
+/// Reads a row; None when it is about nothing that this app knows.
+priv fn read_row(c: std.json.Cursor) -> Option<Row> fails { std.json.Bad } {
+    let r = Row { t: c.opt_str("t")? ?? "", at: c.opt_i64("at")? ?? 0, gone: c.opt_bool("gone")? ?? false }
+    let number = c.opt_str("spotify")? ?? ""
+    for i in 0..number.len() { if !std.text.is_ascii_alnum(number.byte(i)) { return .None } }
+    match r.t {
+        "order" => { r.what = c.opt_str("by")? ?? ""; return if r.what == "hand" || r.what == "up" || r.what == "down" { .Some(r) } else { .None } },
+        "match" => { r.id = c.opt_str("release")? ?? ""; r.what = number.clone(); return if archive.is_number(r.id) && (r.gone || !number.is_empty()) { .Some(r) } else { .None } },
+        "favorite" | "played" | "choice" => {},
+        _ => return .None,
+    }
+    r.kind = c.opt_str("kind")? ?? ""
+    r.id = move number
+    if r.id.is_empty() || !is_kind(r.kind) { return .None }
+    if r.t != "choice" {
+        r.name = c.opt_str("name")? ?? ""; r.artist = c.opt_str("artist")? ?? ""; r.year = c.opt_u64("year")? ?? 0
+        r.secs = c.opt_f64("secs")? ?? 0.0; r.pos = c.opt_f64("pos")? ?? -1.0
+        let cover = c.opt_str("cover")? ?? ""
+        if may_keep(cover) { r.cover = move cover }
+        return .Some(r)
+    }
+    let pick = c.opt_str("pick")? ?? ""
+    if pick == "own" { pick = archive.SPOTIFY }
+    if archive.is_pick(pick) { r.pick = pick; r.front = c.opt_bool("front")? ?? false }
+    let dye = c.opt_str("dye")? ?? ""
+    if dye.len() <= 300 { r.dye = move dye }
+    if c.opt_field("prints")? is .Some(x) { if is_object(x) { let all = x; while all.next_field()? is .Some(f) {
+        let side = std.num.parse_u64(f.key_str()?) catch { _ => continue }
+        let at = print_in(f.value.as_str()?)
+        if at.is_empty() || side > 99 { continue }
+        let n: u64 = 0
+        while n < r.prints.len() && r.prints[n].0 < side { n += 1 }
+        r.prints.insert(n, (side, move at)) catch { _ => {} }
+    } } }
+    if c.opt_field("wholes")? is .Some(x) { if is_object(x) { let all = x; while all.next_field()? is .Some(f) {
+        let disc = std.num.parse_u64(f.key_str()?) catch { _ => continue }
+        if disc > 49 { continue }
+        let on = f.value.as_bool()?
+        let n: u64 = 0
+        while n < r.wholes.len() && r.wholes[n].0 < disc { n += 1 }
+        r.wholes.insert(n, (disc, on)) catch { _ => {} }
+    } } }
+    .Some(r)
+}
+
+/// What came of a question: whether there is more, or why there is nothing.
+@derive(Copy, Eq, Show)
+pub enum Said { Waiting, More, Done, Unknown, Trouble }
+/// Takes the answer over. `give` gets what is newer there than here.
+fn Ledger.take(mut l: Ledger, text: str, sent: Vec<u64>, mut give: Vec<Row>) -> Said fails { std.json.Bad } {
+    let c = std.json.Cursor.new(text)
+    if !(c.opt_bool("success")? ?? false) { return if c.opt_field("error")? is .Some(e) && is_object(e) && (e.opt_str("code")? ?? "") == "unknown_command" { .Unknown } else { .Trouble } }
+    let x = c.opt_field("result")? ?? return .Trouble
+    let all: Vec<Row> = []
+    if x.opt_field("rows")? is .Some(list) { let rows = list; while rows.next_elem()? is .Some(r) { let one: Option<Row> = match try read_row(r) { .Ok(x) => x.clone(), .Err(_) => .None }; if one is .Some(good) { all.push(good.clone()) } } }
+    let store = x.opt_str("store")? ?? ""
+    let rev = x.opt_u64("rev")? ?? 0
+    let more = x.opt_bool("more")? ?? false
+    if store.is_empty() { return .Trouble }
+    // only now is something changed: a broken answer leaves everything as it was
+    for i in sent { l.kept[i].dirty = false }
+    if !l.store.is_empty() && store != l.store { for i in 0..l.kept.len() { if l.kept[i].here { l.kept[i].dirty = true } } }
+    l.store = move store
+    l.rev = rev
+    let at: Map<str, u64> = Map.new()
+    for i in 0..l.kept.len() { at.insert(l.kept[i].label(), i) }
+    for r in all {
+        if find(at, r.name_()) is .Some(i) {
+            if l.kept[i].dirty && l.kept[i].at > r.at { continue }
+            if r.pos >= 0.0 { l.kept[i].pos = r.pos }
+            if l.kept[i].at == r.at && (r.t == "played" || (r.gone != l.kept[i].here && (r.gone || r.look() == l.kept[i].look))) { l.kept[i].dirty = false; continue }
+            l.kept[i].at = r.at; l.kept[i].dirty = false; l.kept[i].settle = true
+        } else {
+            at.insert(r.name_(), l.kept.len())
+            l.kept.push(Kept { t: r.t.clone(), kind: r.kind.clone(), id: r.id.clone(), at: r.at, pos: r.pos, settle: true })
+        }
+        give.push(r.clone())
+    }
+    if more { .More } else { .Done }
+}
+/// Forgets what was played long ago.
+fn Ledger.prune(mut l: Ledger) {
+    let times: Vec<i64> = []
+    for k in l.kept { if k.t == "played" { times.push(k.at) } }
+    if times.len() <= MOST_PLAYED { return }
+    times.sort_by() { a, b => if a > b { .Less } else if a < b { .Greater } else { .Equal } }
+    let last = times[MOST_PLAYED - 1]
+    l.kept = l.kept.filter() { k => k.t != "played" || k.here || k.at >= last }
+}
+fn Ledger.settled(l: Ledger) -> bool { for k in l.kept { if k.settle { return false } }; true }
+fn Ledger.places(l: Ledger) -> Vec<(str, f64)> { let out: Vec<(str, f64)> = []; for k in l.kept { if k.t == "favorite" && k.pos >= 0.0 { out.push(("${k.kind}|${k.id}", k.pos)) } }; out }
+fn Ledger.times(l: Ledger) -> Vec<(str, i64)> { let out: Vec<(str, i64)> = []; for k in l.kept { if k.t == "played" { out.push(("${k.kind}|${k.id}", k.at)) } }; out }
+
+// ---- the helper
+
+const FILE: str = "sync.json"
+priv fn load_ledger(dir: str) -> Ledger needs { std.sys.Fs } { if dir.is_empty() { return Ledger {} }; match try std.sys.Fs.read("${dir}/${FILE}") { .Ok(raw) => std.json.decode_bytes<Ledger>(raw) catch { _ => Ledger {} }, .Err(_) => Ledger {} } }
+priv fn save_ledger(dir: str, l: Ledger) needs { std.sys.Fs } {
+    if dir.is_empty() { return }
+    try {
+        if !std.sys.Fs.exists(dir)? { std.sys.Fs.make_dir_all(dir)? }
+        std.sys.Fs.write("${dir}/${FILE}.new", std.bytes.of_str(std.json.encode(l)))?
+        std.sys.Fs.rename("${dir}/${FILE}.new", "${dir}/${FILE}")?
+    } catch { _ => {} }
+}
+/// Seconds between two questions, after trouble, and after an answer that the integration is too old or not there.
+const EVERY: f64 = 60.0
+const LATER: f64 = 120.0
+const MUCH_LATER: f64 = 900.0
+
+/// Keeps both sides in step until the program ends. Nothing is asked before the window has taken what was given to it.
+pub fn share(table: std.sync.Shared<std.sync.Mutex<Share>>) needs { host.Sys, std.sys.Clock, std.sys.Fs } {
+    let dir = std.sync.Shared.with_mutex(table) { mut d => d.dir.clone() }
+    let l = load_ledger(dir)
+    let saved = l.clone()
+    let here: Option<setup.Settings> = .None
+    let rows: Vec<Row> = []
+    let given: u64 = 0
+    // `pulled`: the first time everything there has come, and what is here goes there next
+    let (told, pulled): (bool, bool) = (false, false)
+    let next = 0.0f64
+    loop {
+        let (quit, on): (bool, bool) = (false, false)
+        let url = ""
+        let want: Option<(setup.Settings, u64)> = .None
+        std.sync.Shared.with_mutex(table) { mut d => quit = d.quit; on = d.on; url = based(d.url); std.mem.swap(mut want, mut d.want); d.hungry = here.is_none() && want.is_none() }
+        if quit { return }
+        let give: Vec<Row> = []
+        if !on || url.is_empty() { here = .None; std.sys.Clock.sleep(std.time.millis(200)); continue }
+        // another house knows nothing of this one
+        if url != l.url { l = Ledger { url: url.clone() }; told = false; pulled = false; next = 0.0; std.sync.Shared.with_mutex(table) { mut d => d.said = .Waiting } }
+        if want is .Some((set, upto)) && upto == given {
+            here = .Some(set.clone())
+            if l.joined || pulled {
+                let was = l.clone()
+                rows = l.note(set, std.sys.Clock.wall().ns / 1000000, mut give)
+                l.joined = true
+                if l != was { next = std.num.min(next, seconds() + 2.0) }
+            }
+        }
+        let t = seconds()
+        if give.is_empty() && here.is_some() && t >= next && host.Sys.token_has(0) != 0 {
+            let (text, sent): (str, Vec<u64>) = l.ask(if l.joined { rows } else { [] })
+            let r = host.tell_home(url, text, 30)
+            let said: Said = if r.status == 200 { l.take(std.text.from_utf8_slice(r.body.view_of()) catch { _ => "" }, sent, mut give) catch { _ => .Trouble } } else { .Trouble }
+            next = t + (match said { .More => 0.0, .Done => EVERY, .Unknown => MUCH_LATER, _ => LATER })
+            std.sync.Shared.with_mutex(table) { mut d => d.said = said }
+            if said == .Done || said == .More {
+                let left = false
+                for k in l.kept { if k.dirty { left = true } }
+                if left && !sent.is_empty() { next = t + 1.0 }
+                if said == .Done && !l.joined { pulled = true; next = t; if give.is_empty() { here = .None } }
+                l.prune()
+                told = false
+            }
+        }
+        if !give.is_empty() { given += 1; here = .None }
+        if !give.is_empty() || !told {
+            told = true
+            let (places, times) = (l.places(), l.times())
+            std.sync.Shared.with_mutex(table) { mut d => for r in give { d.give.push(r.clone()) }; d.gifts = given; d.places = move places; d.times = move times; d.told += 1 }
+        }
+        // what was given and is not yet in the settings would be lost if the program ended now: then it is asked for again
+        if give.is_empty() && l != saved && l.settled() { save_ledger(dir, l); saved = l.clone() }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+}

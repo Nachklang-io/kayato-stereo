@@ -1,0 +1,52 @@
+namespace rack
+
+priv fn own_album(n: u64, secs: f64) -> Vec<sound.Track> { let out: Vec<sound.Track> = []; for i in 0..n { out.push(sound.Track { title: "T${i}", secs, clip: i + 1, file: "/a/${i}.mp3" }) }; out }
+priv fn files_come(mut s: Rack, mut st: sound.Studio, unit: front.Unit, tracks: Vec<sound.Track>) {
+    let files: Vec<str> = []
+    for t in tracks { files.push(t.file.clone()) }
+    st.got.push(sound.Got { unit, tracks: tracks.clone(), files: move files, name: "LP", artist: "Band", cover: "/a/0.mp3" })
+    s.sync(mut st)
+}
+
+test "an album of files makes as many sides as it takes, and nothing is left off" {
+    let a = tt.Record.own("LP", own_album(9, 240.0))
+    assert a.size == 30 && a.sides.len() == 2 && a.sides[0].cuts.len() + a.sides[1].cuts.len() == 9
+    let b = tt.Record.own("LP", own_album(20, 300.0))
+    let n: u64 = 0
+    for x in b.sides { n += x.cuts.len(); assert x.secs <= 1680.0 }
+    assert n == 20 && b.sides.len() == 4 && b.count() == 2
+    // sides as the tags tell them
+    let c = tt.Record.own("LP", own_album(5, 200.0), [1, 1, 1, 2, 2])
+    assert c.sides.len() == 2 && c.sides[0].cuts.len() == 3
+    // two songs are a single, two long files a side each
+    assert tt.Record.own("S", own_album(2, 200.0)).size == 17
+    let d = tt.Record.own("S", own_album(2, 1300.0))
+    assert d.size == 30 && d.sides.len() == 2 && d.sides[0].cuts[0].0 == 0.0
+}
+test "files carry their names and their picture into every unit, and lie there again after a restart" {
+    let (s, st) = (Rack.new(), sound.Studio.new())
+    files_come(mut s, mut st, .Tt, own_album(9, 240.0))
+    for _ in 0..600u64 { s.tt.step(0.05) }
+    if s.tt.disc is .Some(d) { assert d.name == "LP" && d.artist == "Band" && d.cover == "/a/0.mp3" && d.key == s.wall[0].key() } else { assert false }
+    assert s.wall[0].kind == "files" && s.wall[0].artist == "Band" && s.wall[0].shape() == .Album && s.wall[0].has_versions()
+    // it has its own picture: nobody is asked for another, until a hand wants one
+    assert s.art_asks.is_empty() && s.sleeve_in(.Tt).is_some()
+    assert s.file_titles(s.wall[0].key()).len() == 9
+    s.cd.press("cdPower"); s.cd.eject()
+    files_come(mut s, mut st, .Cd, own_album(9, 240.0))
+    if s.cd.disc is .Some(d) { assert d.title == "LP" && d.artist == "Band" && d.tracks.len() == 9 && d.key != 0 } else { assert false }
+    s.deck.press("dkPower"); s.deck.eject()
+    files_come(mut s, mut st, .Deck, own_album(3, 240.0))
+    if s.deck.cass is .Some(c) { assert c.title == "LP" && c.a.len() == 3 && c.a[2].file == "/a/2.mp3" && c.a[2].clip == 3 } else { assert false }
+    let n = Rack.new(); n.take_over(s.keep())
+    assert n.keep().media == s.keep().media && n.wants.len() == 1 && n.wants[0].files.len() == 9
+    if n.tt.disc is .Some(d) { assert d.artist == "Band" && d.stock[0].title == "T0" } else { assert false }
+}
+test "files that cannot be played are told, and the same album has the same vinyl everywhere" {
+    let (s, st) = (Rack.new(), sound.Studio.new())
+    st.got.push(sound.Got { unit: .Tt, tracks: [] }); s.sync(mut st)
+    assert s.tt.disc is .None && s.wall.is_empty()
+    files_come(mut s, mut st, .Tt, own_album(9, 240.0))
+    for _ in 0..600u64 { s.tt.step(0.05) }
+    if s.tt.disc is .Some(d) { assert s.pattern_of(d) == vinyl.seed_of("band|lp", 0) } else { assert false }
+}

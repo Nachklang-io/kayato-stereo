@@ -6,9 +6,10 @@ priv fn part(x: f64, lo: f32, hi: f32) -> f32 { std.num.clamp(x.to_f32(), lo, hi
 
 /// How the units stand and are set. The media in them are kept elsewhere, and only profiles hold the power switches.
 pub fn Rack.stand(s: Rack) -> setup.Units {
+    let own = s.own_tt()
     let u = setup.Units {
         tuner: s.tuner.m.clone(), zoom: f(s.zoom), x: s.foot_x, y: s.foot_y, compact: s.amp.compact, phones: s.amp.phones,
-        fast: s.tt.m.fast, big: s.tt.m.big, print: s.tt.print, noise: f(s.tt.m.noise),
+        fast: own.m.fast, big: own.m.big, print: own.print, noise: f(s.tt.m.noise),
         input: s.amp.input, rec: s.amp.rec, vol: f(s.amp.vol), spk: s.amp.spk, bass: f(s.amp.bass), treble: f(s.amp.treble), bal: f(s.amp.bal),
         loud: s.amp.loud, adpt: s.amp.adpt, direct: s.amp.direct, phono: s.amp.phono,
         cd_level: f(s.cd.level), cd_time: s.cd.time_mode, cd_space: s.cd.space, cd_random: s.cd.random, cd_reserve: s.cd.reserve, cd_ir: s.cd.ir, cd_dimmed: s.cd.dimmed, eq_ir: s.eq.ir, cd_repeat: match s.cd.repeat { .Off => 0, .All => 1, .One => 2 },
@@ -40,6 +41,7 @@ pub fn Rack.arrange(mut s: Rack, u: setup.Units) {
     if u.x != 0.0 || u.y != 0.0 { s.go_to = .Some((u.x, u.y)) }
     s.tuner.recall(u.tuner)
     s.amp.compact = u.compact; s.amp.phones = u.phones
+    if s.along.on { s.leave() }
     if s.tt.disc.is_none() { s.tt.m.fast = u.fast; s.tt.m.big = u.big }
     s.tt.print = u.print; s.tt.m.noise = part(u.noise, 0.0, 1.0)
     s.amp.input = std.num.min(6, u.input); s.amp.rec = std.num.min(5, u.rec); s.amp.vol = part(u.vol, 0.0, 1.0); s.amp.spk = std.num.min(3, u.spk)
@@ -62,7 +64,7 @@ pub fn Rack.arrange(mut s: Rack, u: setup.Units) {
 pub fn Rack.keep(s: Rack) -> setup.Settings {
     let k = s.set.clone()
     k.units = s.stand(); k.on_top = s.on_top; k.show_wall = s.show_wall
-    k.recent = []; for x in s.wall { k.recent.push(wall.Sleeve { art: x.art.lasting(), ..x.clone() }) }; k.loops = s.loops.keep(); k.net = s.net.keep(); k.pod = s.pod.m.clone(); k.list_open = s.list.open; k.eq_unit = s.eq.unit.clone()
+    k.recent = []; for x in s.wall { k.recent.push(wall.Sleeve { art: x.art.lasting(), ..x.clone() }) }; k.loops = s.loops.keep(); k.net = s.net.keep(); k.pod = s.pod.m.clone(); k.list_open = s.list.open; k.shelf.open = s.shelf.open; k.eq_unit = s.eq.unit.clone()
     k.levels = s.amp.learned(); k.media = s.lying()
     k
 }
@@ -71,7 +73,7 @@ pub fn Rack.take_over(mut s: Rack, move k: setup.Settings) {
     s.loops.recall(k.loops); s.net.recall(k.net); s.pod.recall(k.pod); s.eq.unit = k.eq_unit.clone(); s.amp.recall(k.levels)
     s.set = move k
     if !s.set.units.order.is_empty() { let u = s.set.units.clone(); s.arrange(u) }
-    s.list.open = s.set.list_open; s.on_top = s.set.on_top; s.show_wall = s.set.show_wall
+    s.list.open = s.set.list_open; s.shelf.open = s.set.shelf.open; s.on_top = s.set.on_top; s.show_wall = s.set.show_wall
     s.wall = s.set.recent.clone()
     for i in 0..s.wall.len() { let x = s.wall[i].clone(); s.dress_sleeve(mut x); s.wall[i] = move x }
     s.lay_back(s.set.media)

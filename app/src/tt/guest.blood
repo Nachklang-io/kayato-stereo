@@ -1,0 +1,101 @@
+/// The turntable of Home Assistant on this one: what is told of it from there, and how the parts here are moved to match.
+/// The place of the needle comes from there; the way of arm, cover and record is the same as with one's own music.
+namespace tt
+
+/// Where the arm is over there: on its rest, on its way in, playing, in a hand, or on its way back.
+@derive(Copy, Eq, Show)
+pub enum Phase { Rest, Lead, Play, Hand, Home }
+/// The record over there. `spotify` is its number at Spotify, empty when nobody knows it; `labels` and `faces` are
+/// pictures for the two sides that are on the platter: for the middle, and for all of a picture disc.
+@derive(Eq)
+pub struct Laid { uri: str, kind: str = "album", spotify: str = "", name: str = "", artist: str = "", cover: str = "", size: u64 = 30, rpm: f32 = 33.333, sides: u64 = 2,
+    labels: [str; 2] = ["", ""], faces: [str; 2] = ["", ""], dye: str = "", seed: u64 = 1 }
+/// All that is told of it at one moment. The needle is at second `at` from `stamp` on, and goes on from there if it `runs`,
+/// but not beyond `hold` unless that is below 0. Times are those of Home Assistant's clock.
+pub struct Seen { phase: Phase = .Rest, at: f64 = 0.0, stamp: f64 = 0.0, touch: f64 = 0.0, hold: f64 = -1.0, runs: bool = false,
+    motor: bool = false, fast: bool = false, open: bool = false, cue_up: bool = false, print: bool = false, act: Act = .None, act_at: f64 = 0.0,
+    record: Option<Laid> = .None, side: u64 = 0, secs: f64 = 0.0, cuts: Vec<(f64, sound.Track)> = [],
+    player: str = "", volume: f64 = 0.0, limit: f64 = 1.0 }
+/// The second under the needle at this moment of Home Assistant's clock.
+pub fn Seen.place(h: Seen, now: f64) -> f64 {
+    let at = if h.runs { h.at + std.num.max(0.0, now - h.stamp) } else { h.at }
+    if h.hold >= 0.0 { std.num.min(at, h.hold) } else { at }
+}
+
+/// Takes over what has changed there. `was`: what was told before, none at the beginning. `key` and `art` go with the record.
+pub fn Turntable.match_to(mut t: Turntable, h: Seen, was: Option<Seen>, now: f64, key: u64, art: archive.Art) {
+    let old: Option<Laid> = if was is .Some(w) { w.record.clone() } else { .None }
+    if h.record is .Some(r) {
+        let sides: Vec<Side> = []
+        for i in 0..std.num.clamp(std.num.max(r.sides, h.side + 1), 1, 60) { sides.push(if i == h.side { Side { cuts: h.cuts.clone(), secs: h.secs } } else { Side {} }) }
+        let lp = h.side / 2
+        let same = old == h.record && t.disc is .Some(d) && d.lp == lp && d.key == key && t.print == h.print
+        t.disc = .Some(Record { size: r.size, rpm: r.rpm, name: r.name.clone(), artist: r.artist.clone(), cover: r.cover.clone(), sides: move sides, lp, key, art: art.clone() })
+        t.m.cut_for = r.rpm
+        if !same { t.print = h.print; t.changes += 1 }
+    }
+    let size: u64 = if h.record is .Some(r) { r.size } else { 0 }
+    t.m.open = h.open; t.m.fast = h.fast; t.m.motor = h.motor
+    if size != 0 { t.m.big = size == 30 }
+    t.m.long = std.num.max(1.0, h.secs.to_f32())
+    t.m.titles = 0
+    for c in h.cuts { if t.m.titles < CUTS { t.m.starts[t.m.titles] = c.0.to_f32(); t.m.titles += 1 } }
+    let back = h.side % 2 == 1
+    let (late, begun) = (now - h.act_at, if was is .Some(w) { h.act_at != w.act_at } else { true })
+    if h.act != .None && begun && late < h.act.secs().to_f64() {
+        t.m.act = h.act
+        t.m.act_at = if was is .None { std.num.max(0.0, late).to_f32() } else { 0.0 }
+        if h.act != .Off { t.m.record = size }
+        t.m.back = if h.act == .Turn { !back } else { back }
+    } else if t.m.act == .None { t.m.record = size; t.m.back = back; if size == 0 && t.disc.is_some() { t.disc = .None; t.changes += 1 } }
+    if t.m.cue_up != h.cue_up {
+        t.m.cue_up = h.cue_up
+        if t.m.way == .None && !t.m.hand && t.m.yaw > REST + 1.0 { if h.cue_up { t.m.raise() } else { t.m.lift_to = 0.0 } }
+    }
+    t.m.at = h.place(now).to_f32()
+    if !t.m.hand { t.m.arm_to(h, was, now) }
+}
+/// Brings the arm to where it is there: on its way when that has just begun, at once when one has only now come along.
+priv fn Motion.arm_to(mut m: Motion, h: Seen, was: Option<Seen>, now: f64) {
+    let over = scene.yaw_for(m.radius_at(m.at))
+    let before: Phase = if was is .Some(w) { w.phase } else { .Rest }
+    match h.phase {
+        .Lead => { let other = if was is .Some(w) { w.touch != h.touch } else { true }; if before != .Lead || other { m.lead(h.at.to_f32()) } },
+        .Play => {
+            if was is .None { m.way = .None; m.yaw = over; m.lift = if h.cue_up || now < h.touch { 1.0 } else { 0.0 }; m.lift_to = if h.cue_up { 1.0 } else { 0.0 } } else if m.way != .Lead && std.f32.abs(m.yaw - over) > 1.5 { m.way = .Lead; m.raise(); m.caught = -1.0; m.way_to = over }
+        },
+        .Hand => { if before != .Hand { m.way = .None; m.raise() } },
+        _ => { if m.yaw > REST + 0.4 { if m.way != .Home { m.go_home() } } else if m.way != .None { m.way = .None; m.lift_to = 0.0 } },
+    }
+    m.motor = h.motor
+}
+/// Moves everything on; `at` is the second under the needle now.
+pub fn Turntable.step_along(mut t: Turntable, at: f64, dt: f32) {
+    if !t.m.hand { t.m.at = at.to_f32() }
+    // what its own clock would do at the end of a side comes from there
+    t.m.runout = 0.0
+    let news = t.m.step(dt)
+    if !t.m.hand { t.m.at = at.to_f32() }
+    if news.done == .Off { t.disc = .None; t.changes += 1 }
+}
+/// The hand lets go: the second of the side where the needle comes down; none when the arm goes to its rest.
+pub fn Motion.drop(mut m: Motion) -> Option<f32> {
+    let r = scene.needle_radius(m.hand_to)
+    let (outer, inner) = m.grooves()
+    let sec = if m.caught >= 0.0 { m.caught } else { std.num.clamp((outer - r) / (outer - inner), 0.0, 1.0) * m.long }
+    if m.record == 0 || m.hand_to < REST + 4.0 || r > outer + 6.0 { m.hand_to = REST; m.let_go(); return .None }
+    m.let_go()
+    .Some(sec)
+}
+/// One's own turntable comes back: the arm and the platter go to rest from where they are.
+pub fn Turntable.come_back(mut t: Turntable, g: Turntable) {
+    let (open, fast, big, noise) = (t.m.open, t.m.fast, t.m.big, g.m.noise)
+    let (record, cut_for, long, back, starts, titles, ink) = (t.m.record, t.m.cut_for, t.m.long, t.m.back, t.m.starts, t.m.titles, t.m.ink)
+    t.m = Motion { ..g.m }
+    t.m.open = open; t.m.fast = fast; t.m.big = big; t.m.noise = noise; t.m.cue_up = false; t.m.hand = false; t.m.act = .None; t.m.act_at = 0.0
+    t.m.record = record; t.m.cut_for = cut_for; t.m.long = long; t.m.back = back; t.m.starts = starts; t.m.titles = titles; t.m.ink = ink; t.m.at = 0.0
+    t.m.go_home()
+    t.changes = g.changes + 1
+}
+/// Nothing of this turntable is heard.
+pub fn hush(mut e: engine.Engine) { if e.tt.play.playing { e.tt.play.stop() }; e.tt.crackle.go(0.0, 0.05) }

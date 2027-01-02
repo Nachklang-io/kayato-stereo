@@ -237,6 +237,13 @@ uint64_t kayato_ask(NSURLRequest *q) {
     return r.status ? (uint64_t)(uintptr_t)CFBridgingRetain(r) : 0;
 }
 
+uint64_t kayato_answer(NSInteger status, NSData *data) {
+    KayatoReply *r = [KayatoReply new];
+    r.status = status;
+    r.data = data ?: NSData.data;
+    return (uint64_t)(uintptr_t)CFBridgingRetain(r);
+}
+
 uint64_t kayato_fetch(const uint8_t *method, size_t method_len, const uint8_t *url, size_t url_len, const uint8_t *bearer, size_t bearer_len, const uint8_t *kind, size_t kind_len, const uint8_t *body, size_t body_len) {
     @autoreleasepool {
         NSURL *u = [NSURL URLWithString:text(url, url_len)];

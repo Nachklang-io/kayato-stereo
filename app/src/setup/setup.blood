@@ -10,6 +10,10 @@ pub struct Device { uid: str = "", name: str = "", channels: u64 = 2, now: bool 
 pub struct Home {
     url: str = "http://homeassistant.local:8123", remote: str = "", power: str = "", monitor: str = "",
     power_name: str = "", monitor_name: str = "", show_power: bool = true, show_monitor: bool = true,
+    /// The albums, the favorites and the choices for each album are shared with KAYATO there.
+    share: bool = true,
+    /// The turntable shows and steers the one there while it plays.
+    along: bool = false,
     /// Seconds between repeated infrared steps, before another key of the GR-777, and how long the Z-5500 shows a level.
     gap: f64 = 0.3, band_gap: f64 = 1.0, zs_show: f64 = 4.0,
     /// The GR-777 is brought to a known curve with all bands down, not with its memory E.
@@ -70,10 +74,31 @@ pub struct Pick { key: u64 = 0, id: str = "", front: bool = false, auto: archive
     /// The colour of the vinyl that a hand has set, see [[vinyl.read]]; empty: as the version says.
     dye: str = "" }
 
+/// Which picture lies on a side of a record as its label: of the sleeve with the number `key` in the pressing `press`
+/// (empty: the one that was found by itself), side `side` counted from 0. `pick` is an address in the Cover Art Archive,
+/// "release#place" for a picture at Discogs, or "plain" for the label that the app prints itself; empty: by itself.
+/// `whole` is kept with the first side of a record: "yes", its pictures cover all of it, "no", they are labels in the
+/// middle; empty: as the pressing says.
+@derive(std.Json, Eq)
+pub struct Stamp { key: u64 = 0, press: str = "", side: u64 = 0, pick: str = "", whole: str = "" }
+
 /// Music from Spotify that was marked in the turntable or the CD player: an album, a playlist or a track by its number
 /// there.
 @derive(std.Json, Eq)
 pub struct Favorite { kind: str = "", id: str = "", name: str = "", artist: str = "", cover: str = "", secs: f64 = 0.0 }
+
+/// Which album at Spotify plays for a record at Discogs; without one there is none there. `hand`: somebody has said so.
+@derive(std.Json, Eq)
+pub struct Match { record: str = "", album: str = "", name: str = "", hand: bool = false, at: i64 = 0 }
+/// The window with all sleeves: its list ("played", "favorites", "records"), its order ("given", "artist", "name",
+/// "year"), view and design by their numbers, its place, and whether it was open.
+@derive(std.Json, Eq)
+pub struct Shelf { list: str = "played", order: str = "given", view: u64 = 0, design: u64 = 0, window: Vec<f64> = [], open: bool = false }
+
+/// The turntable on the whole screen: who turns it (see [[tt.Who]]), turns a minute, the background: 0 plain, 1 to 4 the
+/// designs of the window with all sleeves, 5 the cover of the record, 6 a picture of one's own; whether 5 is blurred, and 6.
+@derive(std.Json, Eq)
+pub struct Show { way: u64 = 2, tempo: f64 = 5.0, back: u64 = 1, soft: bool = true, soft_own: bool = false, own: bool = false }
 
 @derive(std.Json, Eq)
 pub struct Settings {
@@ -108,12 +133,21 @@ pub struct Settings {
     archive: bool = true,
     /// The versions of covers that were chosen by hand.
     covers: Vec<Pick> = [],
+    /// The pictures on the labels that were chosen by hand.
+    stamps: Vec<Stamp> = [],
     /// In the order in which the user has put them; `favorites_by`: "hand", "up" (A to Z) or "down".
     favorites: Vec<Favorite> = [], favorites_by: str = "hand",
+    shelf: Shelf = Shelf {},
+    show: Show = Show {},
+    /// The user's records at Discogs are shown, and their name there; empty: the owner of the key.
+    records: bool = false, discogs_name: str = "",
+    matches: Vec<Match> = [],
+    /// The music that was at the wall before what is there now, the newest first.
+    past: Vec<wall.Sleeve> = [],
 }
 
 /// This version, as the settings show it. The same stands in package.blood; tools/bundle.sh compares them.
-pub const VERSION: str = "1.0.0"
+pub const VERSION: str = "1.1.0"
 /// Where the source and the versions are on GitHub.
 pub const REPO: str = "Nachklang-io/kayato-stereo"
 

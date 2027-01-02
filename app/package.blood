@@ -1,7 +1,7 @@
 /// KAYATO Stereo System: a native hi-fi stack for macOS.
 Package {
     name: "kayato"
-    version: "1.0.0"
+    version: "1.1.0"
     src: "src"
     entry: "kayato.main"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
@@ -16,10 +16,10 @@ Package {
     ffi: Ffi {
         symbols: ["kayato_*"]
         macos: Link {
-            c_sources: ["host/mac/kayato_mac.m", "host/mac/kayato_setup.m", "host/mac/kayato_stage.m", "host/mac/kayato_wall.m"]
+            c_sources: ["host/mac/kayato_mac.m", "host/mac/kayato_setup.m", "host/mac/kayato_shelf.m", "host/mac/kayato_show.m", "host/mac/kayato_stage.m", "host/mac/kayato_wall.m"]
             include_dirs: ["host"]
             c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra"]
-            frameworks: ["AVFoundation", "AppKit", "AudioToolbox", "CoreAudio", "CoreFoundation", "CoreText", "Metal", "QuartzCore", "Security", "WebKit"]
+            frameworks: ["AVFoundation", "AppKit", "AudioToolbox", "CoreAudio", "CoreFoundation", "CoreText", "Metal", "QuartzCore", "Security", "UniformTypeIdentifiers", "WebKit"]
         }
         linux: Link {
             c_sources: ["host/linux/kayato_linux.c"]

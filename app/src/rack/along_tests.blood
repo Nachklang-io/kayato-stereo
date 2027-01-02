@@ -1,0 +1,117 @@
+/// Playing along with the turntable at Home Assistant.
+namespace rack
+
+priv fn there_now() -> tt.Seen {
+    tt.Seen { phase: .Lead, at: 0.0, stamp: 105.0, touch: 105.0, runs: true, motor: true, open: true, act_at: 10.0, side: 0, secs: 620.0, volume: 0.3, limit: 0.5, player: "p",
+        cuts: [(2.0, sound.Track { title: "One", secs: 300.0 }), (305.0, sound.Track { title: "Two", secs: 300.0 })],
+        record: .Some(tt.Laid { uri: "library://album/7", spotify: "abc", name: "N", artist: "A", cover: "http://h/api/kayato/cover/1a", sides: 4, labels: ["http://h/api/kayato/cover/2b", ""], dye: "Red", seed: 77 }) }
+}
+priv fn ready() -> Rack {
+    let (s, st) = new_stack()
+    s.receive(.Tt, lp(4))
+    let _ = run(mut s, mut st, 4.0)
+    s.set.home.along = true; s.options.has_token = true
+    s
+}
+/// Lets the clock run as the program does, with the helper's table beside it.
+priv fn go(mut s: Rack, mut d: home.Follow, secs: f32) { let t: f32 = 0.0; while t < secs { s.stepped += 0.033; s.dt = 0.033; update(mut s, .Tick); s.follow(mut d); t += 0.033 } }
+priv fn tells(mut d: home.Follow, h: tt.Seen) { d.seen = .Some(h.clone()); d.rev += 1 }
+
+test "the turntable follows the one at Home Assistant and comes back as it was" {
+    let s = ready()
+    let own = s.lying()
+    s.stepped = 50.0
+    let d = home.Follow { wire: .Open, ahead: 50.0, players: [("p", "Kitchen")] }
+    let h = there_now()
+    tells(mut d, h)
+    go(mut s, mut d, 0.1)
+    assert d.on && s.along.on && s.notice.contains("Kitchen") && s.tt.name() == "N · Side A" && s.tt.can_flip() && s.tt.m.way == .Lead
+    // what is kept is one's own
+    assert s.lying().name != "N" && s.lying() == own
+    go(mut s, mut d, 6.0)
+    let p = h.clone(); p.phase = .Play
+    tells(mut d, p)
+    go(mut s, mut d, 4.0)
+    assert s.tt.m.down && std.f32.abs(s.tt.m.at - (s.stepped + 50.0 - 105.0).to_f32()) < 0.05
+    // nothing is asked of Spotify for it
+    assert s.tt.song() is .None && s.wish(1.0) is .None
+    // the pictures and the pattern are those from there
+    let (seen, red) = (s.along_job(false), s.along_job(true))
+    assert seen is .Some(.Label { real, ready, dye, seed, .. }) && real == "http://h/api/kayato/cover/2b" && ready && dye == "Red" && seed == 77
+    assert red is .Some(.Label { real, .. }) && real.is_empty()
+    // the record is taken off there: the hand is seen, then the own one lies there again
+    let o = h.clone(); o.phase = .Rest; o.motor = false; o.runs = false; o.at = 0.0; o.act = .Off; o.act_at = s.stepped + 50.0
+    tells(mut d, o)
+    go(mut s, mut d, 0.5)
+    assert s.along.on && s.tt.m.act == .Off
+    let e = o.clone(); e.record = .None; e.act = .None
+    tells(mut d, e)
+    go(mut s, mut d, 0.2)
+    assert s.along.on
+    go(mut s, mut d, 6.0)
+    assert !s.along.on && s.along.own is .None && s.lying() == own && s.tt.m.at_rest() && s.tt.m.record == 30
+}
+test "hands steer the turntable there, and nothing here" {
+    let s = ready()
+    s.stepped = 50.0
+    let d = home.Follow { wire: .Open, ahead: 50.0 }
+    let h = there_now(); h.phase = .Play; h.stamp = 90.0; h.touch = 90.0
+    tells(mut d, h)
+    go(mut s, mut d, 1.0)
+    // who comes along late finds the needle where it is
+    assert s.along.on && std.f32.abs(s.tt.m.at - 11.0) < 0.1 && s.tt.m.down
+    d.hands = []
+    update(mut s, .Title { i: 1 })
+    press(mut s, "ttStart"); press(mut s, "ttCue"); press(mut s, "ttPrint"); press(mut s, "ttPlate")
+    update(mut s, .Pick { act: .Flip }); update(mut s, .Pick { act: .OtherRecord }); update(mut s, .Pick { act: .Louder { up: true } })
+    s.receive(.Tt, spotify.Media { kind: "album", id: "4x", ..album(3, 100.0) })
+    assert s.tt.m.open && !s.tt.m.cue_up && s.tt.name() == "N · Side A"
+    go(mut s, mut d, 0.05)
+    let all = std.text.join(d.hands, "\n")
+    for w in ["\"title\",\"value\":305", "\"start\"", "\"cue\",\"value\":true", "\"print\",\"value\":true", "\"lid\",\"value\":false", "\"turn\"", "\"side\",\"value\":2", "\"volume\",\"value\":0.35", "\"put\",\"value\":\"spotify://album/4x\""] { assert all.contains("\"what\":${w}") }
+    assert d.hands.len() == 9
+    // a hand leads the arm: it is not pulled out of it, and the place goes there
+    s.tt.m.take(); s.there("take")
+    s.tt.m.pull(scene.yaw_for(s.tt.m.radius_at(400.0)))
+    let x = h.clone(); x.phase = .Hand; x.runs = false
+    tells(mut d, x)
+    go(mut s, mut d, 1.0)
+    assert s.tt.m.hand
+    let to = s.tt.m.drop() ?? 0.0
+    assert std.f32.abs(to - 400.0) < 2.0
+    // back by hand, and it does not come again until the music there has ended
+    update(mut s, .Pick { act: .Leave })
+    assert !s.along.on && s.tt.name() != "N · Side A"
+    tells(mut d, h)
+    go(mut s, mut d, 5.0)
+    assert !s.along.on
+    let q = h.clone(); q.phase = .Rest
+    tells(mut d, q); go(mut s, mut d, 0.1)
+    tells(mut d, h); go(mut s, mut d, 0.1)
+    assert s.along.on
+}
+test "one's own music is not interrupted, and a lost line gives the turntable back" {
+    let s = ready()
+    s.stepped = 50.0
+    let d = home.Follow { wire: .Open, ahead: 50.0 }
+    s.tt.start()
+    go(mut s, mut d, 1.0)
+    tells(mut d, there_now())
+    go(mut s, mut d, 1.0)
+    assert !s.along.on
+    s.tt.start()
+    go(mut s, mut d, 8.0)
+    assert s.along.on
+    d.wire = .Lost
+    go(mut s, mut d, 20.0)
+    assert s.along.on
+    go(mut s, mut d, 12.0)
+    assert !s.along.on
+    d.wire = .Open
+    tells(mut d, there_now())
+    go(mut s, mut d, 5.0)
+    assert s.along.on
+    s.set.home.along = false
+    go(mut s, mut d, 0.1)
+    assert !d.on && !s.along.on
+}

@@ -5,8 +5,9 @@ namespace rack
 /// What lies in the units now.
 pub fn Rack.lying(s: Rack) -> setup.Media {
     let m = setup.Media {}
-    if s.tt.disc is .Some(d) {
-        m.name = d.name.clone(); m.artist = d.artist.clone(); m.cover = d.cover.clone(); m.size = d.size; m.rpm = f(d.rpm); m.back = s.tt.m.back; m.lp = d.lp; m.key = d.key; m.art = d.art.lasting()
+    let own = s.own_tt()
+    if own.disc is .Some(d) {
+        m.name = d.name.clone(); m.artist = d.artist.clone(); m.cover = d.cover.clone(); m.size = d.size; m.rpm = f(d.rpm); m.back = own.m.back; m.lp = d.lp; m.key = d.key; m.art = d.art.lasting()
         for i in 0..d.sides.len() { for c in d.sides[i].cuts { m.record.push(setup.Song { title: c.1.title.clone(), uri: c.1.uri.clone(), file: c.1.file.clone(), secs: c.1.secs, start: c.0, side: i }) } }
     }
     if s.cd.disc is .Some(d) {
@@ -76,6 +77,11 @@ pub fn Rack.refill(mut s: Rack, tracks: Vec<sound.Track>) {
             let r = d.clone()
             for i in 0..r.sides.len() { for j in 0..r.sides[i].cuts.len() { if r.sides[i].cuts[j].1.file == t.file { r.sides[i].cuts[j].1.clip = t.clip } } }
             s.tt.disc = .Some(move r)
+        }
+        if s.along.own is .Some(w) && w.disc is .Some(d) {
+            let (own, r) = (w.clone(), d.clone())
+            for i in 0..r.sides.len() { for j in 0..r.sides[i].cuts.len() { if r.sides[i].cuts[j].1.file == t.file { r.sides[i].cuts[j].1.clip = t.clip } } }
+            own.disc = .Some(move r); s.along.own = .Some(move own)
         }
         if s.cd.disc is .Some(d) {
             let r = d.clone()

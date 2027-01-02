@@ -1,0 +1,208 @@
+/// The picture on the label of the record, or on all of a picture disc: for each side one may be chosen by hand from all
+/// that the archives have of this pressing. The choice is kept for the album and its pressing.
+namespace rack
+
+/// The label that the app prints itself.
+const PLAIN: str = "plain"
+/// The front and the back of the sleeve, whichever pictures they are.
+const COVER: str = "cover"
+const BACK: str = "back"
+/// The most choices that are kept.
+const STAMPS: u64 = 5000
+
+/// What was chosen for a side of the record with this number; empty: nothing.
+pub fn Rack.stamp_of(s: Rack, key: u64, side: u64) -> str {
+    if key == 0 { return "" }
+    let press = s.picked(key)
+    for p in s.set.stamps { if p.key == key && p.side == side && p.press == press { return p.pick.clone() } }
+    ""
+}
+/// A choice at Discogs: the number of the release, and the place of the picture there.
+priv fn at_discogs(pick: str) -> Option<(str, u64)> {
+    let cut = std.text.find(pick, "#") ?? return .None
+    let no = "${pick[0..cut]}"
+    let place = std.num.parse_u64("${pick[cut + 1..pick.len()]}") catch { _ => return .None }
+    if archive.is_number(no) { .Some((no, place)) } else { .None }
+}
+/// Where the chosen picture is; none when it is not known yet or not there any more.
+priv fn Rack.find_stamp(s: Rack, pick: str) -> Option<str> {
+    if archive.is_address(pick) { return .Some(pick.clone()) }
+    let (no, place) = at_discogs(pick) ?? return .None
+    for o in s.shelf.opened { if o.discogs == no && place < o.own.len() { return .Some(o.own[place].clone()) } }
+    .None
+}
+/// What the archives know of a record, as long as real sleeves are switched on.
+priv fn Rack.found(s: Rack, d: tt.Record) -> archive.Art { if s.set.archive { d.art.clone() } else { archive.Art {} } }
+/// The front of the sleeve, else the service's cover; empty when there is neither.
+priv fn Rack.front_of(s: Rack, d: tt.Record) -> str { let at = s.found(d).front(); if at.is_empty() { d.cover.clone() } else { at } }
+/// The back of the sleeve; empty when nobody has it.
+priv fn Rack.back_of(s: Rack, d: tt.Record) -> str { let a = s.found(d); if a.back && a.pages.len() > 1 { a.pages[1].clone() } else { "" } }
+/// What a side wears without a choice. A record that was not pressed as a picture disc wears its sleeve when the picture
+/// shall cover all of it: the front, and the back behind it.
+priv fn Rack.auto_label(s: Rack, d: tt.Record, side: u64) -> str {
+    let own = s.found(d).label(side)
+    if !is_picture(s.look_of(d)) { return own }
+    if is_picture(s.found(d).dye(side / 2)) { return if own.is_empty() { s.front_of(d) } else { own } }
+    let back = if side % 2 == 1 { s.back_of(d) } else { "" }
+    if back.is_empty() { s.front_of(d) } else { back }
+}
+/// The address of the picture on a side of a record; empty when the app prints the label.
+pub fn Rack.label_at(mut s: Rack, d: tt.Record, side: u64) -> str {
+    let pick = s.stamp_of(d.key, side)
+    let whole = is_picture(s.look_of(d))
+    // no paper lies on a picture, so that nothing can be printed there
+    if pick.is_empty() || (pick == PLAIN && whole) { return s.auto_label(d, side) }
+    if pick == COVER { return s.front_of(d) }
+    let at: str = if !s.set.archive || pick == PLAIN { "" } else if pick == BACK { s.back_of(d) } else { s.find_stamp(pick) ?? "" }
+    // until Discogs has answered the record wears what was found by itself
+    if at.is_empty() && s.set.archive && at_discogs(pick) is .Some(x) { s.open_record(x.0) }
+    if pick == PLAIN { return "" }
+    if at.is_empty() { at = s.found(d).label(side) }
+    if at.is_empty() && whole { s.front_of(d) } else { at }
+}
+/// The pictures of a release at Discogs have come: a label that was chosen among them can be shown.
+fn Rack.stamps_came(mut s: Rack, no: str) {
+    if s.menu == .Labels { s.show_tiles() }
+    let worn = false
+    if s.tt.disc is .Some(d) { for p in s.set.stamps { if p.key == d.key && at_discogs(p.pick) is .Some(x) && x.0 == no { worn = true } } }
+    if worn { s.tt.changes += 1 }
+}
+/// All that can be chosen for the side in the panel, as it is kept: first "by itself" (empty), the printed one and the two
+/// sides of the sleeve, then what shows the record in the Cover Art Archive, then every picture of the pressing at Discogs.
+pub fn Rack.label_list(s: Rack) -> Vec<str> {
+    let out: Vec<str> = [""]
+    let .Some(d) = s.tt.disc else { return out }
+    if !is_picture(s.look_of(d)) { out.push("plain") }
+    if !s.front_of(d).is_empty() { out.push("cover") }
+    if !s.back_of(d).is_empty() { out.push("back") }
+    if !s.set.archive { return out }
+    for p in d.art.labels { if archive.is_address(p) && !out.contains(p) { out.push(p.clone()) } }
+    let from = s.origins(d.key)
+    for o in s.shelf.opened { if from.contains(o.id) { for p in o.media { if !out.contains(p) { out.push(p.clone()) } } } }
+    for o in s.shelf.opened { if from.contains(o.id) { for i in 0..o.own.len() { let p = "${o.discogs}#${i}"; if !out.contains(p) { out.push(p) } } } }
+    out
+}
+priv fn Rack.label_side(s: Rack) -> u64 { if s.tt.disc is .Some(d) { d.lp * 2 + s.versions.side } else { 0 } }
+/// The one of them that counts now. Pictures of the sleeve were once kept by their address.
+fn Rack.label_now(s: Rack, d: tt.Record, all: Vec<str>) -> str {
+    let now = s.stamp_of(d.key, s.label_side())
+    if now == PLAIN && !all.contains(now) { return "" }
+    if all.contains(now) || now.is_empty() { return now }
+    if now == s.front_of(d) { COVER } else if now == s.back_of(d) { BACK } else { now }
+}
+fn Rack.label_tile(s: Rack, i: u64) -> str {
+    let all = s.label_list()
+    if i >= all.len() { return "" }
+    if i == 0 { return if s.tt.disc is .Some(d) { s.auto_label(d, s.label_side()) } else { "" } }
+    if s.tt.disc is .Some(d) { if all[i] == COVER { return s.front_of(d) }; if all[i] == BACK { return s.back_of(d) } }
+    s.find_stamp(all[i]) ?? ""
+}
+/// Puts a picture on the label for good; the first one gives the choice back.
+fn Rack.take_label(mut s: Rack, i: u64) {
+    let all = s.label_list()
+    let .Some(d) = s.tt.disc else { return }
+    if i < all.len() { s.keep_stamp(d, s.label_side(), .Some(all[i].clone()), .None) }
+    s.tt.changes += 1
+    s.wake()
+}
+/// Keeps what was chosen for a side; `none` leaves that part as it was.
+fn Rack.keep_stamp(mut s: Rack, d: tt.Record, side: u64, pick: Option<str>, whole: Option<str>) {
+    if d.key == 0 { return }
+    let new = setup.Stamp { key: d.key, press: s.picked(d.key), side }
+    let rest: Vec<setup.Stamp> = []
+    for p in s.set.stamps { if p.key == new.key && p.side == side && p.press == new.press { new = p.clone() } else { rest.push(p.clone()) } }
+    if pick is .Some(x) { new.pick = x.clone() }
+    if whole is .Some(x) { new.whole = x.clone() }
+    if !new.pick.is_empty() || !new.whole.is_empty() { rest.push(move new) }
+    while rest.len() > STAMPS { let _ = rest.remove(0) catch { _ => break } }
+    s.set.stamps = move rest
+}
+/// Takes back that a picture covers records of this album.
+fn Rack.uncover(mut s: Rack, key: u64) {
+    let press = s.picked(key)
+    let rest: Vec<setup.Stamp> = []
+    for p in s.set.stamps {
+        let x = p.clone()
+        if p.key == key && p.press == press && p.whole == "yes" { x.whole = "" }
+        if !x.pick.is_empty() || !x.whole.is_empty() { rest.push(move x) }
+    }
+    s.set.stamps = move rest
+}
+priv fn is_picture(dye: str) -> bool { if vinyl.read(dye) is .Some(x) { x.look == .Picture } else { false } }
+/// How the record looks: the words for its vinyl, or those for a picture disc when the pictures shall cover all of it.
+pub fn Rack.look_of(s: Rack, d: tt.Record) -> str {
+    let dye = s.dye_of(d)
+    let press = s.picked(d.key)
+    for p in s.set.stamps { if d.key != 0 && p.key == d.key && p.side == d.lp * 2 && p.press == press {
+        if p.whole == "yes" { return vinyl.PICTURE }
+        if p.whole == "no" && is_picture(dye) { return "" }
+    } }
+    dye
+}
+/// The pictures cover all of the record, or are labels in its middle; what the pressing says needs no note.
+fn Rack.take_whole(mut s: Rack, on: bool) {
+    let .Some(d) = s.tt.disc else { return }
+    s.keep_stamp(d, d.lp * 2, .None, .Some(if on == is_picture(s.dye_of(d)) { "" } else if on { "yes" } else { "no" }))
+    s.tt.changes += 1
+    s.versions.page = 0
+    s.show_tiles() // what "by itself" means is another picture then
+    s.wake()
+}
+
+/// The panel: small pictures, the chosen one with a golden frame.
+priv fn labels_panel(mut v: ui.View<Msg>, s: Rack) {
+    let w = s.words
+    let q = s.versions
+    let .Some(d) = s.tt.disc else { return }
+    let all = s.label_list()
+    let now = s.label_now(d, all)
+    let n = s.pages_of_versions()
+    let gold = ui.Color.srgb(221, 184, 102, 1.0)
+    sheet(mut v, s, "${w.t("Picture on the label")}  ·  ${d.name}", 632.0, 3.0 * 168.0 + 98.0) { mut v, k =>
+        for row in 0..3u64 {
+            v.row_at("row", row, ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                for col in 0..4u64 {
+                    let slot = row * 4 + col
+                    let i = q.page * TILES + slot
+                    if i >= all.len() { continue }
+                    let on = all[i] == now
+                    let note: str = if i == 0 { w.t("Chosen automatically") } else if all[i] == PLAIN { w.t("Printed label") } else if all[i] == COVER { w.t("Front of the cover") } else if all[i] == BACK { w.t("Back of the cover") } else if archive.is_address(all[i]) { "Cover Art Archive" } else { "Discogs" }
+                    v.stack_at("tile", col, ui.Box { w: .Fixed { pt: 145.0 }, h: .Fixed { pt: 162.0 } }) { mut v =>
+                        let st = v.style(ui.Style { radius: 6.0, border_w: if on { 2.0 } else { 1.0 }, border: .Some(if on { gold } else { ui.Color.srgb(70, 70, 74, 1.0) }), bg: .Some(ui.Color.srgb(28, 28, 30, 1.0)), hover_bg: .Some(ui.Color.srgb(52, 52, 56, 1.0)), color: .Some(ui.Color.srgb(28, 28, 30, 0.0)) })
+                        v.button_box("b", "", .Fixed { pt: 145.0 }, .Fixed { pt: 162.0 }, st, .Version { act: .Stamp { i } })
+                        v.describe_click_label(note)
+                        let at = if slot < q.shown.len() { q.shown[slot].clone() } else { "" }
+                        if !at.is_empty() && q.here.contains(at) { front.at(mut v, 1.0, "p", 0, 12.0, 8.0, 120.0, 120.0) { mut v => v.image("i", ui.Size { w: 120.0, h: 120.0 }, q.tiles[slot]) } } else {
+                            front.plate(mut v, 1.0, "e", 0, 12.0, 8.0, 120.0, 120.0, ui.Style { bg: .Some(ui.Color.srgb(20, 20, 22, 1.0)) })
+                            front.write(mut v, 1.0, "et", 0, 12.0, 58.0, 120.0, 20.0, if i == 0 { "AUTO" } else if all[i] == PLAIN { "KAYATO" } else if at.is_empty() || q.lost.contains(at) { "–" } else { "…" }, 16.0, front.NARROW, ui.Color.srgb(150, 148, 142, 1.0), .Center)
+                        }
+                        front.write(mut v, 1.0, "n", 0, 4.0, 136.0, 137.0, 18.0, note, 12.0, front.NARROW, if on { gold } else { ui.Color.srgb(200, 198, 192, 1.0) }, .Center)
+                    }
+                }
+            }
+        }
+        let whole = is_picture(s.look_of(d))
+        v.row("where", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, gap: 8.0, align: .Center }) { mut v =>
+            v.button_box("middle", w.t("Only in the middle"), .Fixed { pt: 190.0 }, .Fixed { pt: 30.0 }, if whole { k.key } else { k.chosen }, .Version { act: .Whole { on: false } })
+            v.button_box("whole", w.t("On the whole record"), .Fixed { pt: 190.0 }, .Fixed { pt: 30.0 }, if whole { k.chosen } else { k.key }, .Version { act: .Whole { on: true } })
+        }
+        v.row("foot", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, gap: 8.0, align: .Center }) { mut v =>
+            v.button_box("front", "${w.t("Side")} ${d.letter(false)}", .Fixed { pt: 74.0 }, .Fixed { pt: 30.0 }, if q.side == 0 { k.chosen } else { k.key }, .Version { act: .Side { i: 0 } })
+            if s.tt.can_flip() { v.button_box("back", "${w.t("Side")} ${d.letter(true)}", .Fixed { pt: 74.0 }, .Fixed { pt: 30.0 }, if q.side == 1 { k.chosen } else { k.key }, .Version { act: .Side { i: 1 } }) }
+            let theirs = false
+            let real = false
+            for p in all { if at_discogs(p) is .Some(_) { theirs = true; real = true } else if archive.is_address(p) { real = true } }
+            if theirs { v.button_box("source", DISCOGS, .Fixed { pt: 176.0 }, .Fixed { pt: 30.0 }, k.key, .Version { act: .Source }) }
+            if s.is_looking(d.key) { v.text_box("wait", w.t("Looking for pictures…"), .Hug, .Hug, k.quiet) } else if !real { v.text_box("none", w.t("No picture of the label was found"), .Hug, .Hug, k.quiet) }
+            v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+            if n > 1 {
+                v.button_box("less", "◀", .Fixed { pt: 34.0 }, .Fixed { pt: 30.0 }, k.key, .Version { act: .Page { on: false } })
+                v.text_box("page", "${q.page + 1}/${n}", .Hug, .Hug, k.quiet)
+                v.button_box("more", "▶", .Fixed { pt: 34.0 }, .Fixed { pt: 30.0 }, k.key, .Version { act: .Page { on: true } })
+            }
+            v.button_box("ok", w.t("Done"), .Fixed { pt: 80.0 }, .Fixed { pt: 30.0 }, k.key, .CloseMenu)
+        }
+    }
+}
+/// For pictures without a screen: the panel, although no record was put on by a hand; `say`: "whole" covers all of it.
+pub fn Rack.labels_for_picture(mut s: Rack, say: str) { if s.tt.disc.is_none() && !s.wall.is_empty() { s.tt.disc = .Some(tt.Record { name: "T", key: s.wall[0].key(), sides: [tt.Side {}, tt.Side {}], art: s.wall[0].art.clone() }); s.tt.m.record = 30 }; s.version(.Labels); if say == "whole" { s.version(.Whole { on: true }) } }

@@ -1,0 +1,191 @@
+/// The window with all sleeves: its lists, and records of the collection that are put on.
+namespace rack
+
+priv fn own(id: str, name: str, artist: str, year: u64, disc: bool = false) -> archive.Owned { archive.Owned { id: id.clone(), name: name.clone(), artist: artist.clone(), year, pic: "https://i.discogs.com/${id}.jpg", kind: if disc { .Disc } else { .Vinyl } } }
+priv fn with_records() -> (Rack, archive.Stock) {
+    let s = Rack.new()
+    s.dt = 0.032
+    s.set.records = true; s.music.signed_in = true
+    s.shelf_act(.Open); s.shelf_act(.List { i: 2 })
+    let d = archive.Stock.new()
+    d.list = [own("5", "Zoo", "The Animals", 1965), own("6", "Abc", "Zed", 1980), own("7", "Mm", "Über", 1970), own("8", "Disc", "Bee", 1990, true)]
+    d.rev = 1; d.came = 100
+    s.shelf_stock(mut d)
+    s.shelf_step()
+    (move s, move d)
+}
+priv fn names(s: Rack) -> str { let out = ""; for i in s.shelf.row { out.push(s.shelf.items[i].name); out.push(" ") }; out }
+
+test "the collection is read only while somebody sees it, and goes when it is switched off" {
+    let (s, d) = with_records()
+    assert d.on && s.shelf.items.len() == 4 && names(s) == "Zoo Abc Mm Disc "
+    s.shelf_act(.Close); s.shelf_stock(mut d)
+    assert !d.on
+    s.shelf_act(.Open); s.option(.Records); s.shelf_step()
+    assert s.shelf_lists().len() == 2 && s.shelf_list() == 0 && s.shelf.items.is_empty()
+    s.shelf_stock(mut d)
+    assert !d.on
+}
+test "sleeves are ordered as in a shop, and found by any of their words" {
+    let (s, _) = with_records()
+    s.shelf_act(.Order { i: 1 }); s.shelf_step()
+    assert names(s) == "Zoo Disc Mm Abc "
+    s.shelf_act(.Order { i: 2 }); s.shelf_step()
+    assert names(s) == "Abc Disc Mm Zoo "
+    s.shelf_act(.Order { i: 3 }); s.shelf_step()
+    assert names(s) == "Zoo Mm Abc Disc "
+    // the same one stays in front
+    s.shelf_act(.Step { by: 2 })
+    assert s.shelf_item() is .Some(x) && x.name == "Abc"
+    s.shelf_act(.Order { i: 2 }); s.shelf_step()
+    assert s.shelf.front == 0
+    s.shelf.words.set("uber 1970"); s.shelf_step()
+    assert names(s) == "Mm "
+    s.shelf_act(.Clear); s.shelf_step()
+    s.shelf_act(.Letter { part: 13.5 / 27.0 })
+    assert s.shelf_item() is .Some(y) && y.name == "Mm"
+}
+priv fn entry(id: str, name: str, artist: str, year: u64) -> spotify.Entry { spotify.Entry { kind: .Album, id: id.clone(), name: name.clone(), artist: artist.clone(), year } }
+test "a record is put on as the pressing that stands there" {
+    let (s, _) = with_records()
+    s.shelf_act(.Put)
+    assert s.music.asks.len() == 1 && s.shelf.putting == "5"
+    let .Match { o, words } = s.music.asks[0] else { assert false; return }
+    assert o.name == "Zoo" && words.is_empty()
+    let m = spotify.match_of(o, [entry("old", "Zoo (Remastered)", "The Animals", 1965), entry("far", "Zoo", "The Animals", 1999), entry("yes", "Zoo", "The Animals", 1966), entry("no", "Zoo", "Somebody", 1965)])
+    s.music.asks = []
+    s.told_match(m)
+    assert s.album_of("5") == .Some("yes")
+    let .Fetch { entry: e, unit } = s.music.asks[0] else { assert false; return }
+    assert e.id == "yes" && unit == .Tt
+    let media = album(10, 200.0)
+    media.kind = "album"; media.id = "yes"
+    s.music.coming = false
+    s.receive(.Tt, media)
+    assert s.wall[0].art.pick == "5" && s.picked(s.wall[0].key()) == "5"
+    assert s.art_asks[0].pick == "5"
+    // another album that comes the usual way gets no pressing
+    media.id = "other"
+    s.receive(.Tt, media)
+    assert s.wall[0].art.pick == ""
+}
+test "who is not sure asks once, and what is not at Spotify stays to look at" {
+    let (s, _) = with_records()
+    s.shelf_act(.Put)
+    let o = s.shelf.records[0].clone()
+    s.told_match(spotify.match_of(o, [entry("a", "Zoo", "The Beasts", 1970), entry("b", "Zoo", "Others", 1965)]))
+    assert s.shelf.panel == "5" && s.shelf.unsure[0].list.len() == 2 && s.album_of("5") is .None
+    s.music.asks = []
+    s.shelf_act(.Take { i: 0 })
+    assert s.album_of("5") == .Some("a") && s.shelf.panel == "" && s.music.asks.len() == 1
+    s.music.asks = []; s.music.coming = false
+    s.shelf_act(.Step { by: 1 }); s.shelf_act(.Put)
+    s.music.asks = []
+    s.told_match(spotify.Matched { id: "6" })
+    assert s.album_of("6") == .Some("") && s.music.asks.is_empty()
+    s.shelf_act(.Put)
+    assert s.music.asks.is_empty() && s.shelf_words().1.contains("not at Spotify")
+    // a week later it may be there
+    s.shelf.time += 700000
+    assert s.album_of("6") is .None && s.album_of("5") == .Some("a")
+    // no answer is no answer
+    s.told_match(spotify.Matched { id: "7", failed: true })
+    assert s.album_of("7") is .None
+}
+test "a CD of the collection goes into the open tray" {
+    let (s, _) = with_records()
+    s.set.matches = [setup.Match { record: "8", album: "cd", name: "Disc" }]
+    s.shelf_act(.Step { by: 3 }); s.shelf_act(.Put)
+    let .Fetch { unit, .. } = s.music.asks[0] else { assert false; return }
+    assert unit == .Cd && s.cd.open
+}
+test "the pictures of a record on the whole screen, first those of Discogs, then those of the archive" {
+    let (s, _) = with_records()
+    let key = record_key("5")
+    s.shelf_act(.Full)
+    assert s.shelf.opens == ["5"]
+    assert s.big_page() is .Some((at, what)) && at == "https://i.discogs.com/5.jpg" && what.contains(DISCOGS)
+    s.told_opened(archive.Opened { id: "5", pages: ["https://i.discogs.com/5.jpg", "https://i.discogs.com/5b.jpg"], titles: [archive.Cut { side: "A1", name: "One", secs: 65.0 }] })
+    s.touch_wall(4, key)
+    assert s.big_page() is .Some((at2, _)) && at2 == "https://i.discogs.com/5b.jpg"
+    let caa = "https://coverartarchive.org/release/x/1-1200.jpg"
+    s.told_opened(archive.Opened { id: "5", pages: [caa.clone(), "https://coverartarchive.org/release/x/2-1200.jpg"] })
+    assert s.big_page() is .Some((at3, w3)) && archive.original(at3) == "https://coverartarchive.org/release/x/2.jpg" && !w3.contains(DISCOGS)
+    assert s.credit() == .Some("https://www.discogs.com/release/5")
+    s.touch_wall(6, 0)
+    assert s.big is .None
+}
+test "in the flow the back of a sleeve shows its titles" {
+    let (s, _) = with_records()
+    s.shelf_act(.View); s.shelf_act(.View)
+    s.shelf_act(.Turn)
+    assert !s.shelf.turned
+    s.told_opened(archive.Opened { id: "5", pages: [], titles: [archive.Cut { side: "A1", name: "One", secs: 65.0 }] })
+    assert s.shelf.turned
+    s.shelf_act(.Turn)
+    assert !s.shelf.turned
+    // elsewhere it goes through its pictures; this one has no other
+    s.shelf_act(.View); s.shelf_act(.Turn)
+    assert s.shelf.page == 0 && !s.shelf.turned
+}
+test "view, design, list and matches outlast a restart; the collection itself is not written" {
+    let (s, _) = with_records()
+    s.shelf_act(.View); s.shelf_act(.Design); s.shelf_act(.Order { i: 1 })
+    s.set.matches = [setup.Match { record: "8", album: "cd", name: "Name" }]
+    let text = std.json.encode(s.keep())
+    assert !text.contains("Animals") && !text.contains("i.discogs.com")
+    let t = Rack.new()
+    t.take_over(std.json.decode<setup.Settings>(text)?)
+    assert t.set.shelf.view == 1 && t.set.shelf.design == 1 && t.set.shelf.order == "artist" && t.shelf.open && t.shelf_list() == 2 && t.album_of("8") == .Some("cd")
+}
+test "what leaves the wall is still among the music played lately" {
+    let s = Rack.new()
+    for i in 0..15u64 { s.chose(wall.Sleeve { name: "N${i}", kind: "album", id: "${i}", ..wall.Sleeve.new(.Album) }) }
+    s.shelf_act(.Open); s.shelf_step()
+    assert s.shelf.items.len() == 15 && s.shelf.items[0].name == "N14" && s.shelf.items[14].name == "N0"
+    // the newest comes to the front
+    s.shelf_act(.Step { by: 5 })
+    s.chose(wall.Sleeve { name: "N0", kind: "album", id: "0", ..wall.Sleeve.new(.Album) }); s.shelf_step()
+    assert s.shelf.items.len() == 15 && s.shelf.front == 0 && s.shelf_item() is .Some(x) && x.name == "N0"
+}
+test "a thousand records are sorted at once" {
+    let (s, d) = with_records()
+    d.list = []
+    for i in 0..1000u64 { d.list.push(own("${i + 1}", "Name ${i * 7919 % 1000}", "Artist ${i * 31 % 97}", 1950 + i % 70)) }
+    d.rev += 1
+    s.shelf_stock(mut d)
+    s.shelf_act(.Order { i: 1 }); s.shelf_step()
+    assert s.shelf.row.len() == 1000
+    for i in 1..1000u64 { assert s.shelf.items[s.shelf.row[i - 1]].by_artist <= s.shelf.items[s.shelf.row[i]].by_artist }
+}
+
+test "shown for a picture" {
+    let s = Rack.new()
+    s.show_shelf("0,0,1,0")
+    assert s.set.shelf.list == "records"
+    assert s.shelf_list() == 2
+    assert s.shelf.items.len() == 40
+    assert s.shelf.row.len() == 40
+    let (a, b) = s.shelf_words()
+    assert a.starts_with("Record number")
+    assert !b.is_empty()
+}
+test "up and down go through the versions of the same picture, left and right to the next one" {
+    let (s, _) = with_records()
+    let key = record_key("5")
+    let (f1, f2, b1, d) = ("https://coverartarchive.org/release/x/1-1200.jpg", "https://coverartarchive.org/release/x/2-1200.jpg", "https://coverartarchive.org/release/x/3-1200.jpg", "https://i.discogs.com/5.jpg")
+    s.shelf_act(.Full)
+    assert s.faces() == [d.clone()] && s.page_words().contains("\nDiscogs\n\n")
+    s.touch_wall(9, 0); assert s.face == 0
+    s.told_opened(archive.Opened { id: "5", pages: [f1.clone(), b1.clone()], fronts: [f1.clone(), f2.clone(), d.clone()], backs: [b1.clone()] })
+    assert s.faces() == [f1.clone(), f2.clone(), d.clone()]
+    assert s.page_words().contains("\nCover Art Archive\nVersion 1 of 3\npixels\nThe original is")
+    s.touch_wall(9, 0); s.touch_wall(9, 0); s.touch_wall(9, 0)
+    assert s.face == 2 && s.big_page() is .Some((at, what)) && at == d && what.contains(DISCOGS) && what.contains("3/3")
+    assert s.page_words().ends_with("pixels\n\n")
+    s.touch_wall(10, 0); assert s.face == 1
+    s.touch_wall(4, 0)
+    assert s.face == 0 && s.faces() == [b1]
+    s.touch_wall(6, 0)
+    assert s.faces().is_empty() && s.page_words().is_empty()
+}

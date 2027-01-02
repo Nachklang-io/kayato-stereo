@@ -2,6 +2,7 @@
 // floor and leans back against the wall. Core Animation does the perspective and all movement.
 #import <AppKit/AppKit.h>
 #import <CoreText/CoreText.h>
+#import <ImageIO/ImageIO.h>
 #import <QuartzCore/QuartzCore.h>
 #include "../kayato_host.h"
 
@@ -365,40 +366,159 @@ static void menu_open(NSPoint at, uint64_t key, bool front) {
     [w makeFirstResponder:m];
 }
 
-// ---- one picture on the whole screen
+// ---- one picture on the whole screen. It can be enlarged down to the small print; while all of it is seen, a stroke to
+// the side turns to the next one.
 @interface KayatoPage : NSView
 @property CALayer *picture;
 @property CATextLayer *words;
+@property CALayer *panel; // what the (i) button tells
+@property CATextLayer *button;
+@property NSArray<NSString *> *told; // the lines of kayato_page_show
+@property CGSize whole; // the dots of the picture as it was scanned; 0 = not known yet
+@property bool lost; // the original does not come
+@property uint64_t number;
+@property CGSize size; // of the picture, in its own points
+@property double zoom; // 1 = all of it is seen
+@property CGPoint off; // how far its middle is moved
 @end
 static KayatoOver *g_page;
+static int g_way; // to which side the picture is turned: the next one comes from there; 2 and -2 for another version, from below and above
+static bool g_told; // the panel of the (i) button is open, and stays so for the next pictures
 static void page_shut(void) { if (!g_page) return; NSWindow *w = g_page; g_page = nil; [w orderOut:nil]; did(6, 0); }
 static void left(NSWindow *w) { if (w == g_menu) menu_shut(); else if (w == g_page) page_shut(); }
-@implementation KayatoPage
+static void page_turn(int way) { g_way = way; did(way > 0 ? 4 : 5, 0); }
+static void page_version(int way) { g_way = 2 * way; did(way > 0 ? 9 : 10, 0); }
+@implementation KayatoPage {
+    CGPoint _from, _was; // where the hand took the picture, and where that was then
+    bool _far, _turned;
+    double _slid, _rose;
+    int _axis; // the stroke goes 1 sideways, 2 up or down
+    NSInteger _clicks; // tells whether the click that waits is still the last one
+}
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { (void)e; return YES; }
-- (void)mouseDown:(NSEvent *)e { (void)e; }
-// a click at the right edge turns to the next picture, at the left edge to the one before, between them it shuts the page
+- (CGRect)room { return CGRectMake(0, 34, self.bounds.size.width, self.bounds.size.height - 44); }
+- (double)fit { CGRect r = self.room; return MIN(r.size.width / MAX(1, self.size.width), r.size.height / MAX(1, self.size.height)); }
+// The most: two points of the screen for one of the picture, and at least four times all of it.
+- (double)most { return MIN(24, MAX(4, 2 / MAX(0.01, self.fit * self.window.backingScaleFactor))); }
+- (CGRect)knob { return CGRectMake(self.bounds.size.width - 40, 6, 24, 24); }
+// Writes what is known of the picture into the panel.
+- (void)tell {
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    NSString *(^line)(NSUInteger) = ^NSString *(NSUInteger i) { return i < self.told.count ? self.told[i] : @""; };
+    bool own = !line(4).length; // what is seen is the original
+    CGSize s = own || self.lost ? (own && self.whole.width > 0 ? self.whole : self.size) : self.whole;
+    if (self.lost) [out addObject:line(5)];
+    [out addObject:s.width > 0 ? [NSString stringWithFormat:@"%.0f × %.0f %@", s.width, s.height, line(3)] : line(4)];
+    for (NSUInteger i = 1; i < 3; i++) if (line(i).length) [out addObject:line(i)];
+    NSAttributedString *t = [[NSAttributedString alloc] initWithString:[out componentsJoinedByString:@"\n"]
+        attributes:@{ NSFontAttributeName: [NSFont monospacedDigitSystemFontOfSize:14 weight:NSFontWeightRegular], NSForegroundColorAttributeName: NSColor.whiteColor }];
+    NSSize k = [t boundingRectWithSize:NSMakeSize(600, 400) options:NSStringDrawingUsesLineFragmentOrigin context:nil].size;
+    [CATransaction begin];
+    CATransaction.disableActions = YES;
+    CATextLayer *in = (CATextLayer *)self.panel.sublayers.firstObject;
+    in.string = t;
+    in.frame = CGRectMake(14, 10, ceil(k.width) + 4, ceil(k.height) + 2);
+    self.panel.frame = CGRectMake(self.bounds.size.width - 16 - in.frame.size.width - 28, 40, in.frame.size.width + 28, in.frame.size.height + 20);
+    self.panel.hidden = !g_told;
+    self.button.backgroundColor = [NSColor colorWithWhite:1 alpha:g_told ? 0.34 : 0.14].CGColor;
+    [CATransaction commit];
+}
+- (void)lay:(bool)softly {
+    CGRect r = self.room;
+    double k = self.fit, w = self.size.width * k, h = self.size.height * k;
+    double sx = MAX(0, (w * self.zoom - r.size.width) / 2), sy = MAX(0, (h * self.zoom - r.size.height) / 2);
+    if (self.zoom > 1) self.off = CGPointMake(MAX(-sx, MIN(sx, self.off.x)), MAX(-sy, MIN(sy, self.off.y)));
+    [CATransaction begin];
+    CATransaction.disableActions = !softly;
+    if (softly) CATransaction.animationDuration = 0.22;
+    self.picture.bounds = CGRectMake(0, 0, w * self.zoom, h * self.zoom);
+    self.picture.position = CGPointMake(r.origin.x + r.size.width / 2 + self.off.x, r.origin.y + r.size.height / 2 + self.off.y);
+    self.words.opacity = self.zoom > 1.01 ? 0 : 1;
+    [CATransaction commit];
+}
+// Enlarges so that the point under the hand stays where it is.
+- (void)zoom:(double)to at:(NSPoint)p softly:(bool)softly {
+    CGRect r = self.room;
+    double z = MAX(1, MIN(self.most, to)), k = z / self.zoom, x = p.x - r.origin.x - r.size.width / 2, y = p.y - r.origin.y - r.size.height / 2;
+    self.off = z <= 1.01 ? CGPointMake(0, 0) : CGPointMake(x - (x - self.off.x) * k, y - (y - self.off.y) * k);
+    self.zoom = z <= 1.01 ? 1 : z;
+    [self lay:softly];
+}
+- (NSPoint)at:(NSEvent *)e { return [self convertPoint:e.locationInWindow fromView:nil]; }
+- (void)mouseDown:(NSEvent *)e { _from = [self at:e]; _was = self.off; _far = false; _axis = 0; _clicks++; }
+- (void)mouseDragged:(NSEvent *)e {
+    NSPoint p = [self at:e];
+    if (!_far && hypot(p.x - _from.x, p.y - _from.y) < 6) return;
+    _far = true;
+    double x = p.x - _from.x, y = p.y - _from.y;
+    if (!_axis) _axis = fabs(y) > fabs(x) ? 2 : 1;
+    self.off = self.zoom > 1 ? CGPointMake(_was.x + x, _was.y + y) : _axis == 2 ? CGPointMake(0, y) : CGPointMake(x, 0);
+    [self lay:false];
+}
+// A click at the right edge turns to the next picture, at the left edge to the one before, between them it shuts the page
+// unless a second one follows: that enlarges.
 - (void)mouseUp:(NSEvent *)e {
-    NSPoint at = [self convertPoint:e.locationInWindow fromView:nil];
+    NSPoint at = [self at:e];
+    if (_far) {
+        if (self.zoom > 1) return;
+        double x = self.off.x, y = self.off.y;
+        self.off = CGPointMake(0, 0);
+        if (fabs(x) > 70) page_turn(x < 0 ? 1 : -1);
+        else if (fabs(y) > 70) page_version(y > 0 ? 1 : -1);
+        [self lay:true];
+        return;
+    }
+    if (CGRectContainsPoint(CGRectInset(self.knob, -8, -6), at) || (g_told && CGRectContainsPoint(self.panel.frame, at))) { g_told = !g_told; [self tell]; return; }
+    if (e.clickCount == 2) { [self zoom:self.zoom > 1 ? 1 : MIN(self.most, MAX(2.5, 1 / MAX(0.01, self.fit * self.window.backingScaleFactor))) at:at softly:true]; return; }
+    if (e.clickCount > 2 || self.zoom > 1) return;
     CGFloat x = at.x / self.bounds.size.width;
     if (at.y < 34) { did(7, 0); return; } // the line below the picture
-    if (x > 0.8) did(4, 0);
-    else if (x < 0.2) did(5, 0);
-    else if (e.clickCount <= 1) page_shut(); // not the second click on the menu's line
+    if (x > 0.8 || x < 0.2) { page_turn(x > 0.8 ? 1 : -1); return; }
+    NSInteger mine = _clicks;
+    __weak KayatoPage *me = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(NSEvent.doubleClickInterval * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        KayatoPage *v = me;
+        if (v && v->_clicks == mine && g_page.contentView == v) page_shut();
+    });
 }
 - (void)rightMouseDown:(NSEvent *)e { (void)e; page_shut(); }
+- (void)magnifyWithEvent:(NSEvent *)e { [self zoom:self.zoom * (1 + e.magnification) at:[self at:e] softly:false]; }
+// The wheel of a mouse enlarges. Two fingers move the enlarged picture, or turn the page; up and down they change the version.
+- (void)scrollWheel:(NSEvent *)e {
+    if (!e.hasPreciseScrollingDeltas) { if (e.scrollingDeltaY != 0) [self zoom:self.zoom * (e.scrollingDeltaY > 0 ? 1.25 : 0.8) at:[self at:e] softly:true]; return; }
+    if (self.zoom > 1) { self.off = CGPointMake(self.off.x + e.scrollingDeltaX, self.off.y - e.scrollingDeltaY); [self lay:false]; return; }
+    if (e.momentumPhase != NSEventPhaseNone) return; // the hand has let go
+    if (e.phase == NSEventPhaseBegan || e.phase == NSEventPhaseMayBegin) { _slid = _rose = 0; _axis = 0; _turned = false; }
+    _slid += e.scrollingDeltaX;
+    _rose -= e.scrollingDeltaY;
+    if (!_axis && hypot(_slid, _rose) > 6) _axis = fabs(_rose) > fabs(_slid) ? 2 : 1;
+    bool over = e.phase == NSEventPhaseEnded || e.phase == NSEventPhaseCancelled;
+    if (!_turned && _axis == 1 && fabs(_slid) > 90) { _turned = true; page_turn(_slid < 0 ? 1 : -1); }
+    if (!_turned && _axis == 2 && fabs(_rose) > 90) { _turned = true; page_version(_rose > 0 ? 1 : -1); }
+    self.off = over || _turned || !_axis ? CGPointMake(0, 0) : _axis == 2 ? CGPointMake(0, _rose) : CGPointMake(_slid, 0);
+    [self lay:over || _turned];
+}
 - (void)keyDown:(NSEvent *)e {
+    NSPoint mid = NSMakePoint(NSMidX(self.bounds), NSMidY(self.bounds));
+    NSString *k = e.charactersIgnoringModifiers;
     if (e.keyCode == 53) page_shut();
-    else if (e.keyCode == 124 || e.keyCode == 125 || e.keyCode == 49) did(4, 0);
-    else if (e.keyCode == 123 || e.keyCode == 126) did(5, 0);
+    else if ([k isEqualToString:@"+"] || [k isEqualToString:@"="]) [self zoom:self.zoom * 1.5 at:mid softly:true];
+    else if ([k isEqualToString:@"-"]) [self zoom:self.zoom / 1.5 at:mid softly:true];
+    else if ([k isEqualToString:@"0"]) [self zoom:1 at:mid softly:true];
+    else if ([k.lowercaseString isEqualToString:@"i"]) { g_told = !g_told; [self tell]; }
+    else if (e.keyCode == 124 || e.keyCode == 49) page_turn(1);
+    else if (e.keyCode == 123) page_turn(-1);
+    else if (e.keyCode == 125) page_version(1);
+    else if (e.keyCode == 126) page_version(-1);
 }
 @end
-void kayato_page_show(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h, const uint8_t *words, size_t words_len) {
+void kayato_page_show(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h, const uint8_t *words, size_t words_len, uint64_t number) {
     if (!w || !h || len < (size_t)w * h * 4) return;
     for (size_t i = 0; i < g_did_n; i++) if (g_did[i].kind == 6) return; // shut while the picture was on its way
     @autoreleasepool {
         if (!g_page) {
-            NSScreen *on = kayato_main_window().screen ?: NSScreen.mainScreen;
+            NSScreen *on = (NSApp.keyWindow ?: kayato_main_window()).screen ?: NSScreen.mainScreen;
             g_page = [[KayatoOver alloc] initWithContentRect:on.frame styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
             g_page.releasedWhenClosed = NO;
             g_page.backgroundColor = NSColor.blackColor;
@@ -408,12 +528,12 @@ void kayato_page_show(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h, c
             NSRect all = NSMakeRect(0, 0, on.frame.size.width, on.frame.size.height);
             KayatoPage *v = [[KayatoPage alloc] initWithFrame:all];
             v.wantsLayer = YES;
+            v.layer.masksToBounds = YES;
             v.picture = [CALayer layer];
-            v.picture.frame = NSMakeRect(0, 34, all.size.width, all.size.height - 44);
-            v.picture.contentsGravity = kCAGravityResizeAspect;
+            v.picture.contentsGravity = kCAGravityResize;
             v.picture.minificationFilter = kCAFilterTrilinear;
             v.words = [CATextLayer layer];
-            v.words.frame = NSMakeRect(20, 8, all.size.width - 40, 20);
+            v.words.frame = NSMakeRect(60, 8, all.size.width - 120, 20);
             v.words.fontSize = 13;
             v.words.font = (__bridge CFTypeRef)[NSFont systemFontOfSize:13];
             v.words.alignmentMode = kCAAlignmentCenter;
@@ -422,7 +542,23 @@ void kayato_page_show(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h, c
             v.words.contentsScale = on.backingScaleFactor;
             [v.layer addSublayer:v.picture];
             [v.layer addSublayer:v.words];
+            v.button = [CATextLayer layer];
+            v.button.frame = v.knob;
+            v.button.cornerRadius = 12;
+            v.button.string = [[NSAttributedString alloc] initWithString:@"i" attributes:@{ NSFontAttributeName: [NSFont fontWithName:@"Georgia-BoldItalic" size:16] ?: [NSFont boldSystemFontOfSize:16], NSForegroundColorAttributeName: NSColor.whiteColor }];
+            v.button.alignmentMode = kCAAlignmentCenter;
+            v.button.contentsScale = on.backingScaleFactor;
+            [v.layer addSublayer:v.button];
+            v.panel = [CALayer layer];
+            v.panel.backgroundColor = [NSColor colorWithWhite:0.1 alpha:0.86].CGColor;
+            v.panel.cornerRadius = 10;
+            CATextLayer *in = [CATextLayer layer];
+            in.contentsScale = on.backingScaleFactor;
+            in.alignmentMode = kCAAlignmentRight;
+            [v.panel addSublayer:in];
+            [v.layer addSublayer:v.panel];
             g_page.contentView = v;
+            g_way = 0;
             [NSApp activateIgnoringOtherApps:YES];
             [g_page makeKeyAndOrderFront:nil];
             [g_page makeFirstResponder:v];
@@ -432,10 +568,78 @@ void kayato_page_show(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h, c
         [CATransaction begin];
         CATransaction.disableActions = YES;
         v.picture.contents = CFBridgingRelease(img);
-        v.words.string = text(words, words_len);
+        v.told = [text(words, words_len) componentsSeparatedByString:@"\n"];
+        v.words.string = v.told.firstObject;
+        v.number = number;
+        v.whole = CGSizeMake(0, 0);
+        v.lost = false;
+        v.size = CGSizeMake(w, h);
+        v.zoom = 1;
+        v.off = CGPointMake(0, 0);
+        [v lay:false];
+        [v tell];
+        if (g_way && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+            CATransition *t = [CATransition animation];
+            t.type = kCATransitionPush;
+            t.subtype = g_way == 2 ? kCATransitionFromBottom : g_way == -2 ? kCATransitionFromTop : g_way > 0 ? kCATransitionFromRight : kCATransitionFromLeft;
+            t.duration = 0.28;
+            t.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.2 :0.8 :0.2 :1];
+            [v.picture addAnimation:t forKey:@"turn"];
+        }
+        g_way = 0;
         [CATransaction commit];
     }
 }
+void kayato_page_tell(uint64_t number, const uint8_t *words, size_t len) {
+    KayatoPage *v = (KayatoPage *)g_page.contentView;
+    if (!v || v.number != number) return;
+    v.told = [text(words, len) componentsSeparatedByString:@"\n"];
+    [CATransaction begin];
+    CATransaction.disableActions = YES;
+    v.words.string = v.told.firstObject;
+    [CATransaction commit];
+    [v tell];
+}
+// The original does not come, or is no picture.
+static void page_lost(uint64_t number) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        KayatoPage *v = (KayatoPage *)g_page.contentView;
+        if (v && v.number == number) { v.lost = true; [v tell]; }
+    });
+}
+void kayato_page_fine(uint64_t number, const uint8_t *file, size_t len) {
+    if (!len) { page_lost(number); return; }
+    @autoreleasepool {
+        CGImageSourceRef from = CGImageSourceCreateWithData((__bridge CFDataRef)[NSData dataWithBytes:file length:len], NULL);
+        if (!from) { page_lost(number); return; }
+        // the size of the file, which may be larger than what is decoded of it
+        NSDictionary *about = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(from, 0, NULL));
+        CGSize whole = CGSizeMake([about[(__bridge id)kCGImagePropertyPixelWidth] doubleValue], [about[(__bridge id)kCGImagePropertyPixelHeight] doubleValue]);
+        if ([about[(__bridge id)kCGImagePropertyOrientation] doubleValue] >= 5) whole = CGSizeMake(whole.height, whole.width); // it lies on its side
+        // more than this is not seen, and a hundred megabytes are enough for one picture
+        CGImageRef img = CGImageSourceCreateThumbnailAtIndex(from, 0, (__bridge CFDictionaryRef)@{
+            (__bridge id)kCGImageSourceCreateThumbnailFromImageAlways: @YES, (__bridge id)kCGImageSourceCreateThumbnailWithTransform: @YES,
+            (__bridge id)kCGImageSourceShouldCacheImmediately: @YES, (__bridge id)kCGImageSourceThumbnailMaxPixelSize: @5000 });
+        CFRelease(from);
+        if (!img) { page_lost(number); return; }
+        CGSize size = CGSizeMake(CGImageGetWidth(img), CGImageGetHeight(img));
+        id pic = CFBridgingRelease(img);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            KayatoPage *v = (KayatoPage *)g_page.contentView;
+            if (!v || v.number != number) return;
+            v.whole = whole.width > 0 ? whole : size;
+            [v tell];
+            if (size.width * size.height <= v.size.width * v.size.height) return;
+            [CATransaction begin];
+            CATransaction.disableActions = YES;
+            v.picture.contents = pic;
+            v.size = size; // the same place on the screen, for the size only counts through its shape
+            [v lay:false];
+            [CATransaction commit];
+        });
+    }
+}
+double kayato_page_zoom(void) { return g_page ? ((KayatoPage *)g_page.contentView).zoom : 0; }
 
 void kayato_wall_credit(const uint8_t *t, size_t len) {
     if (!g_room) return;

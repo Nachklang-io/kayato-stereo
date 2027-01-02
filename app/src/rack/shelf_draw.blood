@@ -1,0 +1,170 @@
+/// What stands around the scene in the window with all sleeves: lists above it; below it the names, search, order, letters
+/// and keys. The colours belong to the design, as in card/src/scene.ts of KAYATO for Home Assistant.
+namespace rack
+
+/// Colours as red, green, blue: the strip above, what is below, writing, quieter writing, keys, the chosen key and its writing.
+struct Tone { top: [u8; 3], floor: [u8; 3], ink: [u8; 3], dim: [u8; 3], key: [u8; 3], main: [[u8; 3]; 2], on: [u8; 3] }
+const TONES: [Tone; 4] = [
+    Tone { top: [21, 21, 23], floor: [12, 12, 14], ink: [242, 234, 216], dim: [163, 157, 144], key: [45, 45, 49], main: [[232, 198, 124], [185, 143, 60]], on: [23, 19, 10] },
+    Tone { top: [53, 39, 31], floor: [42, 30, 23], ink: [251, 241, 226], dim: [205, 185, 163], key: [90, 68, 54], main: [[237, 195, 135], [199, 143, 77]], on: [42, 24, 8] },
+    Tone { top: [190, 180, 164], floor: [205, 191, 169], ink: [44, 33, 25], dim: [87, 74, 60], key: [239, 231, 218], main: [[127, 81, 51], [90, 53, 32]], on: [255, 246, 234] },
+    Tone { top: [196, 201, 208], floor: [195, 202, 211], ink: [29, 36, 44], dim: [71, 81, 93], key: [255, 255, 255], main: [[57, 67, 79], [31, 38, 46]], on: [255, 255, 255] },
+]
+priv fn of(c: [u8; 3], a: f32 = 1.0) -> ui.Color { ui.Color.srgb(c[0], c[1], c[2], a) }
+const VIEW_NAMES: [str; 3] = ["Stand", "Carousel", "Album flow"]
+const DESIGN_NAMES: [str; 4] = ["Black and gold", "Record shop", "Walnut", "Light acrylic"]
+
+/// What is written below the scene: name, the line under it, and whether that is trouble.
+pub fn Rack.shelf_words(s: Rack) -> (str, str) {
+    let w = s.words
+    let list = s.shelf_list()
+    let .Some(x) = s.shelf_item() else {
+        if !s.shelf.words.value.is_empty() && !s.shelf.items.is_empty() { return (w.t("Nothing found"), "") }
+        if list == 2 {
+            if s.shelf.busy { return (w.t("Reading the collection at Discogs …"), "") }
+            if !s.shelf.trouble.is_empty() { return (w.t(s.shelf.trouble), if s.shelf.trouble == "Discogs does not answer" { "" } else { w.t("Key and user name are in the settings under Covers.") }) }
+            return (w.t("No records or CDs in the collection yet"), "")
+        }
+        if list == 3 { return (w.t("No albums at Home Assistant"), "") }
+        return if list == 1 { (w.t("No favorites here yet: the heart beside an entry adds it."), "") } else { (w.t("Nothing played yet"), "") }
+    }
+    let line: Vec<str> = [x.artist.clone()]
+    if x.year > 0 { line.push("${x.year}") }
+    if x.disc { line.push("CD") }
+    if !x.note.is_empty() { line.push(x.note.clone()) }
+    let n = s.shelf_pages(x).len()
+    if s.shelf.page > 0 { line.push("${w.t("Picture")} ${s.shelf.page + 1}/${n}") }
+    if x.by_match() { if s.album_of(x.id) is .Some(a) && a.is_empty() { line.push(w.t("not at Spotify, only to look at")) } }
+    (x.name.clone(), archive.noted(line))
+}
+
+/// The window's own three buttons lie at the left of the top row.
+const LIGHTS: f32 = 84.0
+pub fn draw_shelf(s: Rack, mut v: ui.View<Msg>) {
+    let w = s.words
+    let c = s.set.shelf
+    let t = TONES[c.design % 4]
+    let (wide, high) = (v.width(), v.height())
+    let (top, tall) = s.shelf_room()
+    let list = s.shelf_list()
+    let front_ = s.shelf_item()
+    let line = ui.Font { face: front.NARROW, size_pt: 15.0, align: .Center }
+    let key = v.style(ui.Style { radius: 7.0, color: .Some(of(t.ink)), bg: .Some(of(t.key)), font: line })
+    let main_ = v.style(ui.Style { radius: 7.0, color: .Some(of(t.on)), gradient: .Some(ui.Gradient { from: of(t.main[0]), to: of(t.main[1]), vertical: true }), font: ui.Font { face: front.NARROW, size_pt: 16.0, align: .Center } })
+    let off = v.style(ui.Style { radius: 7.0, color: .Some(of(t.dim, 0.6)), bg: .Some(of(t.key, 0.5)), font: line })
+    let plain_ = v.style(ui.Style { radius: 7.0, color: .Some(of(t.dim)), bg: .Some(of(t.top, 0.0)), hover_bg: .Some(of(t.key, 0.5)), font: line })
+    let quiet = v.style(ui.Style { color: .Some(of(t.dim)), font: ui.Font { face: front.NARROW, size_pt: 13.0 } })
+    let name = v.style(ui.Style { color: .Some(of(t.ink)), font: ui.Font { face: front.NARROW, size_pt: 18.0 } })
+    let field = v.style(ui.Style { radius: 7.0, border_w: 1.0, border: .Some(of(t.dim, 0.5)), color: .Some(of(t.ink)), bg: .Some(of(t.key)), font: ui.Font { face: front.NARROW, size_pt: 15.0 } })
+    v.stack("shelf", ui.Box { style: v.style(ui.Style { bg: .Some(of(t.floor)) }), w: .Fill, h: .Fill }) { mut v =>
+        // the lists
+        front.plate(mut v, 1.0, "top", 0, 0.0, 0.0, wide, top, ui.Style { bg: .Some(of(t.top)) })
+        let lists = s.shelf_lists()
+        let each = std.num.min(220.0, (wide - LIGHTS - 8.0) / lists.len().to_f32())
+        for n in 0..lists.len() {
+            let i = lists[n]
+            front.at(mut v, 1.0, "list", i, LIGHTS + n.to_f32() * each, 6.0, each - 6.0, 34.0) { mut v =>
+                v.button_box("b", w.t(LIST_NAMES[i]), .Fill, .Fill, if i == list { main_ } else { plain_ }, .Shelf { act: .List { i } })
+            }
+        }
+        if !s.shelf.panel.is_empty() { front.at(mut v, 1.0, "panel", 0, 0.0, top, wide, tall) { mut v => match_panel(mut v, s, key, main_, quiet, name, field, tall) } }
+        // what stands in front
+        let y = top + tall
+        let (title, below) = s.shelf_words()
+        let buttons: f32 = if front_ is .Some(_) { 330.0 } else { 0.0 }
+        front.at(mut v, 1.0, "name", 0, 14.0, y + 7.0, wide - 28.0 - buttons, 23.0) { mut v => v.text_box("t", title, .Fill, .Fixed { pt: 23.0 }, name) }
+        front.at(mut v, 1.0, "line", 0, 14.0, y + 31.0, wide - 28.0 - buttons, 18.0) { mut v => v.text_box("t", if s.notice.is_empty() { below } else { s.notice.clone() }, .Fill, .Fixed { pt: 18.0 }, quiet) }
+        if front_ is .Some(x) {
+            front.at(mut v, 1.0, "keys", 0, wide - buttons - 8.0, y + 9.0, buttons, 38.0) { mut v => v.row("r", ui.Box { w: .Fill, h: .Fill, gap: 6.0, justify: .End }) { mut v =>
+                if x.by_match() { v.button_box("match", w.t("Match"), .Fixed { pt: 96.0 }, .Fill, key, .Shelf { act: .Match }) }
+                if s.shelf_heart(x) is .Some(on) {
+                    v.button_box("heart", if on { "♥" } else { "♡" }, .Fixed { pt: 40.0 }, .Fill, key, .Shelf { act: .Heart })
+                    v.describe_click_label(w.t(if on { "remove from the favorites" } else { "add to the favorites" }))
+                }
+                let none = x.by_match() && (s.album_of(x.id) ?? "x").is_empty()
+                v.button_box("put", w.t(if s.music.coming || s.shelf.putting == x.id && !x.id.is_empty() { "Loading…" } else if x.disc { "Insert" } else { "Put on" }), .Fixed { pt: 130.0 }, .Fill, if none { off } else { main_ }, .Shelf { act: .Put })
+            } }
+        }
+        y += 56.0
+        if s.shelf.items.len() >= MANY {
+            front.at(mut v, 1.0, "find", 0, 14.0, y, wide - 28.0, 36.0) { mut v => v.row("r", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }) { mut v =>
+                v.text_field("words", w.t("Find in this list"), s.shelf.words, ui.FieldSpec { h: .Fixed { pt: 34.0 }, style: field }, |move c| .Shelf { act: .Words { change: move c } })
+                if !s.shelf.words.value.is_empty() { v.button_box("clear", "×", .Fixed { pt: 36.0 }, .Fixed { pt: 34.0 }, key, .Shelf { act: .Clear }); v.describe_click_label(w.t("Clear the search")) }
+                let names = [w.t(["Newest first", "My order", "Added last", "Added last"][list]), w.t("Artist"), w.t("Title"), w.t("Year")]
+                for i in 0..4u64 { v.button_box("order${i}", names[i], .Fixed { pt: if i == 0 { 116.0 } else { 74.0 } }, .Fixed { pt: 34.0 }, if ORDERS[i] == c.order { main_ } else { key }, .Shelf { act: .Order { i } }) }
+            } }
+            y += 42.0
+        }
+        if s.shelf_has_letters() {
+            let has: [bool; 27] = [false; 27]
+            for i in 0..s.shelf.row.len() { has[s.letter_at(i)] = true }
+            let cell = (wide - 28.0) / 27.0
+            let now: u64 = if s.shelf.front < s.shelf.row.len() { s.letter_at(s.shelf.front) } else { 99 }
+            for i in 0..27u64 {
+                let ink = v.style(ui.Style { color: .Some(if i == now { of(t.main[if c.design % 4 < 2 { 0 } else { 1 }]) } else { of(t.ink, if has[i] { 1.0 } else { 0.35 }) }), font: ui.Font { face: front.STRONG, size_pt: 14.0, align: .Center } })
+                front.at(mut v, 1.0, "abc", i, 14.0 + i.to_f32() * cell, y + 3.0, cell, 20.0) { mut v => v.text_box("t", "${ABC[i..i + 1]}", .Fill, .Fill, ink) }
+            }
+            front.at(mut v, 1.0, "strip", 0, 14.0, y, wide - 28.0, 26.0) { mut v =>
+                v.rect("r", ui.Box { w: .Fill, h: .Fill })
+                v.on_drag() { e => if e.kind == .Start || e.kind == .Move { .Some(.Shelf { act: .Letter { part: e.ratio_x() } }) } else { .None } }
+                v.describe_click_label(w.t("Jump to a letter"))
+            }
+            y += 28.0
+        }
+        // view, design, how far along the row, the whole screen
+        front.at(mut v, 1.0, "view", 0, 14.0, y + 3.0, 150.0, 36.0) { mut v => v.button_box("b", w.t(VIEW_NAMES[c.view % 3]), .Fill, .Fill, key, .Shelf { act: .View }); v.describe_click_label("${w.t("View")}: ${w.t(VIEW_NAMES[c.view % 3])}") }
+        front.at(mut v, 1.0, "design", 0, 170.0, y + 3.0, 150.0, 36.0) { mut v => v.button_box("b", w.t(DESIGN_NAMES[c.design % 4]), .Fill, .Fill, key, .Shelf { act: .Design }); v.describe_click_label("${w.t("Design")}: ${w.t(DESIGN_NAMES[c.design % 4])}") }
+        let (x0, long) = (338.0f32, wide - 338.0 - 142.0)
+        let n = s.shelf.row.len()
+        let part: f32 = if n > 1 { s.shelf.front.to_f32() / (n - 1).to_f32() } else { 0.0 }
+        front.plate(mut v, 1.0, "rail", 0, x0, y + 19.0, long, 4.0, ui.Style { radius: 2.0, bg: .Some(of(t.dim, 0.4)) })
+        front.plate(mut v, 1.0, "way", 0, x0, y + 19.0, std.num.max(4.0, long * part), 4.0, ui.Style { radius: 2.0, bg: .Some(of(t.main[1])) })
+        front.plate(mut v, 1.0, "knob", 0, x0 + (long - 16.0) * part, y + 13.0, 16.0, 16.0, ui.Style { radius: 8.0, bg: .Some(of(t.main[1])) })
+        front.at(mut v, 1.0, "slide", 0, x0, y + 4.0, long, 34.0) { mut v =>
+            v.rect("r", ui.Box { w: .Fill, h: .Fill })
+            v.on_drag() { e => if e.kind == .Start || e.kind == .Move { .Some(.Shelf { act: .To { part: std.num.clamp(e.ratio_x(), 0.0, 1.0) } }) } else { .None } }
+            v.describe_click_label(w.t("Leaf through"))
+        }
+        front.at(mut v, 1.0, "full", 0, wide - 132.0, y + 3.0, 118.0, 36.0) { mut v => v.button_box("b", w.t("Full screen"), .Fill, .Fill, key, .Shelf { act: .Full }) }
+        y += 46.0
+        front.at(mut v, 1.0, "count", 0, 14.0, y + 3.0, 150.0, 18.0) { mut v => v.text_box("t", if n == 0 { "" } else { "${s.shelf.front + 1} / ${n}" }, .Fill, .Fixed { pt: 18.0 }, quiet) }
+        if list == 3 {
+            let link = v.style(ui.Style { color: .Some(of(t.dim)), bg: .Some(of(t.floor, 0.0)), radius: 5.0, hover_bg: .Some(of(t.key, 0.5)), font: ui.Font { face: front.NARROW, size_pt: 13.0 } })
+            if front_ is .Some(x) && archive.is_number(x.discogs) { front.at(mut v, 1.0, "source", 0, 170.0, y, 210.0, 24.0) { mut v => v.button_box("b", DISCOGS, .Fill, .Fill, link, .Shelf { act: .Source }) } }
+            front.at(mut v, 1.0, "again", 0, wide - 132.0, y, 118.0, 24.0) { mut v => v.button_box("b", w.t("Read again"), .Fill, .Fill, link, .Shelf { act: .Renew }) }
+        }
+        if list == 2 {
+            let link = v.style(ui.Style { color: .Some(of(t.dim)), bg: .Some(of(t.floor, 0.0)), radius: 5.0, hover_bg: .Some(of(t.key, 0.5)), font: ui.Font { face: front.NARROW, size_pt: 13.0 } })
+            front.at(mut v, 1.0, "source", 0, 170.0, y, 210.0, 24.0) { mut v => v.button_box("b", DISCOGS, .Fill, .Fill, link, .Shelf { act: .Source }) }
+            let say = if s.shelf.busy { w.t("reading …") } else if !s.shelf.trouble.is_empty() { w.t(s.shelf.trouble) } else if s.shelf.came > 0 && s.shelf.time - s.shelf.came < 60 { w.t("read just now") } else if s.shelf.came > 0 { w.fill("read {n} minutes ago", "n", "${std.num.max(0, s.shelf.time - s.shelf.came) / 60}") } else { "" }
+            front.at(mut v, 1.0, "when", 0, 390.0, y + 3.0, std.num.max(40.0, wide - 390.0 - 142.0), 18.0) { mut v => v.text_box("t", say, .Fill, .Fixed { pt: 18.0 }, quiet) }
+            front.at(mut v, 1.0, "again", 0, wide - 132.0, y, 118.0, 24.0) { mut v => v.button_box("b", w.t("Read again"), .Fill, .Fill, link, .Shelf { act: .Renew }) }
+        }
+    }
+}
+/// Which album at Spotify plays for a record.
+priv fn match_panel(mut v: ui.View<Msg>, s: Rack, key: ui.StyleId, main_: ui.StyleId, quiet: ui.StyleId, name: ui.StyleId, field: ui.StyleId, tall: f32) {
+    let w = s.words
+    let id = s.shelf.panel
+    v.col("match", ui.Box { style: v.style(ui.Style { pad: ui.Insets { left: 24.0, right: 24.0, top: 16.0, bottom: 10.0, specified: true } }), w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+        let what = if s.record(id) is .Some(x) { "${x.artist} – ${x.name}" } else { "" }
+        v.text_box("what", w.t("Which album at Spotify is it?"), .Fill, .Hug, name)
+        v.text_box("record", what, .Fill, .Hug, quiet)
+        v.row("find", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            v.text_field("words", w.t("Search Spotify"), s.shelf.match_words, ui.FieldSpec { h: .Fixed { pt: 34.0 }, style: field }, |move c| .Shelf { act: .MatchWords { change: move c } })
+            v.on_key(.Enter, ui.Mods {}, .Shelf { act: .MatchSearch })
+            v.button_box("go", w.t("Search"), .Fixed { pt: 90.0 }, .Fixed { pt: 34.0 }, key, .Shelf { act: .MatchSearch })
+        }
+        v.scroll("list", ui.Box { w: .Fill, h: .Fixed { pt: std.num.max(60.0, tall - 190.0) } }) { mut v => v.col("lines", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            for u in s.shelf.unsure { if u.id == id { for i in 0..u.list.len() {
+                let e = u.list[i]
+                v.button_box("take${i}", "${e.name}  ·  ${e.sub}", .Fill, .Fixed { pt: 34.0 }, key, .Shelf { act: .Take { i } })
+            } } }
+            if s.shelf.looking == id { v.text_box("busy", w.t("Asking Spotify…"), .Fill, .Hug, quiet) }
+        } }
+        v.row("end", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            v.button_box("none", w.t("None of these"), .Fixed { pt: 160.0 }, .Fixed { pt: 34.0 }, key, .Shelf { act: .None_ })
+            v.button_box("shut", w.t("Close"), .Fixed { pt: 120.0 }, .Fixed { pt: 34.0 }, main_, .Shelf { act: .Shut })
+        }
+    }
+}

@@ -80,11 +80,11 @@ int main(int argc, char **argv) {
     std::vector<float4> u(ROWS); memcpy(u.data(), look.data(), ROWS * 16);
     int scale = 2, W = (int)u[SIZE].x, H = (int)u[SIZE].y; // twice as fine, then brought together
     u[RIGHT].w *= scale; u[UP].w *= scale; u[AHEAD].w *= scale; W *= scale; H *= scale; u[SIZE].x = W; u[SIZE].y = H;
-    Image art = image(dir, "label"), sticker = image(dir, "sticker"), strip = image(dir, "strip"), badge = image(dir, "badge"), ink = image(dir, "ink");
+    Image art = image(dir, "label"), sticker = image(dir, "sticker"), strip = image(dir, "strip"), badge = image(dir, "badge"), ink = image(dir, "ink"), back = image(dir, "back");
     std::vector<T> all; Map map{2048, std::vector<float>(2048 * 2048, 1)};
-    for (int part = 0; part < 5; part++) {
+    for (int part = 0; part < 6; part++) {
         auto v = numbers(dir + "/mesh" + std::to_string(part) + ".f32");
-        const float4 *k = &u[PARTS + part * 4];
+        const float4 *k = &u[part < 5 ? PARTS + part * 4 : LID];
         auto turned = [&](float3 d) { return k[1].xyz * d.x + k[2].xyz * d.y + k[3].xyz * d.z; };
         for (size_t i = 0; i + 24 <= v.size(); i += 24) {
             T t; t.part = part; P sh[3];
@@ -116,17 +116,17 @@ int main(int argc, char **argv) {
                 fill(t.c, W, y, y + 1, [&](int X, int, float a, float e, float g) { if (X == x) { b[0] = a * t.c[0].q; b[1] = e * t.c[1].q; b[2] = g * t.c[2].q; } });
                 float s = b[0] + b[1] + b[2]; for (float &e : b) e /= s;
                 float3 l = t.l[0] * b[0] + t.l[1] * b[1] + t.l[2] * b[2], n = normalize(t.n[0] * b[0] + t.n[1] * b[1] + t.n[2] * b[2]);
-                const float4 *k = &u[PARTS + t.part * 4]; float3 p = k[0].xyz + k[1].xyz * l.x + k[2].xyz * l.y + k[3].xyz * l.z;
+                const float4 *k = &u[t.part < 5 ? PARTS + t.part * 4 : LID]; float3 p = k[0].xyz + k[1].xyz * l.x + k[2].xyz * l.y + k[3].xyz * l.z;
                 float light = reach(u.data(), map, p + n * 0.7f, hash2(x, y));
                 float hides = u[SUN].w > 1.5f && u[SUN].w < 2.5f && (t.skin == Vinyl || t.skin == VinylUnder) ? stain(u.data(), ink, l, t.skin == VinylUnder).w : 1;
                 if (hides == 1 || far > 1e8f) far = length(p - u[EYE].xyz);
-                return F4(colour(u.data(), t.skin, p, n, see, l, light, art, art, sticker, strip, ink, ink), hides);
+                return F4(colour(u.data(), t.skin, p, n, see, l, light, art, art, sticker, strip, ink, ink, back), hides);
             };
             if (who[at] >= 0) { c = lit(who[at]); if (c.w < 1 && below[at] >= 0) { float f = far; c = c + lit(below[at]) * (1 - c.w); far = f; } }
             float hit[5]; int o[5] = {0, 1, 2, 3, 4};
-            for (int i = 0; i < 5; i++) { const float4 *q = &u[PANES + i * 4]; float d = dot(see, q[3].xyz); hit[i] = -1; if (fabsf(d) < 1e-6f) continue; float t = dot(q[0].xyz - u[EYE].xyz, q[3].xyz) / d; float3 f = u[EYE].xyz + see * t - q[0].xyz; float a = dot(f, q[1].xyz), b = dot(f, q[2].xyz); if (t < far && a >= 0 && a <= q[0].w && b >= 0 && b <= q[1].w) hit[i] = t; }
+            for (int i = 0; i < 5; i++) { const float4 *q = &u[PANES + i * 4]; float d = dot(see, q[3].xyz); hit[i] = -1; if (fabsf(d) < 1e-6f) continue; float t = dot(q[0].xyz - u[EYE].xyz, q[3].xyz) / d; float3 f = u[EYE].xyz + see * t - q[0].xyz; float a = dot(f, q[1].xyz), b = dot(f, q[2].xyz); if (t < far && a >= b * q[2].w && a <= q[0].w - b * q[3].w && b >= 0 && b <= q[1].w) hit[i] = t; }
             std::sort(o, o + 5, [&](int a, int b) { return hit[a] > hit[b]; });
-            for (int i : o) if (hit[i] > 0) { float4 g = pane(u.data(), i, u[EYE].xyz + see * hit[i], see, badge, art, ink); c = g + c * (1 - g.w); }
+            for (int i : o) if (hit[i] > 0) { float4 g = pane(u.data(), i, u[EYE].xyz + see * hit[i], see, badge, art, ink, back); c = g + c * (1 - g.w); }
             out[y * W + x] = c;
         }
     } };

@@ -132,7 +132,7 @@ pub fn Loops.use(mut l: Loops, name: str, artist: str, kind: str, move songs: Ve
     l.go(idx)
 }
 /// Files have been read. Those from last time take their old places and wait for PLAY.
-pub fn Loops.loaded(mut l: Loops, tracks: Vec<sound.Track>) {
+pub fn Loops.loaded(mut l: Loops, tracks: Vec<sound.Track>, name: str = "", artist: str = "") {
     if l.waiting && l.m.kind == "files" {
         l.waiting = false
         for t in tracks { for i in 0..l.m.songs.len() { if l.m.songs[i].file == t.file { l.m.songs[i].clip = t.clip; l.m.songs[i].secs = t.secs } } }
@@ -140,7 +140,7 @@ pub fn Loops.loaded(mut l: Loops, tracks: Vec<sound.Track>) {
     }
     let songs: Vec<Song> = []
     for t in tracks { songs.push(Song { title: t.title.clone(), secs: t.secs, file: t.file.clone(), clip: t.clip }) }
-    l.use("MY FILES", "", "files", move songs)
+    l.use(if name.is_empty() { "MY FILES" } else { name }, artist, "files", move songs)
 }
 /// The decoded sounds that are still needed.
 pub fn Loops.holds(l: Loops, mut used: Set<u64>) { for s in l.m.songs { if s.clip != 0 { used.insert(s.clip) } }; if l.clip != 0 { let _ = used.insert(l.clip) } }

@@ -1,0 +1,42 @@
+/// Somebody's own files: what the loader has read goes into its unit, with the names and the picture from their tags.
+namespace rack
+
+fn Rack.take_files(mut s: Rack, g: sound.Got) {
+    let unit = g.unit
+    if g.tracks.is_empty() { s.tell(s.words.t("None of these files can be played")); if unit == .Cd { s.cd.put([]) }; s.shut_after(unit); return }
+    if g.short { s.tell(s.words.t("Only the first files were taken, more do not fit into the memory")) }
+    if unit == .Lt { s.loops.loaded(g.tracks, g.name, g.artist); return }
+    // while the turntable shows the record at Home Assistant, a hand cannot lay a file on it there
+    if unit == .Tt && s.along.on { s.tell(s.words.t("Home Assistant did not do that")); return }
+    let name = if g.name.is_empty() { g.tracks[0].title.clone() } else { g.name.clone() }
+    let r = tt.Record.own(name, g.tracks, g.sides)
+    let form: wall.Form = if unit == .Tt && r.size == 30 { .Album } else { form_of(unit, g.tracks.len()) }
+    s.chose(wall.Sleeve { name: name.clone(), artist: g.artist.clone(), cover: g.cover.clone(), kind: "files", files: g.files.clone(), ..wall.Sleeve.new(form) })
+    let x = s.wall[0].clone()
+    match unit {
+        .Tt => {
+            r.artist = g.artist.clone(); r.cover = g.cover.clone(); r.key = x.key(); r.art = x.art.clone()
+            if s.set.archive && !x.art.sides.is_empty() { let _ = r.share_out(x.art.sides) }
+            s.tt.lay(move r)
+        },
+        .Cd => s.cd.put(g.tracks.clone(), name, x.key(), if s.set.archive { x.art.label(0) } else { "" }, g.artist),
+        .Deck => {
+            if g.tracks.len() == 1 { s.deck.put_file(g.tracks[0]) } else {
+                let c = deck.Cassette.mix(name, g.tracks)
+                for i in 0..c.a.len() { c.a[i].dolby = s.deck.dolby }
+                s.deck.put(move c)
+            }
+        },
+        _ => {},
+    }
+    let songs: Vec<archive.Song> = []
+    if unit == .Tt { for t in g.tracks { songs.push(archive.Song { uri: t.file.clone(), name: name_alone(t.title), secs: t.secs }) } }
+    if !x.art.settled() { s.ask_art(x, "", move songs, archive.Art {}) }
+    s.shut_after(unit)
+}
+/// The titles of files that lie in a unit, for the back of their sleeve.
+fn Rack.file_titles(s: Rack, key: u64) -> Vec<sound.Track> {
+    if s.own_tt().disc is .Some(d) && d.key == key { return d.stock.clone() }
+    if s.cd.disc is .Some(d) && d.key == key { return d.tracks.clone() }
+    []
+}

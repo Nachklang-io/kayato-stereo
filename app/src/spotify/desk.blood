@@ -15,6 +15,12 @@ pub enum Ask {
     Like { uri: str, on: bool }
     Speakers
     Choose { speaker: Speaker }
+    /// Which album a record is; with `words` those that a hand looks for.
+    Match { o: archive.Owned, words: str }
+    /// The cover of a favorite that was marked without one.
+    Cover { kind: Kind, id: str }
+    /// The titles of an album, a playlist or a track, to be read on the back of its sleeve.
+    Titles { entry: Entry }
 }
 
 /// The table between the window and Spotify's helper.
@@ -27,6 +33,10 @@ pub struct Desk {
     /// Music that was fetched, for its unit.
     media: Vec<(front.Unit, Media)> = [],
     facts: Vec<Facts> = [],
+    matched: Vec<Matched> = [],
+    titles: Vec<(str, Media)> = [],
+    /// Covers by kind and number.
+    covers: Vec<(Kind, str, str)> = [],
     busy: bool = false,
     has_client: bool = false,
     signed_in: bool = false,
@@ -211,6 +221,18 @@ priv fn Helper.list(mut h: Helper, path0: str, kind: Kind, most: u64) -> Vec<Ent
     out
 }
 
+/// Services know artist and title together; a title alone finds what the artist is written differently for.
+priv fn Helper.match_up(mut h: Helper, o: archive.Owned, words: str) -> Matched needs { host.Sys, std.sys.Clock, std.sys.Fs } fails { Trouble } {
+    if !words.is_empty() { return Matched { id: o.id.clone(), list: h.list("/search?type=album&limit=10&market=from_token&q=${escape(words)}", .Album, 20)?, by_hand: true } }
+    let found: Vec<Entry> = []
+    for q in ["${o.first()} ${archive.bare(o.name)}", archive.bare(o.name)] {
+        let more = h.list("/search?type=album&limit=10&market=from_token&q=${escape(q)}", .Album, 10)?
+        for e in more { let there = false; for f in found { if f.id == e.id { there = true } }; if !there { found.push(e.clone()) } }
+        let m = match_of(o, found)
+        if m.sure.is_some() { return m }
+    }
+    match_of(o, found)
+}
 priv fn Helper.serve(mut h: Helper, move ask: Ask, desk: std.sync.Shared<std.sync.Mutex<Desk>>) needs { host.Sys, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random } fails { Trouble } {
     match move ask {
         .SignIn { client } => { if !client.is_empty() { h.keep.client = move client; h.save() }; h.sign_in(desk)? },
@@ -235,6 +257,18 @@ priv fn Helper.serve(mut h: Helper, move ask: Ask, desk: std.sync.Shared<std.syn
             h.serve(.About { uri }, desk)?
         },
         .Speakers => { let text = h.api("GET", "/me/player/devices")?; let list = read_speakers(text) catch { _ => [] }; std.sync.Shared.with_mutex(desk) { mut d => d.speakers = move list; d.listed += 1 } },
+        .Match { o, words } => {
+            let m = h.match_up(o, words) catch { e => { std.sync.Shared.with_mutex(desk) { mut d => d.matched.push(Matched { id: o.id.clone(), failed: true }) }; fail e } }
+            std.sync.Shared.with_mutex(desk) { mut d => d.matched.push(move m) }
+        },
+        .Titles { entry } => { let m = h.fetch(entry) catch { _ => Media { name: "" } }; std.sync.Shared.with_mutex(desk) { mut d => d.titles.push((entry.id.clone(), move m)) } },
+        .Cover { kind, id } => {
+            if id.is_empty() { return }
+            let at = match kind { .Album => "albums", .Track => "tracks", _ => "playlists" }
+            let text = h.api("GET", "/${at}/${escape(id)}${if kind == .Playlist { "?fields=images" } else { "" }}") catch { _ => return }
+            let cover = read_cover(text) catch { _ => "" }
+            if !cover.is_empty() { std.sync.Shared.with_mutex(desk) { mut d => d.covers.push((kind, id.clone(), cover.clone())) } }
+        },
         .Choose { speaker } => { h.speaker_id = speaker.id.clone(); h.keep.speaker_id = speaker.id.clone(); h.keep.speaker = speaker.name.clone(); h.save(); h.pilot = Pilot {} },
     }
 }
