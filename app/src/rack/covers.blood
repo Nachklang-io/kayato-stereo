@@ -46,7 +46,7 @@ pub fn Rack.repaint(mut s: Rack) { s.paints.asked = [0; 10] }
 /// The number that the pattern of coloured vinyl is made from: the same in every KAYATO app.
 fn Rack.pattern_of(s: Rack, d: tt.Record) -> u64 {
     let name = "${d.key}"
-    if s.sleeve_of(d.key) is .Some(x) && !x.id.is_empty() { name = x.id.clone() }
+    if s.sleeve_of(d.key) is .Some(x) { if !x.id.is_empty() { name = x.id.clone() } else if x.kind == "files" { let own = tags.own(x.artist, x.name); if !own.is_empty() { name = move own } } }
     vinyl.seed_of(name, d.lp)
 }
 /// The label shows the cover, and the side that faces up.

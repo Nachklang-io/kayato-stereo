@@ -47,7 +47,7 @@ pub fn Rack.sleeve_in(s: Rack, unit: front.Unit) -> Option<u64> {
     let key: u64 = 0
     if unit == .Tt { if s.tt.disc is .Some(d) { key = d.key } } else if unit == .Cd { if s.cd.disc is .Some(d) { key = d.key } }
     let .Some(x) = s.sleeve_of(key) else { return .None }
-    if x.kind == "album" || x.kind == "track" { .Some(key) } else { .None }
+    if x.has_versions() { .Some(key) } else { .None }
 }
 /// The words for the vinyl of a record: what a hand has set, or else what its pressing says.
 pub fn Rack.dye_of(s: Rack, d: tt.Record) -> str {
@@ -67,10 +67,10 @@ pub fn Rack.dress_sleeve(s: Rack, mut x: wall.Sleeve) {
 /// The record that plays at Home Assistant has other pictures.
 fn Rack.along_wears(mut s: Rack, key: u64, art: archive.Art) { if s.along.sleeve is .Some(x) && x.key() == key { let y = x.clone(); y.art = art.clone(); s.along.sleeve = .Some(move y) } }
 /// Has the archives asked about this sleeve.
-fn Rack.ask_about(mut s: Rack, x: wall.Sleeve) { if s.set.archive && (x.kind == "album" || x.kind == "track") && (!x.art.settled() || !x.art.discogs.is_empty()) { s.ask_version(x, false) } }
+fn Rack.ask_about(mut s: Rack, x: wall.Sleeve) { if s.set.archive && x.has_versions() && !x.content() && (!x.art.settled() || !x.art.discogs.is_empty()) { s.ask_version(x, false) } }
 priv fn Rack.ask_version(mut s: Rack, x: wall.Sleeve, list: bool) {
     let songs: Vec<archive.Song> = []
-    if s.tt.disc is .Some(d) && d.key == x.key() { for t in d.stock { songs.push(archive.Song { uri: t.uri.clone(), name: name_alone(t.title), secs: t.secs }) } }
+    if s.tt.disc is .Some(d) && d.key == x.key() { for t in d.stock { songs.push(archive.Song { uri: if t.uri.is_empty() { t.file.clone() } else { t.uri.clone() }, name: name_alone(t.title), secs: t.secs }) } }
     s.art_asks.push(archive.Ask { key: x.key(), kind: kind_of(x.shape()), name: x.name.clone(), artist: x.artist.clone(), album: if x.kind == "album" { x.id.clone() } else { "" }, single: x.shape() == .Single, songs: move songs, had: x.art.lasting(), pick: x.art.pick.clone(), front: s.front_only(x.key()), list, soon: true })
 }
 
@@ -78,7 +78,7 @@ pub fn Rack.version(mut s: Rack, v: Ver) {
     match v {
         .Open { key } => {
             let .Some(x) = s.sleeve_of(key) else { return }
-            if x.kind != "album" && x.kind != "track" { s.tell(s.words.t("Only albums and songs have versions of their cover")); return }
+            if !x.has_versions() { s.tell(s.words.t("Only albums and songs have versions of their cover")); return }
             if !s.set.archive { s.tell(s.words.t("Real sleeves are switched off in the settings")); return }
             s.menu = .Versions; s.versions.page = 0
             if s.versions.key == key && !s.versions.all.is_empty() && !s.versions.short && s.clock - s.versions.asked < STALE { s.show_tiles(); return }
@@ -254,7 +254,7 @@ priv fn versions_panel(mut v: ui.View<Msg>, s: Rack) {
                     if i > q.list.len() + 1 { continue }
                     let id: str = if i == 0 { "" } else if i == 1 { archive.SPOTIFY } else { q.list[i - 2].id.clone() }
                     let on = id == now
-                    let note: str = if i == 0 { w.t("Chosen automatically") } else if i == 1 { w.t("Spotify's cover") } else if q.list[i - 2].fits { q.list[i - 2].note.clone() } else { "${w.t("Front only")} · ${q.list[i - 2].note}" }
+                    let note: str = if i == 0 { w.t("Chosen automatically") } else if i == 1 { if x.kind == "files" { w.t("The files' own picture") } else { w.t("Spotify's cover") } } else if q.list[i - 2].fits { q.list[i - 2].note.clone() } else { "${w.t("Front only")} · ${q.list[i - 2].note}" }
                     v.stack_at("tile", col, ui.Box { w: .Fixed { pt: 145.0 }, h: .Fixed { pt: 188.0 } }) { mut v =>
                         let st = v.style(ui.Style { radius: 6.0, border_w: if on { 2.0 } else { 1.0 }, border: .Some(if on { ui.Color.srgb(221, 184, 102, 1.0) } else { ui.Color.srgb(70, 70, 74, 1.0) }), bg: .Some(ui.Color.srgb(28, 28, 30, 1.0)), hover_bg: .Some(ui.Color.srgb(52, 52, 56, 1.0)), color: .Some(ui.Color.srgb(28, 28, 30, 0.0)) })
                         v.button_box("b", "", .Fixed { pt: 145.0 }, .Fixed { pt: 188.0 }, st, .Version { act: .Take { i } })

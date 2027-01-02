@@ -1,7 +1,7 @@
 /// The German texts.
 namespace words
 
-pub const GERMAN: [(str, str); 400] = [
+pub const GERMAN: [(str, str); 403] = [
     (" of {n}", " von {n}"),
     (" · active now", " · jetzt aktiv"),
     (" · not in the programme", " · nicht im Programm"),
@@ -138,7 +138,7 @@ pub const GERMAN: [(str, str); 400] = [
     ("IR transmitter must be remote.…", "IR-Sender muss remote.… sein"),
     ("IR transmitter not set (⚙ → IR control)", "IR-Sender nicht eingetragen (⚙ → IR-Steuerung)"),
     ("IR transmitter", "IR-Sender"),
-    ("Insert a saved recording…", "Gespeicherte Aufnahme einlegen…"),
+    ("Own audio files or a saved recording…", "Eigene Audiodateien oder gespeicherte Aufnahme…"),
     ("Insert", "Einlegen"),
     ("Jump to a letter", "Zu einem Buchstaben springen"),
     ("KAYATO 0.16.0 is missing there", "dort fehlt KAYATO 0.16.0"),
@@ -201,8 +201,11 @@ pub const GERMAN: [(str, str); 400] = [
     ("Open the cover", "Haube auf"),
     ("Open the Spotify app on this Mac and play something for a moment", "Bitte die Spotify-App auf diesem Mac öffnen und kurz etwas abspielen"),
     ("Orange", "Orange"),
-    ("Own audio file as an LP… (one file per side)", "Eigene Audiodatei als LP… (eine Datei je Seite)"),
+    ("Own audio files as a record…", "Eigene Audiodateien als Platte…"),
     ("Own audio files as a CD…", "Eigene Audiodateien als CD…"),
+    ("Only the first files were taken, more do not fit into the memory", "Nur die ersten Dateien sind dabei, mehr passt nicht in den Speicher"),
+    ("None of these files can be played", "Keine dieser Dateien lässt sich abspielen"),
+    ("The files' own picture", "Eigenes Bild der Dateien"),
     ("Own picture…", "Eigenes Bild…"),
     ("PHONES (PD-7700, CT-737) → headphones", "PHONES (PD-7700, CT-737) → Kopfhörer"),
     ("PHONES: headphone output", "PHONES: Kopfhörer-Ausgabe"),

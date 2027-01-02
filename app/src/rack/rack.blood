@@ -526,13 +526,7 @@ priv fn Rack.coming(s: Rack) -> str {
 pub fn Rack.sync(mut s: Rack, mut st: sound.Studio) {
     while !st.got.is_empty() {
         let g = st.got.remove(0) catch { _ => break }
-        let sound.Got { unit, tracks, files, back } = move g
-        if back { s.refill(tracks) }
-        if !back && !tracks.is_empty() && !files.is_empty() && unit != .Lt {
-            s.chose(wall.Sleeve { name: tracks[0].title.clone(), cover: files[0].clone(), kind: "files", files: files.clone(), ..wall.Sleeve.new(if unit == .Tt { .Album } else { form_of(unit, 9) }) })
-        }
-        if back {} else if unit == .Lt { s.loops.loaded(tracks) } else { match unit { .Tt => s.tt.put(move tracks), .Cd => s.cd.put(move tracks), .Deck => { if !tracks.is_empty() { s.deck.put_file(tracks[0]) } }, _ => {} } }
-        if !back { s.shut_after(unit) }
+        if g.back { s.refill(g.tracks) } else { s.take_files(g) }
         // drop what no unit holds any more
         let used: Set<u64> = Set.new()
         s.tt.holds(mut used)
@@ -725,7 +719,7 @@ priv fn menu(mut v: ui.View<Msg>, s: Rack) {
                 if s.tt.can_flip() { lines.push(Line { text: w.t("Turn the record over"), msg: .Pick { act: .Flip } }) }
                 if s.tt.disc is .Some(d) && d.count() > 1 { lines.push(Line { text: "${w.t("Next record of the album")}  ·  ${(d.lp + 1) % d.count() + 1}/${d.count()}", msg: .Pick { act: .OtherRecord } }) }
                 lines.push(Line { text: w.t("Record from Spotify…"), msg: .Music { ear: .Open { unit: .Tt } } })
-                lines.push(Line { text: w.t("Own audio file as an LP… (one file per side)"), msg: .Pick { act: .RecordFiles } })
+                lines.push(Line { text: w.t("Own audio files as a record…"), msg: .Pick { act: .RecordFiles } })
                 if s.tt.m.record != 0 { lines.push(Line { text: w.t("Take off the record"), msg: .Pick { act: .TakeOff } }) }
             }
             if s.sleeve_in(.Tt) is .Some(key) { lines.push(Line { text: w.t("Choose the version of the cover…"), msg: .Version { act: .Open { key } } }) }
@@ -756,7 +750,7 @@ priv fn menu(mut v: ui.View<Msg>, s: Rack) {
             lines.push(Line { text: w.t("Blank cassette Metal C60"), msg: .Pick { act: .BlankMetal } })
             lines.push(Line { text: w.t("Blank cassette Chrome C60"), msg: .Pick { act: .BlankChrome } })
             lines.push(Line { text: w.t("Blank cassette Normal C60"), msg: .Pick { act: .BlankNormal } })
-            lines.push(Line { text: w.t("Insert a saved recording…"), msg: .Pick { act: .TapeFile } })
+            lines.push(Line { text: w.t("Own audio files or a saved recording…"), msg: .Pick { act: .TapeFile } })
             if s.deck.cass.is_some() { lines.push(Line { text: w.t("Take out the cassette"), msg: .Pick { act: .TapeOut } }) }
             lines.push(Line { text: w.t("Close the door"), msg: .Pick { act: .DoorShut } })
         },

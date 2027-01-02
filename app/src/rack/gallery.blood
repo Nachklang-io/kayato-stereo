@@ -35,8 +35,8 @@ pub fn Rack.seek_art(mut s: Rack, m: spotify.Media, unit: front.Unit) {
     if unit == .Tt { for t in m.songs { songs.push(archive.Song { uri: t.uri.clone(), name: name_alone(t.title), secs: t.secs }) } }
     s.ask_art(x, m.code, move songs, if x.art.settled() && !x.art.pages.is_empty() { x.art.lasting() } else { archive.Art {} })
 }
-priv fn Rack.ask_art(mut s: Rack, x: wall.Sleeve, code: str, move songs: Vec<archive.Song>, had: archive.Art) {
-    if !s.set.archive || (x.kind != "album" && x.kind != "track") { return }
+fn Rack.ask_art(mut s: Rack, x: wall.Sleeve, code: str, move songs: Vec<archive.Song>, had: archive.Art) {
+    if !s.set.archive || !x.has_versions() || x.content() { return }
     // what waits already is not asked twice, but the newer question knows more
     let rest: Vec<archive.Ask> = []
     for a in s.art_asks { if a.list || a.key != x.key() { rest.push(a.clone()) } }
@@ -51,7 +51,7 @@ pub fn Rack.seek_all_art(mut s: Rack, gaps: bool = false) {
         let x = s.wall[s.wall.len() - 1 - i].clone()
         if x.art.settled() && x.art.discogs.is_empty() && !(gaps && x.art.gaps(kind_of(x.shape()), 1)) { continue }
         let songs: Vec<archive.Song> = []
-        if s.tt.disc is .Some(d) && d.key == x.key() { for t in d.stock { songs.push(archive.Song { uri: t.uri.clone(), name: name_alone(t.title), secs: t.secs }) } }
+        if s.tt.disc is .Some(d) && d.key == x.key() { for t in d.stock { songs.push(archive.Song { uri: if t.uri.is_empty() { t.file.clone() } else { t.uri.clone() }, name: name_alone(t.title), secs: t.secs }) } }
         s.ask_art(x, "", move songs, if x.art.settled() { x.art.lasting() } else { archive.Art {} })
     }
 }

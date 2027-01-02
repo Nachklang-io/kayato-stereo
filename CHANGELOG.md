@@ -20,6 +20,7 @@
 - Every record can carry the front or the back of its sleeve as a label or as a picture over the whole disc, playlists and songs too, and also with the real sleeves switched off. A colour that was set by hand stays when another pressing is chosen
 - The pattern of coloured vinyl is the same in all KAYATO apps
 - **COVERS** shows the albums from Home Assistant in a list of their own while it answers. They play through Spotify
+- **Your own files as whole albums**: choose files or the folder of an album for the turntable, the CD player, the deck or the practice player. The app reads their tags (MP3, M4A, FLAC, and ID3 in WAV and AIFF): title, artist, album, number, disc and side, and the picture inside, or a `cover.jpg` or `folder.jpg` beside them. The picture is on sleeve and label, the titles are in their order, and a long album takes as many records as it needs. The colour of the vinyl and the picture on the label can be chosen as for any other record, and with artist and album in the tags the real sleeve, too
 - The sleeves at the wall are switched under ⚙ → **Covers**; COVERS did that before
 
 ## 1.0.0 – 2026-12-29

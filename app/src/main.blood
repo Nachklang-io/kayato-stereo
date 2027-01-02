@@ -223,14 +223,14 @@ priv fn finish<T>(move t: std.Result<std.sys.Thread<()>, std.sys.Thread.SpawnErr
 }
 
 /// The system's dialog for audio files; empty when nothing was chosen.
-priv fn ask_files(unit: front.Unit) -> Vec<str> needs { ui.desktop.Host } {
+priv fn ask_files() -> Vec<str> needs { ui.desktop.Host } {
+    let endings: Vec<str> = []
+    for k in tags.KINDS { endings.push(k.clone()) }
     let picked = ui.desktop.open_files(ui.desktop.OpenFileOptions {
-        title: .Some(if unit == .Tt { "One audio file per side" } else if unit == .Deck { "A recording for the cassette" } else { "Audio files for the CD" }), allows_multiple: unit != .Deck,
-        allowed_extensions: ["mp3", "m4a", "aac", "wav", "aif", "aiff", "flac", "caf"],
+        title: .Some("Audio files, or the folder of an album"), allows_multiple: true, can_choose_directories: true,
+        allowed_extensions: endings,
     }) catch { _ => return [] }
-    let files = picked ?? []
-    if unit == .Tt { while files.len() > 2 { let _ = files.pop() catch { _ => break } } }
-    files
+    picked ?? []
 }
 
 /// Writes a film of the turntable as raw RGBA pictures in a row, 15 a second: cover up, start, play.
@@ -364,6 +364,13 @@ pub fn main() -> u8 {
         let saved = s.keep()
         let save_at: f64 = 0.0
         if std.sys.Env.var("KAYATO_LANG") is .Some(l) { s.set.language = l.clone(); s.speak() }
+        // files or a folder to lay on at once, and into which machine: cd, deck, or the turntable
+        if std.sys.Env.var("KAYATO_FILES") is .Some(at) {
+            let into = std.sys.Env.var("KAYATO_INTO") ?? ""
+            let unit: front.Unit = if into == "cd" { .Cd } else if into == "deck" { .Deck } else { .Tt }
+            if unit == .Cd { s.cd.press("cdPower"); s.cd.eject() } else if unit == .Deck { s.deck.press("dkPower"); s.deck.eject() }
+            s.wants.push(sound.Want { unit, files: [at.clone()] })
+        }
         if std.sys.Env.var("KAYATO_MENU") is .Some(m) { if m == "settings" { s.option(.Open) } else if m == "stations" { s.seek(.Open) } else if m == "pod" { s.show_unit(.Zs); s.pod.press("zsOptical"); s.pod.press("zsVolUp"); s.pod.step(5.0) } else if m == "ir" { s.menu = .Infrared } else if m == "shelf" { s.show_shelf(std.sys.Env.var("KAYATO_VIEW") ?? "") } else if m == "whole" {
             // the turntable on the whole screen: who turns it, turns a minute, background, blurred
             let i: u64 = 0
@@ -634,7 +641,7 @@ pub fn main() -> u8 {
             s.show()
             if s.ask is .Some(unit) {
                 s.ask = .None
-                let files = ask_files(unit)
+                let files = ask_files()
                 if !files.is_empty() {
                     if unit == .Cd { s.cd.loading() }
                     std.sync.Shared.with_mutex(studio) { mut st => st.want.push(sound.Want { unit, files: move files }) }

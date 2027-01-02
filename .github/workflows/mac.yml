@@ -54,6 +54,9 @@ jobs:
             wait $pid 2>/dev/null || true
           }
           look stack 15 KAYATO_SHOW=open
+          python3 tools/own_files.py "$RUNNER_TEMP/album" mp3 9 200
+          look own 20 KAYATO_FILES="$RUNNER_TEMP/album"
+          look own-cd 20 KAYATO_FILES="$RUNNER_TEMP/album" KAYATO_INTO=cd
           look covers 15 KAYATO_MENU=shelf KAYATO_VIEW=0,0,0
           look house 12 KAYATO_MENU=shelf KAYATO_VIEW=0,1,0,0,40,1
           look carousel 12 KAYATO_MENU=shelf KAYATO_VIEW=1,2,0

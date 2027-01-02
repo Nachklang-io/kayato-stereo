@@ -139,7 +139,7 @@ pub fn Cassette.mix(name: str, tracks: Vec<sound.Track>) -> Cassette {
     let c = Cassette.blank(.CrO2)
     c.title = name.clone()
     let at = 6.0f64
-    for t in tracks { c.a.push(Take { start: at, dur: t.secs, clip: t.clip, uri: t.uri.clone(), dolby: 1, title: t.title.clone() }); at += t.secs + 4.0 }
+    for t in tracks { c.a.push(Take { start: at, dur: t.secs, clip: t.clip, uri: t.uri.clone(), file: t.file.clone(), dolby: 1, title: t.title.clone() }); at += t.secs + 4.0 }
     c
 }
 /// The Spotify song under the head and its second.

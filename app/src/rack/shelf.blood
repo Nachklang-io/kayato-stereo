@@ -347,7 +347,11 @@ priv fn Rack.shelf_titles(s: Rack, x: Item) -> Option<str> {
         for o in s.shelf.opened { if o.id == x.id { for t in o.titles { out.push("\n${t.side}\t${t.name}\t${if t.secs > 0.0 { loops.time(t.secs) } else { "" }}") }; return .Some(move out) } }
         return .None
     }
-    if x.kind == "files" { return .Some(move out) }
+    if x.kind == "files" {
+        let all = s.file_titles(x.key)
+        for i in 0..all.len() { out.push("\n${i + 1}\t${all[i].title}\t${loops.time(all[i].secs)}") }
+        return .Some(move out)
+    }
     let number = s.plays(x) ?? return .None
     if number.is_empty() { return .Some(move out) }
     for (id, m) in s.shelf.titles { if id == number { for i in 0..m.songs.len() { out.push("\n${i + 1}\t${name_alone(m.songs[i].title)}\t${loops.time(m.songs[i].secs)}") }; return .Some(move out) } }

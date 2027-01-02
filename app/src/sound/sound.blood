@@ -7,8 +7,15 @@ pub struct Want { unit: front.Unit, files: Vec<str>, back: bool = false }
 /// One title: decoded, with its number in the engine, or with its address at Spotify. The engine then plays
 /// silence of the same length, and the Spotify app follows.
 pub struct Track { title: str, clip: u64 = 0, secs: f64, uri: str = "", file: str = "" }
-/// What came of a [[Want]]: the files that could be read, in their order.
-pub struct Got { unit: front.Unit, tracks: Vec<Track>, files: Vec<str> = [], back: bool = false }
+/// What came of a [[Want]]: the files that could be read, in the order of their album, with what their tags say about the
+/// whole: its name, its artist, a picture of it, and the side of a record that each one is from, as far as they all tell it.
+pub struct Got { unit: front.Unit, tracks: Vec<Track>, files: Vec<str> = [], back: bool = false,
+    name: str = "", artist: str = "", cover: str = "", sides: Vec<u64> = [],
+    /// Not everything found room.
+    short: bool = false }
+/// Folders are read up to this many files and, decoded, this many seconds: an hour takes about 700 MB.
+const MOST_FILES: u64 = 99
+const MOST_SECS: f64 = 10800.0
 
 /// A recording that is being made. The recorder takes the sound from the record head as it comes, keeps it
 /// for the cassette and writes it to an MP3 file.
@@ -233,7 +240,7 @@ pub fn title_of(path: str) -> str {
 }
 
 /// Decodes what the units ask for until the program ends.
-pub fn load(studio: std.sync.Shared<std.sync.Mutex<Studio>>) needs { host.Sys, std.sys.Clock } {
+pub fn load(studio: std.sync.Shared<std.sync.Mutex<Studio>>) needs { host.Sys, std.sys.Clock, std.sys.Fs } {
     host.Sys.rank(host.HELPER)
     loop {
         let quit = false
@@ -248,14 +255,47 @@ pub fn load(studio: std.sync.Shared<std.sync.Mutex<Studio>>) needs { host.Sys, s
         if quit { return }
         let .Some(w) = move job else { std.sys.Clock.sleep(std.time.millis(50)); continue }
         let tracks: Vec<Track> = []
-        for f in w.files {
+        // what lay in the units has its names already
+        let b = if w.back { tags.Bunch { files: w.files.clone() } } else { gather(w.files) }
+        let sides: Vec<u64> = []
+        let (files, total, short): (Vec<str>, f64, bool) = ([], 0.0, b.files.len() > MOST_FILES)
+        for i in 0..b.files.len() {
+            let f = b.files[i].clone()
+            if !w.back && (i >= MOST_FILES || total > MOST_SECS) { short = true; break }
             let .Some(pcm) = host.decode(f) else { continue }
             let secs = (pcm.len() / 2).to_f64() / 48000.0
             let clip = std.sync.Shared.with_mutex(studio) { mut s => s.engine.add(move pcm) }
-            tracks.push(Track { title: title_of(f), clip, secs, file: f.clone() })
+            tracks.push(Track { title: if i < b.tags.len() { song_title(b, i) } else { title_of(f) }, clip, secs, file: f.clone() })
+            if i < b.tags.len() && b.tags[i].side > 0 { sides.push(b.tags[i].disc * 100 + b.tags[i].side) }
+            files.push(f.clone()); total += secs
         }
-        std.sync.Shared.with_mutex(studio) { mut s => s.busy = false; s.got.push(Got { unit: w.unit, tracks: move tracks, files: w.files.clone(), back: w.back }) }
+        std.sync.Shared.with_mutex(studio) { mut s => s.busy = false; 
+            if sides.len() != tracks.len() { sides = [] }
+            s.got.push(Got { unit: w.unit, tracks: move tracks, files: move files, back: w.back, name: b.name.clone(), artist: b.artist.clone(), cover: b.cover.clone(), sides: move sides, short }) }
     }
+}
+
+/// Takes folders apart and reads the tags.
+priv fn gather(paths: Vec<str>) -> tags.Bunch needs { std.sys.Fs } {
+    let files = tags.unfold(paths, MOST_FILES + 1)
+    let all: Vec<tags.Tags> = []
+    for f in files { all.push(tags.read(f)) }
+    let b = tags.bunch(files, all)
+    if b.files.is_empty() { return b }
+    if b.cover.is_empty() { b.cover = tags.beside(b.files[0]) }
+    if b.name.is_empty() {
+        // without an album's name: the one file's own, or the folder's
+        let one = tags.folder_of(b.files[0])
+        for f in b.files { if tags.folder_of(f) != one { one = "" } }
+        b.name = if b.files.len() == 1 { title_of(b.files[0]) } else { one }
+    }
+    b
+}
+/// The title in the tags, else the file's name; with the artist when the whole has none that is meant for all.
+pub fn song_title(b: tags.Bunch, i: u64) -> str {
+    let t = b.tags[i]
+    if t.title.is_empty() { return title_of(b.files[i]) }
+    if t.artist.is_empty() || t.artist.lower() == b.artist.lower() || (!b.artist.is_empty() && t.artist.lower().starts_with(b.artist.lower())) { t.title.clone() } else { "${t.title} – ${t.artist}" }
 }
 
 /// Where the recorder stands with one recording.
